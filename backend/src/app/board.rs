@@ -83,6 +83,7 @@ fn run_summary(card_id: i64, r: &super::card_run::RunRecord) -> String {
     let status = match r.status {
         super::card_run::RunStatus::Ok => "ok",
         super::card_run::RunStatus::Failed => "failed",
+        super::card_run::RunStatus::NeedsApproval => "waiting for approval",
     };
     let mut line = format!("card {card_id} ran agent {}: {status}", r.agent);
     if let Some(out) = &r.output {
@@ -184,7 +185,8 @@ impl BoardOps for BoardService {
             }
             BoardOp::SetCron { card_id, cron } => {
                 if let Some(expr) = &cron {
-                    crate::domain::valueobject::cron::Cron::parse(expr).map_err(|e| e.to_string())?;
+                    crate::domain::valueobject::cron::Cron::parse(expr)
+                        .map_err(|e| e.to_string())?;
                 }
                 self.store
                     .set_cron(card_id, cron.as_deref())

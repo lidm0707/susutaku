@@ -465,3 +465,70 @@ pub fn host_in_domain(host: &str, domain: &str) -> bool {
     let domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
     !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
 }
+
+/// Words of a shell command kept in a suggested prefix rule
+/// (`cargo test --all` → `Shell(cargo test *)`).
+const SUGGEST_SHELL_WORDS: usize = 2;
+const GLOB_TAIL: &str = " *";
+const PATH_GLOB_TAIL: &str = "/**";
+
+/// The rule "Always allow" proposes for one call, Claude Code-style: a
+/// command prefix for shell, the host for fetch, the directory for file
+/// writes, the op for board tools. `None` when no single rule can safely
+/// cover the call (chained shell commands, command substitution).
+pub fn suggest_rule(tool: PermTool, subject: &str) -> Option<Rule> {
+    let subject = subject.trim();
+    let pattern = match tool {
+        PermTool::Shell => {
+            let segments = shell_segments(subject);
+            let substitution = SUBSTITUTION_MARKERS.iter().any(|m| subject.contains(m));
+            if segments.len() != 1 || substitution {
+                return None;
+            }
+            let words: Vec<&str> = segments[0].split_whitespace().collect();
+            if words.len() > SUGGEST_SHELL_WORDS {
+                format!("{}{GLOB_TAIL}", words[..SUGGEST_SHELL_WORDS].join(" "))
+            } else {
+                words.join(" ")
+            }
+        }
+        PermTool::Fetch => format!("{DOMAIN_PREFIX}{}", url_host(subject)?),
+        PermTool::Coding => match subject.rsplit_once('/') {
+            Some((dir, _)) if !dir.is_empty() => format!("{dir}{PATH_GLOB_TAIL}"),
+            _ => subject.to_owned(),
+        },
+        PermTool::Search => {
+            return Some(Rule {
+                tool,
+                pattern: None,
+            });
+        }
+        PermTool::Board | PermTool::Card | PermTool::Routine | PermTool::Agent => {
+            subject.to_owned()
+        }
+    };
+    (!pattern.is_empty()).then_some(Rule {
+        tool,
+        pattern: Some(pattern),
+    })
+}
+
+impl Rule {
+    /// Whether this rule, used as an allow rule on its own, lets `subject`
+    /// run — so an "Always allow" answer can be checked against the call it
+    /// approves.
+    pub fn allows(&self, tool: PermTool, subject: &str) -> bool {
+        let probe = Permissions {
+            mode: PermissionMode::Default,
+            allow: vec![self.clone()],
+            ask: Vec::new(),
+            deny: Vec::new(),
+        };
+        let verdict = probe.decide(&Request {
+            tool,
+            subject,
+            unattended: true,
+        });
+        verdict.decision == Decision::Allow && verdict.reason == self.text()
+    }
+}

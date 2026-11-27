@@ -188,10 +188,17 @@ susutaku/
   Hard denies no rule can lift: fetch to internal/private/metadata hosts
   (`core-agent` `net_guard`, also enforced at connect time) and coding paths
   escaping the work tree.
-- `ask` has no approval UI yet (phase 2): the call is not run and the model is
-  told it needs approval. Agents created before the policy existed were
-  backfilled with allow rules matching their old access; new agents default
-  to `default` mode.
+- `ask` waits for a human (`backend/src/app/approval.rs`): chat turns register
+  the call and wait up to 5 min (SSE `approval` event on the stream route;
+  plain `/api/chat` turns are found by the UI polling `GET /api/approvals`);
+  answer with `POST /api/approvals/{id}` `{decision: allow_once|always|deny}`.
+  Unattended card runs stop instead: status `needs_approval`, card in review,
+  answered via `POST /api/tasks/{id}/approval` — allow grants that exact call
+  once (`agent_state.approved_calls`) and resumes the run with its prior
+  context; deny fails the card. "Always" saves the suggested rule on the agent
+  and is refused unless that rule covers the approved call.
+- Agents created before the policy existed were backfilled with allow rules
+  matching their old access; new agents default to `default` mode.
 
 ## User auth (argon2)
 

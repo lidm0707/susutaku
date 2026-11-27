@@ -7,6 +7,8 @@ import {
   cancel_chat_run,
   chat_codex,
   chat_zai,
+  answer_approval,
+  list_approvals,
   chat_zai_stream,
   create_chat_thread,
   compact_chat_thread,
@@ -28,6 +30,7 @@ import {
   type Agent,
   type ChatReply,
   type ChatStreamEvent,
+  type PendingCall,
   type ChatToolUse,
   type CodexModel,
   type CronJob,
@@ -38,12 +41,15 @@ import { Modal } from "../ui/Overlay.js";
 import { use_projects } from "./ProjectContext.js";
 import GraphView from "./GraphView.tsx";
 import { parse_plot_spec } from "../features/graph.js";
+import ApprovalPrompt from "./ApprovalPrompt.js";
 import CapscreenModal from "./CapscreenModal.js";
 import ZedPane from "./ZedPane.js";
 import { image_files_to_data_urls } from "../features/capscreen.js";
 import { use_card_created, type CardEvent } from "../features/card_bus.js";
 
 const MAX_TOKENS = 512;
+/// How often a plain (non-streamed) chat turn checks for pending approvals.
+const APPROVAL_POLL_MS = 1000;
 
 const RATE_LIMIT_STATUS = 429;
 
@@ -487,6 +493,8 @@ interface Msg {
   card?: CardEvent;
   tools?: ChatToolUse[];
   memories?: string[];
+  /// tool call waiting for the user's yes/no (live turns only)
+  approval?: { id: string; call: PendingCall };
 }
 
 interface Thread {
@@ -971,6 +979,16 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
       // the board tools run with the caller's token (editor guard)
       const token = get_token();
       if (token) headers.Authorization = `Bearer ${token}`;
+      // A plain (non-streamed) turn can still stop on an "ask": poll the
+      // pending approvals for this agent and surface them on the bubble.
+      const seen = new Set<string>();
+      const poll = window.setInterval(async () => {
+        for (const p of await list_approvals().catch(() => [])) {
+          if (p.call.agent !== a.name || seen.has(p.id)) continue;
+          seen.add(p.id);
+          on_event?.({ type: "approval", id: p.id, call: p.call });
+        }
+      }, APPROVAL_POLL_MS);
       const res = await fetch(`${API_BASE}/api/chat`, {
         method: "POST",
         headers,
@@ -984,7 +1002,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
           card_id: card_mentions(text)[0],
           project_id: project_id ?? undefined,
         }),
-      });
+      }).finally(() => window.clearInterval(poll));
       return res.json();
     }
     // agents flagged receive_images=false get text only — the backend rejects
@@ -1125,6 +1143,8 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
           } else if (ev.type === "delta") {
             streamed += ev.text;
             patch_msg(replyIds[i], { text: streamed });
+          } else if (ev.type === "approval") {
+            patch_msg(replyIds[i], { approval: { id: ev.id, call: ev.call } });
           } else if (ev.type === "tool") {
             liveTools = [
               ...liveTools,
@@ -1386,6 +1406,15 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
                     <summary><Brain size={12} /> thinking</summary>
                     <pre>{m.thinking}</pre>
                   </details>
+                )}
+                {m.approval && m.pending && (
+                  <ApprovalPrompt
+                    call={m.approval.call}
+                    on_answer={async (decision, rule) => {
+                      await answer_approval(m.approval!.id, decision, rule);
+                      patch_msg(m.id, { approval: undefined });
+                    }}
+                  />
                 )}
                 {m.tools && m.tools.length > 0 && (
                   <details className="thinking tool-trace">

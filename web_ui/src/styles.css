@@ -5862,3 +5862,61 @@ select.agent-multi {
 .active-chip-progress {
   color: #666;
 }
+
+/* tool-call approval prompt (chat bubble + task detail) */
+.approval-prompt {
+  border: 1px solid #a07a2a;
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  margin: 0.4rem 0;
+  background: #1d1a12;
+}
+.approval-head {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.85rem;
+  color: #e8d9b0;
+}
+.approval-subject {
+  margin: 0.4rem 0;
+  padding: 0.35rem 0.5rem;
+  background: #111114;
+  border-radius: 4px;
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.approval-reason {
+  margin: 0 0 0.5rem;
+  font-size: 0.72rem;
+  color: #888;
+}
+.approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.approval-actions button {
+  font-size: 0.78rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid #444;
+  background: #24242a;
+  color: #e6e6ea;
+  cursor: pointer;
+}
+.approval-actions button.danger {
+  border-color: #7a3a3a;
+  color: #f2b8b8;
+}
+.approval-actions button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.approval-error {
+  margin: 0.4rem 0 0;
+  font-size: 0.75rem;
+  color: #f2b8b8;
+}

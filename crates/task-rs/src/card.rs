@@ -87,7 +87,8 @@ pub fn transition_allowed(from: TaskStatus, to: TaskStatus) -> bool {
     match from {
         Todo => matches!(to, InProgress | Done | Failed),
         InProgress => matches!(to, Review | Conflict | Done | Failed | Todo),
-        Review => matches!(to, Done | Conflict | InProgress),
+        // Failed: an approval the run waited on was denied.
+        Review => matches!(to, Done | Conflict | InProgress | Failed),
         Conflict => matches!(to, Review | InProgress | Done),
         Done => matches!(to, Todo | InProgress),
         Failed => matches!(to, Todo | InProgress),

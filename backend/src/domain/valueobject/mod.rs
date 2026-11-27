@@ -1,5 +1,6 @@
 //! Value objects: immutable domain data with no identity.
 
+pub mod approval;
 pub mod board;
 pub mod chat;
 pub mod cron;
@@ -10,6 +11,7 @@ pub mod search_result;
 pub mod tool_set;
 pub mod tool_use;
 
+pub use approval::{ApprovalAnswer, PendingCall};
 pub use board::{BoardOp, BoardRequest, BoardResult};
 pub use chat::{CancelFlag, ChatCmd, ChatOutcome, INTERRUPTED_NOTE};
 pub use gen_reply::{GenReply, ReplyRx};

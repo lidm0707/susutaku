@@ -128,6 +128,10 @@ async fn main() {
         )))
         .with_thread_envs(Arc::new(backend::infra::thread_env::ThreadEnvManager::new()))
         .with_skills(skills)
+        // plain /api/chat turns wait for answers the UI finds by polling
+        .with_approvals(Arc::new(backend::app::approval::StreamApprovals::polled(
+            backend::app::approval::global(),
+        )))
         .with_engines(Arc::new(backend::infra::zai::router::ZaiRouter::new(
             Arc::new(backend::infra::zai::settings::SettingsState::load()),
         ))),

@@ -138,7 +138,9 @@ export interface ChecklistItem {
   done: boolean;
 }
 
-export type RunStatus = "ok" | "failed";
+/// needs_approval: the run stopped on a tool call its policy asks about;
+/// the card waits in review for the user's answer.
+export type RunStatus = "ok" | "failed" | "needs_approval";
 
 export interface CardRunStage {
   node: string;
@@ -152,6 +154,8 @@ export interface CardRun {
   stages?: CardRunStage[];
   output?: string | null;
   finished_at: string;
+  /// set when status is needs_approval
+  pending_approval?: PendingCall | null;
 }
 
 export function run_of(card: Card): CardRun | null {
@@ -668,8 +672,49 @@ export type ChatStreamEvent =
   | { type: "turn" }
   | { type: "delta"; text: string }
   | { type: "tool"; tool: string; input: string; ok: boolean; summary: string }
+  | { type: "approval"; id: string; call: PendingCall }
   | { type: "done"; reply: ChatReply }
   | { type: "error"; error: string };
+
+/// A tool call waiting for the user's yes/no.
+export interface PendingCall {
+  tool: string;
+  subject: string;
+  /// The rule or mode that asked, e.g. "mode:default".
+  reason: string;
+  /// Rule "Always allow" saves; null = only allow once is safe.
+  suggested_rule: string | null;
+  agent: string | null;
+}
+
+export type ApprovalDecision = "allow_once" | "always" | "deny";
+
+async function post_approval(path: string, decision: ApprovalDecision, rule?: string): Promise<void> {
+  const res = await api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ decision, rule }),
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+}
+
+/// Tool calls waiting for an answer in live chat turns.
+export async function list_approvals(): Promise<{ id: string; call: PendingCall }[]> {
+  const res = await api("/api/approvals");
+  if (!res.ok) return [];
+  const rows = (await res.json()) as (PendingCall & { id: string })[];
+  return rows.map(({ id, ...call }) => ({ id, call }));
+}
+
+/// Answer a live chat approval (the waiting turn resumes).
+export function answer_approval(id: string, decision: ApprovalDecision, rule?: string): Promise<void> {
+  return post_approval(`/api/approvals/${encodeURIComponent(id)}`, decision, rule);
+}
+
+/// Answer the call a card run is parked on (allow resumes the run).
+export function answer_card_approval(card_id: number, decision: ApprovalDecision, rule?: string): Promise<void> {
+  return post_approval(`/api/tasks/${card_id}/approval`, decision, rule);
+}
 
 /// POST /api/chat/zai/stream and parse the SSE body, invoking `on_event` per
 /// server event. Resolves with the final reply from the `done` event.
@@ -757,6 +802,20 @@ function parse_sse_frame(frame: string): ChatStreamEvent | null {
         input: d.input ?? "",
         ok: d.ok !== false,
         summary: d.summary ?? "",
+      };
+    }
+    case "approval": {
+      const d = JSON.parse(data);
+      return {
+        type: "approval",
+        id: d.id,
+        call: {
+          tool: d.tool ?? "",
+          subject: d.subject ?? "",
+          reason: d.reason ?? "",
+          suggested_rule: d.suggested_rule ?? null,
+          agent: d.agent ?? null,
+        },
       };
     }
     case "done":

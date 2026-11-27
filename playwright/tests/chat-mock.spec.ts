@@ -15,6 +15,8 @@ const AGENT_OUTPUT_MARKER = "agent-run-ok";
 const TASK_CONTEXT = "[context: user is currently on the task page]";
 const TASK_OK_MARKER = "TASK-OK:";
 const TASK_CRON = "0 * * * *";
+/// Agents are deny-by-default (Claude Code-style): these run unasked.
+const BOARD_ALLOW = ["Board", "Card", "Routine", "Search"];
 
 test.skip(
   process.env.E2E_MOCK_MODEL !== "1",
@@ -32,7 +34,10 @@ function mockChat(request: APIRequestContext, body: object) {
 
 // The chat modal only sends when an agent is selected; an agent whose model
 // matches the mock model makes the modal post to /api/chat directly.
-async function seedChatAgent(request: APIRequestContext): Promise<string> {
+async function seedChatAgent(
+  request: APIRequestContext,
+  allow: string[] = BOARD_ALLOW,
+): Promise<string> {
   const token = await loginToken();
   const headers = { Authorization: `Bearer ${token}` };
   // The DB persists across runs (E2E_SKIP_DB_LIFECYCLE=1); stale seeded agents
@@ -47,15 +52,13 @@ async function seedChatAgent(request: APIRequestContext): Promise<string> {
   const name = `${AGENT_NAME_PREFIX}-${Date.now()}`;
   const res = await request.post(`${API}/api/agents`, {
     headers,
-    // Agents are deny-by-default (Claude Code-style): the do-task flow needs
-    // the board tools to run without an approval prompt.
     data: {
       name,
       model: MOCK_MODEL,
       persona: "",
       prompt: "",
       output: "",
-      permissions: { mode: "default", allow: ["Board", "Card", "Routine", "Search"], ask: [], deny: [] },
+      permissions: { mode: "default", allow, ask: [], deny: [] },
     },
   });
   expect(res.ok()).toBeTruthy();
@@ -126,7 +129,7 @@ test.describe("chat against the mock model (backend in container)", () => {
     request,
   }) => {
     test.skip(!SANDBOX_AVAILABLE, "nested podman sandbox unusable on this docker VM");
-    const agentName = await seedChatAgent(request);
+    const agentName = await seedChatAgent(request, [...BOARD_ALLOW, "Shell"]);
     const dialog = await openChatModal(page);
     await selectAgent(page, agentName);
     // Auto mode: the mock answers with TOOL: SHELL echo toolcall-ok, the
@@ -141,6 +144,33 @@ test.describe("chat against the mock model (backend in container)", () => {
     });
     await expect(reply).toBeVisible({ timeout: CHAT_TIMEOUT_MS });
     await expect(reply).toContainText(TOOL_OUTPUT);
+  });
+
+  test("a tool call the policy asks about waits for approval; deny refuses it", async ({
+    page,
+    login,
+    request,
+  }) => {
+    // Shell is not allowed: the mock's TOOL: SHELL call must stop for a human.
+    const agentName = await seedChatAgent(request, BOARD_ALLOW);
+    const dialog = await openChatModal(page);
+    await selectAgent(page, agentName);
+    await dialog.locator('select[title="web search mode"]').selectOption("auto");
+    await dialog.getByPlaceholder(/message the agent/i).fill("what can you do?");
+    await dialog.locator('form button[type="submit"]').click();
+
+    const prompt = dialog.locator('[aria-label="approval needed"]');
+    await expect(prompt).toBeVisible({ timeout: CHAT_TIMEOUT_MS });
+    await expect(prompt).toContainText(`echo ${TOOL_OUTPUT}`);
+    await expect(prompt.getByRole("button", { name: /Always allow/ })).toContainText(
+      `Shell(echo ${TOOL_OUTPUT})`,
+    );
+    await prompt.getByRole("button", { name: "Deny" }).click();
+    await expect(prompt).toBeHidden();
+
+    // the turn finishes without running the shell; the trace says why
+    const trace = dialog.locator(".tool-trace").last();
+    await expect(trace).toContainText("user denied", { timeout: CHAT_TIMEOUT_MS });
   });
 
   test("summarize (compact) requests get the mock summary reply", async ({

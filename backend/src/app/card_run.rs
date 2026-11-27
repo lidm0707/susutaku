@@ -17,7 +17,7 @@ use manager_rs::manager::{Manager, TaskOutcome};
 use task_rs::store::{CardRow, RunRecordNew, StoreError};
 use task_rs::{AgentConfigRow, Decision, Permissions, SkillRow, TaskStatus};
 
-use crate::domain::{CardMove, PermissionGate, ToolCall};
+use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall};
 use crate::port::outbound::{Inference, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
 
@@ -80,6 +80,10 @@ pub const TRANSCRIPT_TAIL_MAX: usize = 2000;
 /// old tool outputs first instead of letting round 24 carry rounds 1..24.
 pub const TRANSCRIPT_BUDGET_TOKENS: usize = latenspace::kat_tool_call::PRUNER_DEFAULT_BUDGET;
 pub const NOTE_ROUNDS_OUT: &str = "\n\nrun ended: out of tool rounds before the agent finished";
+/// Card agent_state key: calls a human approved once for the next run.
+pub const APPROVED_CALLS_KEY: &str = "approved_calls";
+pub const NOTE_WAITING_APPROVAL: &str = "waiting for approval: ";
+pub const NOTE_APPROVAL_DENIED: &str = "approval denied: ";
 
 /// `run_events.kind` values: the full agent stream (generation, tool calls,
 /// command output, retries) persisted per card.
@@ -222,6 +226,9 @@ pub fn slot_key(agent: &str, card_id: i64) -> String {
 pub enum RunStatus {
     Ok,
     Failed,
+    /// Stopped on a tool call its policy marks "ask"; the card waits in
+    /// review until someone approves or denies it.
+    NeedsApproval,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
@@ -230,6 +237,10 @@ pub struct RunRecord {
     pub status: RunStatus,
     pub output: Option<String>,
     pub finished_at: String,
+    /// The call waiting for approval (status `needs_approval` only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Object>)]
+    pub pending_approval: Option<PendingCall>,
 }
 
 pub fn now_iso() -> String {
@@ -374,6 +385,7 @@ fn fail(agent: &str, note: &str) -> RunRecord {
         status: RunStatus::Failed,
         output: Some(note.to_owned()),
         finished_at: now_iso(),
+        pending_approval: None,
     }
 }
 
@@ -393,6 +405,7 @@ async fn infer(
             status: RunStatus::Ok,
             output: Some(text),
             finished_at: now_iso(),
+            pending_approval: None,
         },
         Err(e) => fail(agent, &format!("{NOTE_INFER_ERR}{e}")),
     }
@@ -638,6 +651,8 @@ async fn persist(
         .unwrap_or_default();
     // The live-progress snapshot is superseded by the finished run record.
     state.remove(RUN_PROGRESS_KEY);
+    // One-time grants are consumed by the run that just finished.
+    state.remove(APPROVED_CALLS_KEY);
     state.insert(
         RUN_KEY.to_owned(),
         serde_json::to_value(&record).map_err(|e| StoreError::BadSpec(e.to_string()))?,
@@ -665,6 +680,7 @@ async fn persist(
     let target = match record.status {
         RunStatus::Ok => TaskStatus::Done,
         RunStatus::Failed => TaskStatus::Failed,
+        RunStatus::NeedsApproval => TaskStatus::Review,
     };
     move_to_column(app, card_id, &card.column_id, target).await?;
     crate::app::events::publish(crate::app::events::EventKind::Card);
@@ -689,6 +705,7 @@ async fn execute_work(
     };
     let skills = agent_skills(app, &cfg).await;
     let policy = cfg.permissions();
+    let grants = approved_calls(card);
     let work_tree = match wt
         .spawn_task(&run.agent, &run.slot, &run.task, Some(run.image.clone()))
         .await
@@ -739,7 +756,26 @@ async fn execute_work(
         match step {
             WorkStep::Tool(call) => {
                 let label = call_label(&call);
-                let out = exec_tool(wt, &run, &work_tree, &policy, call).await;
+                let out = match exec_tool(wt, &run, &work_tree, &policy, &grants, call).await {
+                    ToolStep::Output(out) => out,
+                    ToolStep::NeedsApproval(pending) => {
+                        // Nobody is watching: park the run in review with the
+                        // exact call, and resume it once a human answers.
+                        let note = format!(
+                            "{NOTE_WAITING_APPROVAL}{} {}",
+                            pending.tool, pending.subject
+                        );
+                        log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
+                        teardown(app, card.id, wt, &run.slot, &agent).await;
+                        return RunRecord {
+                            agent,
+                            status: RunStatus::NeedsApproval,
+                            output: Some(note),
+                            finished_at: now_iso(),
+                            pending_approval: Some(pending),
+                        };
+                    }
+                };
                 append_tool(&mut transcript, &label, &out);
                 log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
                 log_event(app, card.id, RUN_EVENT_OUT, &out).await;
@@ -775,6 +811,7 @@ async fn execute_work(
         status: RunStatus::Ok,
         output: Some(final_text),
         finished_at: now_iso(),
+        pending_approval: None,
     }
 }
 
@@ -983,8 +1020,9 @@ async fn exec_tool(
     run: &SandboxRun,
     work_tree: &Path,
     policy: &Permissions,
+    grants: &[PendingCall],
     call: ToolCall,
-) -> String {
+) -> ToolStep {
     // AGENT_RUN in a card run is an alias of the in-tree shell: judge it as
     // the shell command it actually runs.
     let call = match call {
@@ -992,10 +1030,20 @@ async fn exec_tool(
         other => other,
     };
     let verdict = PermissionGate::check(policy, &call, true);
-    if verdict.decision != Decision::Allow {
-        return PermissionGate::note(&verdict);
+    match verdict.decision {
+        Decision::Allow => {}
+        Decision::Deny => return ToolStep::Output(PermissionGate::note(&verdict)),
+        Decision::Ask => {
+            let pending = PermissionGate::pending(&call, &verdict, Some(&run.agent));
+            let granted = grants
+                .iter()
+                .any(|g| g.tool == pending.tool && g.subject == pending.subject);
+            if !granted {
+                return ToolStep::NeedsApproval(pending);
+            }
+        }
     }
-    match call {
+    ToolStep::Output(match call {
         ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd).await),
         ToolCall::Coding { path, code } => match resolve_in_tree(work_tree, &path) {
             Ok(target) => match write_new_file(&target, &code).await {
@@ -1005,7 +1053,72 @@ async fn exec_tool(
             Err(e) => e,
         },
         _ => DENIED_NOTE.to_owned(),
-    }
+    })
+}
+
+/// What one tool call in a sandbox run produced.
+enum ToolStep {
+    Output(String),
+    /// The policy asks and no human approved this exact call yet.
+    NeedsApproval(PendingCall),
+}
+
+fn card_state(card: &CardRow) -> serde_json::Map<String, serde_json::Value> {
+    card.agent_state
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// Calls a human approved once for this card's next run.
+pub fn approved_calls(card: &CardRow) -> Vec<PendingCall> {
+    card_state(card)
+        .get(APPROVED_CALLS_KEY)
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default()
+}
+
+/// The call this card's last run is waiting on, if it is waiting.
+pub fn pending_approval(card: &CardRow) -> Option<PendingCall> {
+    let run: RunRecord = serde_json::from_value(card_state(card).get(RUN_KEY)?.clone()).ok()?;
+    (run.status == RunStatus::NeedsApproval)
+        .then_some(run.pending_approval)
+        .flatten()
+}
+
+/// Approve the waiting call once: the next run may make exactly that call.
+pub async fn grant_pending(
+    app: &TaskApp,
+    card: &CardRow,
+    call: PendingCall,
+) -> Result<(), StoreError> {
+    let mut state = card_state(card);
+    state.insert(
+        APPROVED_CALLS_KEY.to_owned(),
+        serde_json::to_value(vec![call]).map_err(|e| StoreError::BadSpec(e.to_string()))?,
+    );
+    app.cards
+        .set_agent_state(
+            card.id,
+            &serde_json::to_string(&state).map_err(|e| StoreError::BadSpec(e.to_string()))?,
+        )
+        .await
+}
+
+/// Deny the waiting call: the run is recorded as failed and the card leaves
+/// review for the failed column.
+pub async fn deny_pending(
+    app: &TaskApp,
+    card: &CardRow,
+    call: &PendingCall,
+) -> Result<RunRecord, StoreError> {
+    let agent = card.agent_name.clone().unwrap_or_default();
+    let record = fail(
+        &agent,
+        &format!("{NOTE_APPROVAL_DENIED}{} {}", call.tool, call.subject),
+    );
+    persist(app, card.id, card, record, task_rs::TRIGGER_MANUAL).await
 }
 
 fn tool_out(result: Result<String, String>) -> String {

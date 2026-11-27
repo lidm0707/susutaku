@@ -4,10 +4,10 @@
 //! (`task_rs::Permissions`: deny wins, then ask, then allow, then the mode).
 
 use core_agent::toolcall::net_guard;
-use task_rs::permission::url_host;
+use task_rs::permission::{suggest_rule, url_host};
 use task_rs::{Decision, PermRequest, PermTool, Permissions, Verdict};
 
-use crate::domain::{ToolCall, ToolKind, ToolSet};
+use crate::domain::{ApprovalAnswer, PendingCall, ToolCall, ToolKind, ToolSet};
 
 const HTTP_SCHEME: &str = "http://";
 const HTTPS_SCHEME: &str = "https://";
@@ -31,6 +31,12 @@ const OP_CARD_ROUTINE_CLEAR: &str = "CARD_ROUTINE_CLEAR";
 /// Fed back to the model when a call is not run.
 pub const NOTE_DENIED: &str = "tool denied by the agent's permission rules";
 pub const NOTE_NEEDS_APPROVAL: &str = "tool needs approval and was NOT run — no one approved it. Tell the user which call needs permission (they can add an allow rule for this agent), or continue without it";
+pub const NOTE_USER_DENIED: &str = "the user denied this tool call — do not retry it; continue without it or explain what you needed";
+pub const NOTE_APPROVAL_TIMEOUT: &str =
+    "nobody approved this tool call in time, so it was NOT run — continue without it";
+pub const REASON_USER_DENIED: &str = "user:denied";
+pub const REASON_TIMED_OUT: &str = "user:timeout";
+pub const REASON_USER_ALLOWED: &str = "user:allowed";
 
 pub struct PermissionGate;
 
@@ -59,11 +65,43 @@ impl PermissionGate {
 
     /// The model-facing note for a call that was not run.
     pub fn note(verdict: &Verdict) -> String {
-        let base = match verdict.decision {
-            Decision::Ask => NOTE_NEEDS_APPROVAL,
-            Decision::Deny | Decision::Allow => NOTE_DENIED,
+        let base = match (verdict.decision, verdict.reason.as_str()) {
+            (_, REASON_USER_DENIED) => NOTE_USER_DENIED,
+            (_, REASON_TIMED_OUT) => NOTE_APPROVAL_TIMEOUT,
+            (Decision::Ask, _) => NOTE_NEEDS_APPROVAL,
+            (Decision::Deny | Decision::Allow, _) => NOTE_DENIED,
         };
         format!("{base} ({})", verdict.reason)
+    }
+
+    /// The approval request for a call the policy asked about.
+    pub fn pending(call: &ToolCall, verdict: &Verdict, agent: Option<&str>) -> PendingCall {
+        let (tool, subject) = Self::request(call);
+        PendingCall {
+            tool: tool.as_str().to_owned(),
+            suggested_rule: suggest_rule(tool, &subject).map(|r| r.text()),
+            subject,
+            reason: verdict.reason.clone(),
+            agent: agent
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_owned),
+        }
+    }
+
+    /// The verdict after a human answered an "ask".
+    pub fn answered(answer: ApprovalAnswer) -> Verdict {
+        let (decision, reason) = match answer {
+            ApprovalAnswer::AllowOnce | ApprovalAnswer::Always => {
+                (Decision::Allow, REASON_USER_ALLOWED)
+            }
+            ApprovalAnswer::Deny => (Decision::Deny, REASON_USER_DENIED),
+            ApprovalAnswer::TimedOut => (Decision::Deny, REASON_TIMED_OUT),
+        };
+        Verdict {
+            decision,
+            reason: reason.to_owned(),
+        }
     }
 
     /// Tools offered to the model: the agent's tool list minus whatever its

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, FileText, Flag, Hash, Image, Info, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, Sparkles, Tag, Terminal, Trash2, User, X, XCircle, Zap } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, FileText, Flag, Hash, Image, Info, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, ShieldAlert, Sparkles, Tag, Terminal, Trash2, User, X, XCircle, Zap } from "lucide-react";
 import {
   clear_token,
   connect_events,
@@ -26,6 +26,7 @@ import {
   set_card_schedule,
   run_card,
   retry_card_with_context,
+  answer_card_approval,
   run_of,
   progress_of,
   fetch_active_runs,
@@ -44,6 +45,7 @@ import {
 } from "../lib.js";
 import { Modal, SlideOver } from "../ui/Overlay.js";
 import ZedPane from "../components/ZedPane.js";
+import ApprovalPrompt from "../components/ApprovalPrompt.js";
 import { toast } from "../ui/Toast.js";
 import { use_projects } from "../components/ProjectContext.tsx";
 import { emit_card_created } from "../features/card_bus.js";
@@ -1226,6 +1228,16 @@ export default function Task() {
                 }}
                 placeholder="image name… (empty clears)"
               />
+              {detail && pending_of(cards.find((k) => k.id === detail.id) || detail) && (
+                <ApprovalPrompt
+                  call={pending_of(cards.find((k) => k.id === detail.id) || detail)!}
+                  on_answer={async (decision, rule) => {
+                    await answer_card_approval(detail.id, decision, rule);
+                    toast(decision === "deny" ? `task ${detail.id}: call denied` : `task ${detail.id}: approved — run resumed`);
+                    await refresh();
+                  }}
+                />
+              )}
               {detail && (
                 <>
                   <button
@@ -1468,8 +1480,9 @@ function RunBadge({
       onClick={on_open}
       title={failed_note || "open run log"}
     >
-      {run.status === "ok" ? <CheckCircle2 size={11} /> : <XCircle size={11} />}
-      {card.last_agent ? `${card.last_agent} · ` : ""}{run.status === "ok" ? "ran" : `failed · ${failed_note}`}
+      {run.status === "ok" ? <CheckCircle2 size={11} /> : run.status === "needs_approval" ? <ShieldAlert size={11} /> : <XCircle size={11} />}
+      {card.last_agent ? `${card.last_agent} · ` : ""}
+      {run.status === "ok" ? "ran" : run.status === "needs_approval" ? "needs approval" : `failed · ${failed_note}`}
     </button>
   );
 }
@@ -1724,4 +1737,10 @@ function ActiveStrip({ runs, on_open }: { runs: ActiveRun[]; on_open: (card: Car
       })}
     </nav>
   );
+}
+
+/// The tool call this card's last run stopped on, if it is waiting.
+function pending_of(card: Card) {
+  const run = run_of(card);
+  return run?.status === "needs_approval" ? (run.pending_approval ?? null) : null;
 }

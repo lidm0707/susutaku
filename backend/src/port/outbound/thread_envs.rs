@@ -8,9 +8,5 @@ pub trait ThreadEnvs: Send + Sync + 'static {
     /// environment on first use. `agent` names the agent config the thread
     /// runs as (informational — the env is per thread, not per agent).
     /// `Err` when the environment cannot be created.
-    fn runner_for(
-        &self,
-        thread_id: &str,
-        agent: Option<&str>,
-    ) -> Result<Arc<dyn Runner>, String>;
+    fn runner_for(&self, thread_id: &str, agent: Option<&str>) -> Result<Arc<dyn Runner>, String>;
 }

@@ -195,3 +195,37 @@ fn helpers() {
         ["a", "b", "c", "d", "e", "f"]
     );
 }
+
+#[test]
+fn suggested_rules_cover_the_call_they_approve() {
+    use task_rs::permission::suggest_rule;
+    let cases = [
+        (PermTool::Shell, "cargo test --all", "Shell(cargo test *)"),
+        (PermTool::Shell, "ls", "Shell(ls)"),
+        (
+            PermTool::Fetch,
+            "https://api.github.com/repos",
+            "Fetch(domain:api.github.com)",
+        ),
+        (PermTool::Coding, "src/app/main.rs", "Coding(src/app/**)"),
+        (PermTool::Coding, "README.md", "Coding(README.md)"),
+        (PermTool::Card, "CARD_RUN", "Card(CARD_RUN)"),
+        (PermTool::Agent, "builder", "Agent(builder)"),
+    ];
+    for (tool, subject, want) in cases {
+        let rule = suggest_rule(tool, subject).unwrap();
+        assert_eq!(rule.text(), want);
+        assert!(rule.allows(tool, subject), "{want} must allow {subject}");
+    }
+    // chained / substituted commands get no blanket suggestion
+    assert!(suggest_rule(PermTool::Shell, "cargo test && rm -rf /").is_none());
+    assert!(suggest_rule(PermTool::Shell, "echo $(id)").is_none());
+}
+
+#[test]
+fn rule_allows_only_matching_calls() {
+    let rule = Rule::parse("Shell(cargo *)").unwrap();
+    assert!(rule.allows(PermTool::Shell, "cargo build"));
+    assert!(!rule.allows(PermTool::Shell, "cargo build && rm x"));
+    assert!(!rule.allows(PermTool::Fetch, "https://x.dev"));
+}

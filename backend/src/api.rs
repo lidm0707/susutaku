@@ -396,6 +396,9 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/attachments/file", get(serve_attachment))
         .route("/api/agents", get(list_agents).post(create_agent))
+        .route("/api/approvals", get(list_approvals))
+        .route("/api/approvals/{id}", post(answer_approval))
+        .route("/api/tasks/{id}/approval", post(answer_card_approval))
         .route(
             "/api/agents/{id}",
             put(update_agent_cfg).delete(remove_agent_cfg),
@@ -1918,6 +1921,10 @@ async fn chat_zai_stream(
         .with_cancel(cancel);
     let (tool_tx, mut tool_rx) =
         tokio::sync::broadcast::channel::<ToolEvent>(STREAM_EVENT_CAPACITY);
+    // "ask" verdicts become SSE `approval` events; the turn waits for
+    // POST /api/approvals/{id}.
+    let (approval_tx, mut approval_rx) =
+        tokio::sync::mpsc::channel::<crate::app::approval::ApprovalEvent>(STREAM_EVENT_CAPACITY);
     let zai = ChatUseCase::new(
         deps.searcher.clone(),
         deps.fetcher.clone(),
@@ -1931,7 +1938,11 @@ async fn chat_zai_stream(
     .with_agent_run(deps.agent_run.clone())
     .with_thread_envs(deps.thread_envs.clone())
     .with_resources(deps.resources.clone())
-    .with_tool_events(tool_tx);
+    .with_tool_events(tool_tx)
+    .with_approvals(Arc::new(crate::app::approval::StreamApprovals::new(
+        crate::app::approval::global(),
+        approval_tx,
+    )));
     let message = match build_system_message(&req.system)? {
         Some(sys) => format!("{}\n\n{}", sys.content, req.message),
         None => req.message.clone(),
@@ -2005,6 +2016,20 @@ async fn chat_zai_stream(
     });
     let mut events = event_tx.subscribe();
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(SSE_CHANNEL_BUFFER);
+    // approval-request forwarder: ends when the use case drops its sender
+    let approval_sse_tx = tx.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = approval_rx.recv().await {
+            let payload = serde_json::to_string(&ev).unwrap_or_default();
+            if approval_sse_tx
+                .send(stream_event("approval", &payload))
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    });
     // tool-progress forwarder: ends when the use case (and its sender) drops
     let tool_sse_tx = tx.clone();
     tokio::spawn(async move {
@@ -3032,6 +3057,131 @@ async fn add_comment(
         .await
         .map_err(task_err)?;
     Ok(Json(CommentDto::from(row)))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct ApprovalAnswerRequest {
+    decision: crate::app::approval::ApprovalDecision,
+    /// Rule to save for "always"; defaults to the suggested rule.
+    #[serde(default)]
+    rule: Option<String>,
+}
+
+/// Tool calls waiting for a human answer in live chat turns.
+async fn list_approvals(
+    user: AuthUser,
+) -> Result<Json<Vec<crate::app::approval::ApprovalEvent>>, ApiError> {
+    require_edit(&user)?;
+    Ok(Json(crate::app::approval::global().list()))
+}
+
+/// Answer a chat approval. "always" first saves the rule on the agent (it
+/// must cover the call), then the waiting turn resumes.
+async fn answer_approval(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    user: AuthUser,
+    Json(req): Json<ApprovalAnswerRequest>,
+) -> Result<&'static str, ApiError> {
+    require_edit(&user)?;
+    let registry = crate::app::approval::global();
+    let call = registry.get(&id).ok_or_else(|| {
+        ApiError(
+            format!("no pending approval {id} (answered or timed out)"),
+            StatusCode::NOT_FOUND,
+        )
+    })?;
+    if req.decision == crate::app::approval::ApprovalDecision::Always {
+        let rule = approval_rule(&req, &call)?;
+        crate::app::approval::save_allow_rule(&state.app.agents, &call, &rule)
+            .await
+            .map_err(ApiError::bad_request)?;
+    }
+    registry
+        .answer(&id, req.decision.answer())
+        .map_err(|e| ApiError(e, StatusCode::NOT_FOUND))?;
+    record_activity(
+        &state.store,
+        "approval",
+        format!("{:?} {} {}", req.decision, call.tool, call.subject),
+    )
+    .await;
+    Ok("ok")
+}
+
+/// Answer the call a card run parked on. Allow (once/always) resumes the run
+/// with its prior context; deny fails the card.
+async fn answer_card_approval(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+    Json(req): Json<ApprovalAnswerRequest>,
+) -> Result<&'static str, ApiError> {
+    use crate::app::approval::ApprovalDecision;
+    require_edit(&user)?;
+    let card = state
+        .app
+        .cards
+        .get(id)
+        .await
+        .map_err(task_err)?
+        .ok_or_else(|| ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND))?;
+    let call = crate::app::card_run::pending_approval(&card)
+        .ok_or_else(|| ApiError::bad_request("this task is not waiting for an approval"))?;
+    record_activity(
+        &state.store,
+        "approval",
+        format!(
+            "{:?} {} {} on task {id}",
+            req.decision, call.tool, call.subject
+        ),
+    )
+    .await;
+    if req.decision == ApprovalDecision::Deny {
+        crate::app::card_run::deny_pending(&state.app, &card, &call)
+            .await
+            .map_err(task_err)?;
+        return Ok("ok");
+    }
+    if req.decision == ApprovalDecision::Always {
+        let rule = approval_rule(&req, &call)?;
+        crate::app::approval::save_allow_rule(&state.app.agents, &call, &rule)
+            .await
+            .map_err(ApiError::bad_request)?;
+    }
+    crate::app::card_run::grant_pending(&state.app, &card, call)
+        .await
+        .map_err(task_err)?;
+    // Resume in the background: the run picks up the prior attempt's events.
+    tokio::spawn(async move {
+        let context = crate::app::card_run::prior_context(&state.app, id).await;
+        if let Err(e) = crate::app::card_run::run_card(
+            &state.app,
+            state.engine.clone(),
+            state.engines.as_deref(),
+            id,
+            task_rs::TRIGGER_MANUAL,
+            state.wt.as_deref(),
+            context.as_deref(),
+        )
+        .await
+        {
+            tracing::warn!(error = %e, card = id, "resume after approval failed");
+        }
+    });
+    Ok("ok")
+}
+
+/// The rule an "always" answer saves: the explicit one, else the suggestion.
+fn approval_rule(
+    req: &ApprovalAnswerRequest,
+    call: &crate::domain::PendingCall,
+) -> Result<String, ApiError> {
+    req.rule
+        .clone()
+        .filter(|r| !r.trim().is_empty())
+        .or_else(|| call.suggested_rule.clone())
+        .ok_or_else(|| ApiError::bad_request("no rule can safely cover this call — use allow once"))
 }
 
 #[utoipa::path(get, path = "/api/agents", responses((status = 200, body = [AgentConfigDto])))]

@@ -12,8 +12,8 @@ use crate::domain::{
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::ModelEngines;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentRun, BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch, Runner,
-    Searcher, ThreadEnvs,
+    AgentConfigRepo, AgentRun, Approvals, BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch,
+    Runner, Searcher, ThreadEnvs,
 };
 use susutaku_mlx::stats::GenStats;
 use susutaku_mlx::tok::TokKind;
@@ -99,6 +99,9 @@ pub struct ChatUseCase {
     skills: Option<Arc<SkillService>>,
     /// Live tool-progress sink for streamed turns; `None` emits nothing.
     tools_tx: Option<tokio::sync::broadcast::Sender<ToolEvent>>,
+    /// Asks a human about calls the policy marks "ask"; `None` (no live
+    /// client to ask) means such calls are not run.
+    approvals: Option<Arc<dyn Approvals>>,
     /// Routes a mentioned agent's configured cloud model to its engine;
     /// `None` (or an unknown model) keeps every turn on the shared engine.
     engines: Option<Arc<dyn ModelEngines>>,
@@ -130,6 +133,7 @@ impl ChatUseCase {
             thread_envs: None,
             skills: None,
             tools_tx: None,
+            approvals: None,
             engines: None,
         }
     }
@@ -162,6 +166,12 @@ impl ChatUseCase {
     }
 
     /// Stream one event per completed tool call to the UI while the loop runs.
+    /// Lets "ask" verdicts wait for a human answer instead of refusing.
+    pub fn with_approvals(mut self, approvals: Arc<dyn Approvals>) -> Self {
+        self.approvals = Some(approvals);
+        self
+    }
+
     pub fn with_tool_events(mut self, tx: tokio::sync::broadcast::Sender<ToolEvent>) -> Self {
         self.tools_tx = Some(tx);
         self
@@ -765,7 +775,13 @@ impl ChatHandling for ChatUseCase {
             rounds += 1;
             let runner = base_runner.clone();
             // Every call passes the permission gate before it runs.
-            let verdict = PermissionGate::check(&policy, &call, false);
+            let mut verdict = PermissionGate::check(&policy, &call, false);
+            if verdict.decision == Decision::Ask
+                && let Some(approvals) = self.approvals.as_ref()
+            {
+                let pending = PermissionGate::pending(&call, &verdict, cmd.agent.as_deref());
+                verdict = PermissionGate::answered(approvals.ask(pending).await);
+            }
             if verdict.decision != Decision::Allow {
                 let (tool, subject) = PermissionGate::request(&call);
                 let note = PermissionGate::note(&verdict);
