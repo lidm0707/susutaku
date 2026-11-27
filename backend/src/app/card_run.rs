@@ -73,6 +73,11 @@ pub const NOTE_JOIN: &str = "manager task panicked";
 pub const DENIED_NOTE: &str =
     "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block";
 pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do the task with real commands and files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nWhen done, reply with a final text summary (no tool line); it is posted to the card together with the terminal output.\n";
+/// Appended to the work prompt so the model never burns rounds on downloads
+/// that cannot work (or knows they can).
+pub const NETWORK_OFF: &str = "NETWORK: this sandbox has NO internet access (the agent's permission rules do not allow `Network`). Do not try to download packages or fetch URLs; work with what is in the work tree.\n";
+pub const NETWORK_ON: &str =
+    "NETWORK: this sandbox has internet access (allowed by the agent's `Network` rule).\n";
 pub const NOTE_EVIDENCE: &str = "\n\nlast reply:\n";
 pub const NOTE_TRANSCRIPT: &str = "\n\nlast steps:\n";
 pub const TRANSCRIPT_TAIL_MAX: usize = 2000;
@@ -165,11 +170,19 @@ impl WorkTree {
         .map_err(|_| NOTE_JOIN.to_owned())?
     }
 
-    pub async fn run(&self, slot: &str, cmd: &str) -> Result<String, String> {
+    /// Runs one command in the slot; `network` = outbound internet (only
+    /// when the agent's policy has a `Network` allow rule).
+    pub async fn run(&self, slot: &str, cmd: &str, network: bool) -> Result<String, String> {
         let (m, slot, cmd) = (self.manager.clone(), slot.to_owned(), cmd.to_owned());
-        tokio::task::spawn_blocking(move || m.run_with_network(&slot, &cmd))
-            .await
-            .map_err(|_| NOTE_JOIN)?
+        tokio::task::spawn_blocking(move || {
+            if network {
+                m.run_with_network(&slot, &cmd)
+            } else {
+                m.run(&slot, &cmd)
+            }
+        })
+        .await
+        .map_err(|_| NOTE_JOIN)?
     }
 
     pub async fn finish(&self, slot: &str) -> Result<TaskOutcome, String> {
@@ -188,6 +201,8 @@ pub struct SandboxRun {
     pub agent: String,
     pub task: String,
     pub image: String,
+    /// Outbound internet for the run's commands (policy `Network` rule).
+    pub network: bool,
 }
 
 enum RunMode {
@@ -213,6 +228,8 @@ fn select_mode(wt: Option<&WorkTree>, card: &CardRow) -> RunMode {
         agent: agent.to_owned(),
         task: card.id.to_string(),
         image: image.to_owned(),
+        // decided from the agent's policy once it is loaded
+        network: false,
     })
 }
 
@@ -501,10 +518,12 @@ pub fn work_prompt(
     card: &CardRow,
     transcript: &str,
     skills: &[SkillRow],
+    network: bool,
 ) -> String {
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
     prompt.push_str(TOOL_HINT);
+    prompt.push_str(if network { NETWORK_ON } else { NETWORK_OFF });
     prompt.push_str(transcript);
     prompt
 }
@@ -706,6 +725,10 @@ async fn execute_work(
     let skills = agent_skills(app, &cfg).await;
     let policy = cfg.permissions();
     let grants = approved_calls(card);
+    let run = SandboxRun {
+        network: policy.network_allowed(),
+        ..run
+    };
     let work_tree = match wt
         .spawn_task(&run.agent, &run.slot, &run.task, Some(run.image.clone()))
         .await
@@ -728,7 +751,7 @@ async fn execute_work(
             ran_out = false;
             break;
         }
-        let prompt = work_prompt(&cfg, card, &transcript.render(), &skills);
+        let prompt = work_prompt(&cfg, card, &transcript.render(), &skills, run.network);
         let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
             .await
         {
@@ -1044,7 +1067,7 @@ async fn exec_tool(
         }
     }
     ToolStep::Output(match call {
-        ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd).await),
+        ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd, run.network).await),
         ToolCall::Coding { path, code } => match resolve_in_tree(work_tree, &path) {
             Ok(target) => match write_new_file(&target, &code).await {
                 Ok(()) => "file written".to_owned(),

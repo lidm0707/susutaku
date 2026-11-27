@@ -355,7 +355,7 @@ UPDATE agent_settings
 SET permissions = json_build_object(
     'mode', 'default',
     'allow', CASE WHEN cardinality(allowed_tools) = 0
-        THEN to_json(ARRAY['Search','Fetch','Shell','Coding','Board','Card','Routine','Agent'])
+        THEN to_json(ARRAY['Search','Fetch','Shell','Coding','Board','Card','Routine','Agent','Network'])
         ELSE to_json(allowed_tools) END,
     'ask', '[]'::json,
     'deny', '[]'::json

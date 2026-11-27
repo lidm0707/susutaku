@@ -20,10 +20,13 @@ pub enum PermTool {
     Card,
     Routine,
     Agent,
+    /// Outbound internet for sandbox runs. All-or-nothing (podman cannot
+    /// filter by domain), so the rule takes no pattern.
+    Network,
 }
 
 impl PermTool {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Search,
         Self::Fetch,
         Self::Shell,
@@ -32,6 +35,7 @@ impl PermTool {
         Self::Card,
         Self::Routine,
         Self::Agent,
+        Self::Network,
     ];
 
     pub const fn as_str(&self) -> &'static str {
@@ -44,6 +48,7 @@ impl PermTool {
             Self::Card => "Card",
             Self::Routine => "Routine",
             Self::Agent => "Agent",
+            Self::Network => "Network",
         }
     }
 
@@ -166,6 +171,11 @@ impl Rule {
                 PermTool::ALL.map(|t| t.as_str()).join("|")
             )
         })?;
+        if tool == PermTool::Network && pattern.is_some() {
+            return Err(format!(
+                "rule {text:?}: Network takes no pattern — sandbox internet is all-or-nothing"
+            ));
+        }
         Ok(Self { tool, pattern })
     }
 
@@ -284,6 +294,19 @@ impl Permissions {
             .any(|r| r.tool == tool && r.pattern.is_none());
         let plan_blocked = self.mode == PermissionMode::Plan && !tool.is_read_only();
         !fully_denied && !plan_blocked
+    }
+
+    /// Whether sandbox runs get outbound internet: only an explicit
+    /// `Network` allow rule turns it on — no mode does, bypass included
+    /// (sandbox runs are unattended).
+    pub fn network_allowed(&self) -> bool {
+        self.decide(&Request {
+            tool: PermTool::Network,
+            subject: "",
+            unattended: true,
+        })
+        .decision
+            == Decision::Allow
     }
 
     pub fn decide(&self, req: &Request<'_>) -> Verdict {
@@ -497,7 +520,7 @@ pub fn suggest_rule(tool: PermTool, subject: &str) -> Option<Rule> {
             Some((dir, _)) if !dir.is_empty() => format!("{dir}{PATH_GLOB_TAIL}"),
             _ => subject.to_owned(),
         },
-        PermTool::Search => {
+        PermTool::Search | PermTool::Network => {
             return Some(Rule {
                 tool,
                 pattern: None,

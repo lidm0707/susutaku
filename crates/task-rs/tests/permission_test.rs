@@ -229,3 +229,17 @@ fn rule_allows_only_matching_calls() {
     assert!(!rule.allows(PermTool::Shell, "cargo build && rm x"));
     assert!(!rule.allows(PermTool::Fetch, "https://x.dev"));
 }
+
+#[test]
+fn network_needs_an_explicit_allow_rule() {
+    // no mode turns sandbox internet on — not even bypass
+    for mode in ["default", "acceptEdits", "plan", "bypassPermissions"] {
+        assert!(!policy(mode, &[], &[], &[]).network_allowed(), "{mode}");
+    }
+    assert!(policy("default", &["Network"], &[], &[]).network_allowed());
+    assert!(!policy("default", &["Network"], &[], &["Network"]).network_allowed());
+    assert!(!policy("plan", &["Network"], &[], &[]).network_allowed());
+    // all-or-nothing: a domain pattern would be a promise podman can't keep
+    assert!(Rule::parse("Network(domain:crates.io)").is_err());
+    assert_eq!(Rule::parse("network").unwrap().text(), "Network");
+}

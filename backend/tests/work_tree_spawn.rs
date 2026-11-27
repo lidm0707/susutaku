@@ -25,7 +25,7 @@ async fn leftover_slot_is_replaced_by_a_fresh_one() {
         .unwrap();
     assert!(tree.exists());
 
-    let listing = wt.run(&slot, "ls").await.unwrap();
+    let listing = wt.run(&slot, "ls", false).await.unwrap();
     assert!(
         !listing.contains(MARKER),
         "fresh slot must not carry the old run's files: {listing:?}"

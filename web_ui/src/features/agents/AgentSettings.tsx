@@ -641,6 +641,7 @@ export default function AgentSettings() {
               ))}
               <p className="agent-tool-hint">
                 deny wins, then ask, then allow; unmatched calls follow the mode. Scheduled runs never bypass.
+                Add <code>Network</code> to allow to give sandbox card runs internet access (off otherwise).
               </p>
             </Field>
             <Field label="images" icon={<Sparkles size={12} />}>

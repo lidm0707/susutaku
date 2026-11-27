@@ -183,6 +183,9 @@ susutaku/
   (read-only only), `bypassPermissions` (owner-only; never for unattended runs).
   Shell rules are matched per chained segment; command substitution never
   matches an allow rule.
+- `Network` (no pattern — podman networking is all-or-nothing): sandbox card
+  runs get outbound internet ONLY with a `Network` allow rule; no mode turns
+  it on. The work prompt tells the model whether it has internet.
 - ONE gate: `backend/src/domain/service/permission.rs` (`PermissionGate`) —
   every chat and card-run tool call (and chat's auto card create/run) passes it.
   Hard denies no rule can lift: fetch to internal/private/metadata hosts

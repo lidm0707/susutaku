@@ -126,6 +126,8 @@ impl PermissionGate {
             PermTool::Routine => ToolKind::Routine,
             PermTool::Coding => ToolKind::Coding,
             PermTool::Agent => ToolKind::Agent,
+            // never a model tool call: it gates the sandbox, which runs shell
+            PermTool::Network => ToolKind::Shell,
         }
     }
 
