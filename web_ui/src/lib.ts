@@ -421,6 +421,12 @@ export async function register_user(
   return res.json();
 }
 
+/// Usernames for assignee pickers — open to every signed-in role (the full
+/// user list with roles is admin-only).
+export async function fetch_usernames(): Promise<string[]> {
+  return (await api("/api/auth/usernames", {}, true)).json();
+}
+
 export async function fetch_users(): Promise<UserInfo[]> {
   return (await api("/api/auth/users")).json();
 }

@@ -346,6 +346,7 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/auth/bootstrap", get(bootstrap))
         .route("/api/auth/change-password", post(change_password))
         .route("/api/auth/users", get(list_users).post(create_user))
+        .route("/api/auth/usernames", get(list_usernames))
         .route(
             "/api/workspaces",
             get(list_workspaces).post(create_workspace),
@@ -973,6 +974,17 @@ async fn bootstrap(
     Ok(Json(BootstrapReply {
         needs_setup: count == 0,
     }))
+}
+
+/// Usernames only, for any signed-in user: editors pick card assignees
+/// from it. Roles and ids stay behind the admin-only `/api/auth/users`.
+#[utoipa::path(get, path = "/api/auth/usernames", responses((status = 200, body = [String])))]
+async fn list_usernames(
+    State(state): State<TaskStore>,
+    _user: AuthUser,
+) -> Result<Json<Vec<String>>, ApiError> {
+    let users = state.store.list_users().await.map_err(store_err)?;
+    Ok(Json(users.into_iter().map(|u| u.username).collect()))
 }
 
 #[utoipa::path(get, path = "/api/auth/users", responses((status = 200, body = [UserDto]), (status = 403, body = str)))]
@@ -4654,6 +4666,7 @@ async fn install_script(
         logout,
         bootstrap,
         list_users,
+        list_usernames,
         create_user,
         list_workspaces,
         create_workspace,

@@ -14,7 +14,7 @@ import {
   fetch_tasks,
   fetch_comments,
   fetch_projects,
-  fetch_users,
+  fetch_usernames,
   fetch_agent_machine,
   query_param,
   set_query_param,
@@ -38,7 +38,6 @@ import {
   type CardRun,
   type ChecklistItem,
   type Comment,
-  type UserInfo,
   type ActiveRun,
   type ChatStreamEvent,
   type RunEvent,
@@ -147,7 +146,7 @@ export default function Task() {
   const [dTitle, setDTitle] = useState("");
   const [dDesc, setDDesc] = useState("");
   const [dAssignee, setDAssignee] = useState("");
-  const [users, setUsers] = useState<UserInfo[]>([]);
+  const [users, setUsers] = useState<string[]>([]);
   const [dComments, setDComments] = useState<Comment[]>([]);
   const [dCommentBody, setDCommentBody] = useState("");
   const [dTab, setDTab] = useState<"comments" | "agent" | "history">("comments");
@@ -332,7 +331,7 @@ export default function Task() {
     setDTab("comments");
     setDThinking(false);
     fetch_agents().then(setSavedAgents).catch(() => setSavedAgents([]));
-    fetch_users().then(setUsers).catch(() => setUsers([]));
+    fetch_usernames().then(setUsers).catch(() => setUsers([]));
     try {
       setDComments(await fetch_comments(card.id));
     } catch (err) {
@@ -1303,7 +1302,7 @@ export default function Task() {
               />
               <datalist id="task-user-list">
                 {users.map((u) => (
-                  <option key={u.username} value={u.username} />
+                  <option key={u} value={u} />
                 ))}
               </datalist>
             </div>
