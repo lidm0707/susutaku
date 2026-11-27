@@ -1,8 +1,7 @@
 # Playwright E2E Workflow: Backend in Docker + Mock Model
 
-Companion to `playwright-workflow.md` (which runs the backend on the host
-because real MLX inference needs macOS Metal). This stack has **no host
-dependency at all**: postgres, the backend, the model server and the
+Companion to `playwright-workflow.md` (which runs the backend on the host).
+This stack has **no host dependency at all**: postgres, the backend, the model server and the
 playwright runner all live on the internal compose network, and the model is a
 deterministic mock — so chat, toolcalling, summary, the scripted card flow and
 the sandboxed agent path can be tested end-to-end in CI without a GPU.
@@ -14,7 +13,7 @@ the sandboxed agent path can be tested end-to-end in CI without a GPU.
   postgres (susutaku_e2e) ---- backend (:8991, sandboxed agent) ---- web (nginx, proxies /api)
                                      |                                    |
                                      v                                    v
-                          mock-model (:8992, /api/inference)         playwright
+                          mock-model (:8992, /v1/chat/completions)         playwright
                                      |
                         deterministic replies (no GPU, no network)
 ```
@@ -23,7 +22,7 @@ the sandboxed agent path can be tested end-to-end in CI without a GPU.
 
 | Path | Purpose |
 |---|---|
-| `playwright/mock-model/server.js` | Mock of the local MLX model server: `/api/models`, `/api/models/select`, `/api/inference` |
+| `playwright/mock-model/server.js` | Mock OpenAI-compatible model server: `/v1/models`, `/v1/chat/completions` |
 | `docker/mock/Dockerfile.mock-model` | Mock model image (node:22-alpine, no deps) |
 | `docker/compose/playwright-backend.yml` | postgres + mock-model + backend + web + playwright, zero published ports; backend/web healthchecks gate the runner |
 | `playwright/tests/chat-mock.spec.ts` | Chat UI catalog, echo, toolcall round, summarize, `do task:` card flow, sandboxed agent run (gated on `E2E_MOCK_MODEL=1`) |
@@ -108,7 +107,7 @@ UX/snapshot suite stays on the host-backend stack from
   `backend/src/infra/postgres/`) against the *host*
   postgres from `docker/compose/base.yml` (port 5434) — keep it up while
   building. Runtime uses the compose postgres only. The compose `build:` must
-  set `target: backend-runtime` (the Dockerfile's last stage is a hub stub).
+  set `target: backend-runtime`.
 - There is no `/compact` command in the backend yet; the summary case rides
   `/api/chat` with the mock replying `MOCK-SUMMARY:`. A real endpoint would
   fold conversation context into one summary inference call.

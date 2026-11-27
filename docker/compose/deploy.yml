@@ -2,9 +2,9 @@
 #
 #   docker compose -f docker/compose/deploy.yml up --build -d
 #
-# Inference is remote (no Metal in containers): the backend's "local model"
-# provider talks to SUSUTAKU_LOCAL_MODEL_URL — run the model server on the
-# host (e.g. :8992) or point the env at any reachable model server.
+# Inference is external: the backend's Local provider talks to
+# SUSUTAKU_LOCAL_MODEL_URL — any OpenAI-compatible server (llama.cpp :8080,
+# LM Studio :1234), or configure cloud providers in Settings.
 # Only the web UI is published, loopback-only.
 name: susutaku-deploy
 
@@ -40,8 +40,8 @@ services:
       target: backend-runtime
     environment:
       DATABASE_URL: postgres://susutaku:susutaku@postgres:5432/susutaku
-      # Default: bundled mock model. For real inference run an MLX server on
-      # the host (:8992) and set SUSUTAKU_LOCAL_MODEL_URL=http://host.docker.internal:8992.
+      # Default: bundled mock model. For real inference run llama.cpp / LM Studio
+      # on the host and set SUSUTAKU_LOCAL_MODEL_URL=http://host.docker.internal:8080.
       SUSUTAKU_LOCAL_MODEL_URL: ${SUSUTAKU_LOCAL_MODEL_URL:-http://mock-model:8992}
       # codex login writes auth.json here; keep it on a volume so the
       # ChatGPT login survives container restarts.

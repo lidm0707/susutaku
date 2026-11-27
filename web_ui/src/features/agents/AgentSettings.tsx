@@ -629,7 +629,7 @@ export default function AgentSettings() {
                       </optgroup>
                     )}
                     {models.length > 0 && (
-                      <optgroup label="local mlx">
+                      <optgroup label="local (llama.cpp / LM Studio)">
                         {models.map((m) => (
                           <option key={m.name} value={m.name}>{pretty_name(m.name)}</option>
                         ))}

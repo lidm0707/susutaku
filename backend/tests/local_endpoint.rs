@@ -3,7 +3,6 @@ use std::net::{TcpListener, TcpStream};
 
 use backend::infra::model_client::{ModelCatalog, RemoteModel};
 use backend::port::outbound::{Inference, ModelEndpoint, ModelSwitch};
-use susutaku_mlx::tok::TokKind;
 
 const STUB_MODEL: &str = "stub-model";
 const MODELS_BODY: &str = r#"{"data":[{"id":"stub-model"}]}"#;
@@ -94,9 +93,7 @@ async fn openai_stub_list_select_submit() {
     let models = ModelCatalog::list(&model).expect("list after select");
     assert!(models[0].selected);
 
-    let rx = model
-        .submit("hi".to_owned(), 16, TokKind::Normal, false)
-        .expect("submit");
+    let rx = model.submit("hi".to_owned(), 16, false).expect("submit");
     let reply = rx.await.expect("join").expect("reply");
     assert_eq!(reply.model, STUB_MODEL);
     assert_eq!(reply.text, "stub reply");
@@ -115,4 +112,40 @@ fn set_base_url_trims_and_resets() {
     model.set_base_url("http://127.0.0.1:1/");
     assert_eq!(model.base_url(), "http://127.0.0.1:1");
     assert_eq!(ModelSwitch::selected(&model), None);
+}
+
+/// A stub that only answers when the bearer key matches (llama.cpp
+/// `--api-key`), else 401.
+fn spawn_keyed_stub(key: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind stub");
+    let addr = listener.local_addr().expect("stub addr");
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let request = read_request(&mut stream);
+            let authorized = request
+                .lines()
+                .any(|l| l.eq_ignore_ascii_case(&format!("authorization: Bearer {key}")));
+            if authorized {
+                respond(&mut stream, OK_STATUS, MODELS_BODY);
+            } else {
+                respond(&mut stream, "401 Unauthorized", "{}");
+            }
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[test]
+fn api_key_is_sent_as_bearer_and_can_be_cleared() {
+    let url = spawn_keyed_stub("sk-local");
+    let model = RemoteModel::new(&url);
+    assert!(!model.has_api_key());
+    assert!(ModelCatalog::list(&model).is_err(), "no key → 401");
+
+    let model = RemoteModel::new(&url).with_api_key("sk-local");
+    assert!(model.has_api_key());
+    assert_eq!(ModelCatalog::list(&model).expect("list with key").len(), 1);
+
+    model.set_api_key(Some("  ".into()));
+    assert!(!model.has_api_key(), "blank key clears");
 }

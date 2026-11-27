@@ -103,7 +103,7 @@ pub struct SettingsState {
     zai: RwLock<ZaiSettings>,
     client_env: RwLock<Option<ClientEnv>>,
     system_prompt: RwLock<String>,
-    local_endpoint: RwLock<String>,
+    local: RwLock<crate::infra::settings::local::LocalSettings>,
     alert_webhook: RwLock<Option<String>>,
     env_vars: RwLock<Vec<crate::infra::settings::env_vars::EnvVar>>,
 }
@@ -115,11 +115,7 @@ impl SettingsState {
             zai: RwLock::new(read_file().unwrap_or_default()),
             client_env: RwLock::new(crate::infra::client::env::read(&doc)),
             system_prompt: RwLock::new(read_system_prompt()),
-            local_endpoint: RwLock::new(
-                crate::infra::settings::local::read(&doc)
-                    .map(|s| s.endpoint)
-                    .unwrap_or_default(),
-            ),
+            local: RwLock::new(crate::infra::settings::local::read(&doc).unwrap_or_default()),
             alert_webhook: RwLock::new(crate::infra::alerts::read_webhook()),
             env_vars: RwLock::new(crate::infra::settings::env_vars::read(&doc)),
         }
@@ -151,21 +147,22 @@ impl SettingsState {
         Ok(())
     }
 
-    pub fn local_endpoint(&self) -> String {
-        self.local_endpoint
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub fn local(&self) -> crate::infra::settings::local::LocalSettings {
+        self.local.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn set_local_endpoint(&self, url: &str) -> Result<(), String> {
+    /// Save the Local provider endpoint; `api_key: None` keeps the stored
+    /// key, `Some("")` clears it.
+    pub fn set_local(&self, url: &str, api_key: Option<&str>) -> Result<(), String> {
+        let mut local = self.local();
+        local.endpoint = url.to_owned();
+        if let Some(key) = api_key {
+            local.api_key = key.trim().to_owned();
+        }
         let mut doc = read_doc();
-        crate::infra::settings::local::write(&mut doc, url);
+        crate::infra::settings::local::write(&mut doc, &local);
         write_doc(&doc)?;
-        *self
-            .local_endpoint
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = url.to_owned();
+        *self.local.write().unwrap_or_else(|e| e.into_inner()) = local;
         Ok(())
     }
 

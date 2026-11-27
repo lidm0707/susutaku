@@ -46,7 +46,7 @@ docker compose -f docker/compose/base.yml up -d postgres
 | Task model + Postgres store | `crates/task-rs` (`query_as!`, Postgres on 5434) |
 | Agent sandbox | `crates/core-agent/src/sandbox/{macos,linux,windows}.rs` |
 | Web UI (React TS, vite) | `web_ui/src/` — overlays: SlideOver for heavy content, Modal for light (in `src/ui/Overlay.tsx`) |
-| Inference | remote always: `RemoteModel` from `SUSUTAKU_LOCAL_MODEL_URL` (default 127.0.0.1:8992); MLX never runs in the backend container |
+| Inference | external always: providers (cloud API, Claude/Codex OAuth) or the Local provider `RemoteModel` — OpenAI-compatible llama.cpp / LM Studio at `SUSUTAKU_LOCAL_MODEL_URL` (default 127.0.0.1:8080) |
 
 ## E2E (playwright)
 
@@ -58,7 +58,7 @@ docker compose -f docker/compose/playwright-pipe.yml up --build --exit-code-from
 ```
 
 Gotchas:
-- compose `build:` MUST set `target: backend-runtime` (last stage is hub-runtime).
+- compose `build:` sets `target: backend-runtime`.
 - e2e admin creds are auto-seeded owner/owner + password rotation
   (`E2E_ADMIN_NEW_PASSWORD`).
 - gate services with healthchecks, not plain `depends_on`.

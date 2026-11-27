@@ -4,13 +4,10 @@
 use std::sync::Arc;
 
 use backend::app::ChatUseCase;
-use backend::domain::{
-    BoardResult, ChatCmd, GenReply, SearchMode, SearchResult, TOOL_DENIED,
-};
+use backend::domain::GenStats;
+use backend::domain::{BoardResult, ChatCmd, GenReply, SearchMode, SearchResult, TOOL_DENIED};
 use backend::port::inbound::ChatHandling;
 use backend::port::outbound::{BoardOps, Fetcher, Inference, ModelSwitch, Runner, Searcher};
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 
 const SEARCH_ERROR: &str = "No useful DuckDuckGo Instant Answer results were found for: donald";
 
@@ -49,7 +46,6 @@ impl Inference for ToolThenReplyEngine {
         &self,
         prompt: String,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -112,7 +108,6 @@ async fn search_failure_does_not_abort_chat() {
             message: "can you search donald and make card that infor".to_string(),
             mode: SearchMode::Auto,
             max_tokens: 64,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token: None,
             agent: None,

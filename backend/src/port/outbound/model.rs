@@ -11,10 +11,14 @@ pub trait ModelEngines: Send + Sync + 'static {
     fn engine_for(&self, model: &str) -> Option<Arc<dyn Inference>>;
 }
 
-/// Port: runtime reconfiguration of the local-model endpoint.
+/// Port: runtime reconfiguration of the Local provider (llama.cpp, LM
+/// Studio, any OpenAI-compatible server).
 pub trait ModelEndpoint: Send + Sync + 'static {
     fn set_base_url(&self, url: &str);
     fn base_url(&self) -> String;
+    /// Bearer key for the server; `None` / empty clears it.
+    fn set_api_key(&self, key: Option<String>);
+    fn has_api_key(&self) -> bool;
 }
 
 /// Port: selects which local model handles generations.

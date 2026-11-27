@@ -6051,3 +6051,35 @@ select.agent-multi {
 .perm-verdict.perm-deny strong {
   color: #f2b8b8;
 }
+
+/* local provider card */
+.local-presets,
+.local-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.5rem;
+}
+.local-presets button {
+  font-size: 0.75rem;
+  padding: 0.2rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid #444;
+  background: transparent;
+  color: #ccc;
+  cursor: pointer;
+}
+.local-presets button:hover {
+  border-color: #888;
+  color: #eee;
+}
+.local-probe {
+  margin: 0.25rem 0;
+  font-size: 0.8rem;
+}
+.local-probe.ok {
+  color: #8ce68c;
+}
+.local-probe.fail {
+  color: #f2b8b8;
+}

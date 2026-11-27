@@ -1,23 +1,22 @@
-//! Remote provider client: local-model HTTP adapter speaking the
-//! OpenAI-compatible Chat Completions protocol first, with the legacy
-//! proto as fallback.
+//! Local provider client: any OpenAI-compatible server — llama.cpp
+//! `llama-server`, LM Studio, vLLM, Ollama's `/v1` — reached at a base URL
+//! (`/v1/models`, `/v1/chat/completions`), with an optional bearer key.
 
 use std::sync::RwLock;
 
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
-
-use crate::domain::{GenReply, ReplyRx};
+use crate::domain::{GenReply, GenStats, ReplyRx};
 use crate::port::outbound::{Inference, ModelEndpoint, ModelSwitch};
 
 const HTTP_OK_RANGE: std::ops::Range<u16> = 200..300;
-const MODELS_PATH: &str = "/api/models";
-const SELECT_PATH: &str = "/api/models/select";
-const INFERENCE_PATH: &str = "/api/inference";
-const OPENAI_MODELS_PATH: &str = "/v1/models";
-const OPENAI_CHAT_PATH: &str = "/v1/chat/completions";
-const OPENAI_ENGINE: &str = "openai";
-const OPENAI_DEFAULT_MODEL: &str = "default";
+const MODELS_PATH: &str = "/v1/models";
+const CHAT_PATH: &str = "/v1/chat/completions";
+/// Reported as the engine of every listed model.
+pub const OPENAI_ENGINE: &str = "openai";
+/// Model name sent before the user picks one; llama.cpp serves its single
+/// loaded model under any name, LM Studio uses its active model.
+const DEFAULT_MODEL: &str = "default";
+const AUTH_HEADER: &str = "Authorization";
+const BEARER: &str = "Bearer ";
 const ZERO_SECS: f64 = 0.0;
 
 pub struct ModelEntry {
@@ -28,31 +27,29 @@ pub struct ModelEntry {
     pub selected: bool,
 }
 
-/// Catalog of models hosted on the remote model server.
+/// Catalog of models the local provider serves.
 pub trait ModelCatalog: Send + Sync + 'static {
     fn list(&self) -> Result<Vec<ModelEntry>, String>;
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Auto,
-    OpenAi,
-    Legacy,
-}
-
 pub struct RemoteModel {
     base_url: RwLock<String>,
+    api_key: RwLock<Option<String>>,
     selected: RwLock<Option<String>>,
-    mode: RwLock<Mode>,
 }
 
 impl RemoteModel {
     pub fn new(base_url: &str) -> Self {
         Self {
             base_url: RwLock::new(trim_url(base_url)),
+            api_key: RwLock::new(None),
             selected: RwLock::new(None),
-            mode: RwLock::new(Mode::Auto),
         }
+    }
+
+    pub fn with_api_key(self, key: &str) -> Self {
+        self.set_api_key(Some(key.to_owned()));
+        self
     }
 
     fn url(&self, path: &str) -> String {
@@ -61,6 +58,13 @@ impl RemoteModel {
 
     fn base_url(&self) -> String {
         self.base_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn key(&self) -> Option<String> {
+        self.api_key
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
@@ -76,55 +80,55 @@ impl RemoteModel {
     fn set_selected(&self, name: Option<String>) {
         *self.selected.write().unwrap_or_else(|e| e.into_inner()) = name;
     }
-
-    fn reset(&self, url: String) {
-        *self.base_url.write().unwrap_or_else(|e| e.into_inner()) = url;
-        *self.mode.write().unwrap_or_else(|e| e.into_inner()) = Mode::Auto;
-        *self.selected.write().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-
-    fn mode(&self) -> Mode {
-        let mut mode = self.mode.write().unwrap_or_else(|e| e.into_inner());
-        if *mode == Mode::Auto {
-            *mode = detect_mode(&self.base_url());
-        }
-        *mode
-    }
-
-    fn post_json(url: String, body: serde_json::Value) -> Result<serde_json::Value, String> {
-        let resp = ureq::post(&url)
-            .send_json(body)
-            .map_err(|e| format!("POST {url}: {e}"))?;
-        to_value(resp, &url)
-    }
-
-    fn get_json(url: String) -> Result<serde_json::Value, String> {
-        let resp = ureq::get(&url)
-            .call()
-            .map_err(|e| format!("GET {url}: {e}"))?;
-        to_value(resp, &url)
-    }
 }
 
 impl ModelEndpoint for RemoteModel {
     fn set_base_url(&self, url: &str) {
-        self.reset(trim_url(url));
+        *self.base_url.write().unwrap_or_else(|e| e.into_inner()) = trim_url(url);
+        self.set_selected(None);
     }
 
     fn base_url(&self) -> String {
         RemoteModel::base_url(self)
     }
+
+    fn set_api_key(&self, key: Option<String>) {
+        *self.api_key.write().unwrap_or_else(|e| e.into_inner()) =
+            key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty());
+    }
+
+    fn has_api_key(&self) -> bool {
+        self.key().is_some()
+    }
 }
 
 fn trim_url(url: &str) -> String {
-    url.trim_end_matches('/').to_string()
+    url.trim().trim_end_matches('/').to_string()
 }
 
-fn detect_mode(base: &str) -> Mode {
-    match RemoteModel::get_json(format!("{base}{OPENAI_MODELS_PATH}")) {
-        Ok(v) if v.get("data").and_then(|d| d.as_array()).is_some() => Mode::OpenAi,
-        _ => Mode::Legacy,
+fn authorized(req: ureq::Request, key: Option<&str>) -> ureq::Request {
+    match key {
+        Some(k) => req.set(AUTH_HEADER, &format!("{BEARER}{k}")),
+        None => req,
     }
+}
+
+fn get_json(url: String, key: Option<&str>) -> Result<serde_json::Value, String> {
+    let resp = authorized(ureq::get(&url), key)
+        .call()
+        .map_err(|e| format!("GET {url}: {e}"))?;
+    to_value(resp, &url)
+}
+
+fn post_json(
+    url: String,
+    key: Option<&str>,
+    body: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let resp = authorized(ureq::post(&url), key)
+        .send_json(body)
+        .map_err(|e| format!("POST {url}: {e}"))?;
+    to_value(resp, &url)
 }
 
 fn to_value(resp: ureq::Response, url: &str) -> Result<serde_json::Value, String> {
@@ -135,96 +139,42 @@ fn to_value(resp: ureq::Response, url: &str) -> Result<serde_json::Value, String
         .map_err(|e| format!("{url}: decode json: {e}"))
 }
 
-fn parse_stats(stats: &serde_json::Value) -> Result<GenStats, String> {
-    let get_num = |key: &str| {
-        stats
-            .get(key)
-            .and_then(|v| v.as_f64())
-            .ok_or_else(|| format!("stats missing `{key}`"))
-    };
-    Ok(GenStats {
-        prompt_tokens: get_num("prompt_tokens")? as usize,
-        prompt_secs: get_num("prompt_secs")?,
-        decode_tokens: get_num("decode_tokens")? as usize,
-        decode_secs: get_num("decode_secs")?,
-    })
-}
-
 impl ModelCatalog for RemoteModel {
     fn list(&self) -> Result<Vec<ModelEntry>, String> {
-        match self.mode() {
-            Mode::OpenAi => {
-                let value = Self::get_json(self.url(OPENAI_MODELS_PATH))?;
-                let data = value
-                    .get("data")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| format!("{OPENAI_MODELS_PATH}: expected `data` array"))?;
-                let selected = self.selected();
-                Ok(data
-                    .iter()
-                    .map(|m| ModelEntry {
-                        name: m
-                            .get("id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string(),
-                        loadable: true,
-                        bytes: 0,
-                        engine: OPENAI_ENGINE.to_owned(),
-                        selected: selected.as_deref() == m.get("id").and_then(|v| v.as_str()),
-                    })
-                    .collect())
-            }
-            _ => {
-                let value = Self::get_json(self.url(MODELS_PATH))?;
-                let entries = value
-                    .as_array()
-                    .ok_or_else(|| format!("{MODELS_PATH}: expected array"))?;
-                entries
-                    .iter()
-                    .map(|m| {
-                        Ok(ModelEntry {
-                            name: m
-                                .get("name")
-                                .and_then(|v| v.as_str())
-                                .ok_or("model missing `name`")?
-                                .to_string(),
-                            loadable: m
-                                .get("loadable")
-                                .and_then(|v| v.as_bool())
-                                .ok_or("model missing `loadable`")?,
-                            bytes: m
-                                .get("bytes")
-                                .and_then(|v| v.as_u64())
-                                .ok_or("model missing `bytes`")?,
-                            engine: m
-                                .get("engine")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or_default()
-                                .to_string(),
-                            selected: m.get("selected").and_then(|v| v.as_bool()).unwrap_or(false),
-                        })
-                    })
-                    .collect()
-            }
-        }
+        let value = get_json(self.url(MODELS_PATH), self.key().as_deref())?;
+        let data = value
+            .get("data")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| format!("{MODELS_PATH}: expected `data` array"))?;
+        let selected = self.selected();
+        Ok(data
+            .iter()
+            .filter_map(|m| m.get("id").and_then(|v| v.as_str()))
+            .map(|id| ModelEntry {
+                name: id.to_owned(),
+                loadable: true,
+                bytes: 0,
+                engine: OPENAI_ENGINE.to_owned(),
+                selected: selected.as_deref() == Some(id),
+            })
+            .collect())
     }
 }
 
-fn openai_submit(
+fn chat(
     base: String,
+    key: Option<String>,
     model: String,
     prompt: String,
     max_tokens: usize,
 ) -> Result<GenReply, String> {
-    let url = format!("{base}{OPENAI_CHAT_PATH}");
     let body = serde_json::json!({
         "model": model,
         "messages": [{ "role": "user", "content": prompt }],
         "max_tokens": max_tokens,
         "stream": false,
     });
-    let value = RemoteModel::post_json(url, body)?;
+    let value = post_json(format!("{base}{CHAT_PATH}"), key.as_deref(), body)?;
     let text = value
         .get("choices")
         .and_then(|c| c.get(0))
@@ -252,56 +202,13 @@ fn openai_submit(
     })
 }
 
-fn legacy_submit(
-    base: String,
-    prompt: String,
-    max_tokens: usize,
-    tok: TokKind,
-    think: bool,
-) -> Result<GenReply, String> {
-    let url = format!("{base}{INFERENCE_PATH}");
-    let body = serde_json::json!({
-        "prompt": prompt,
-        "max_tokens": max_tokens,
-        "tok": tok.as_str(),
-        "think": think,
-    });
-    let v = RemoteModel::post_json(url, body)?;
-    Ok(GenReply {
-        model: v
-            .get("model")
-            .and_then(|m| m.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        text: v
-            .get("text")
-            .and_then(|t| t.as_str())
-            .unwrap_or_default()
-            .to_string(),
-        stats: parse_stats(v.get("stats").unwrap_or(&serde_json::Value::Null))?,
-    })
-}
-
 impl Inference for RemoteModel {
-    fn submit(
-        &self,
-        prompt: String,
-        max_tokens: usize,
-        tok: TokKind,
-        think: bool,
-    ) -> Result<ReplyRx, String> {
+    fn submit(&self, prompt: String, max_tokens: usize, _think: bool) -> Result<ReplyRx, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let base = self.base_url();
-        let mode = self.mode();
-        let model = self
-            .selected()
-            .unwrap_or_else(|| OPENAI_DEFAULT_MODEL.to_owned());
+        let (base, key) = (self.base_url(), self.key());
+        let model = self.selected().unwrap_or_else(|| DEFAULT_MODEL.to_owned());
         tokio::task::spawn_blocking(move || {
-            let result = match mode {
-                Mode::OpenAi => openai_submit(base, model, prompt, max_tokens),
-                _ => legacy_submit(base, prompt, max_tokens, tok, think),
-            };
-            let _ = tx.send(result);
+            let _ = tx.send(chat(base, key, model, prompt, max_tokens));
         });
         Ok(rx)
     }
@@ -309,25 +216,11 @@ impl Inference for RemoteModel {
 
 impl ModelSwitch for RemoteModel {
     fn select(&self, name: &str) -> Result<(), String> {
-        match self.mode() {
-            Mode::OpenAi => {
-                self.set_selected(Some(name.to_owned()));
-                Ok(())
-            }
-            _ => {
-                Self::post_json(self.url(SELECT_PATH), serde_json::json!({ "name": name }))?;
-                Ok(())
-            }
-        }
+        self.set_selected(Some(name.to_owned()));
+        Ok(())
     }
 
     fn selected(&self) -> Option<String> {
-        match self.mode() {
-            Mode::OpenAi => self.selected(),
-            _ => {
-                let models = ModelCatalog::list(self).ok()?;
-                models.into_iter().find(|m| m.selected).map(|m| m.name)
-            }
-        }
+        RemoteModel::selected(self)
     }
 }

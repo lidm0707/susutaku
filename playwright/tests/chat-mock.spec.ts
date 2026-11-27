@@ -95,13 +95,16 @@ async function openChatModal(page: import("@playwright/test").Page) {
 }
 
 test.describe("chat against the mock model (backend in container)", () => {
-  test("model catalog serves the mock model", async ({ request }) => {
+  test("local provider lists the mock model and selects it", async ({ request }) => {
+    // the Local provider reads /v1/models from the OpenAI-compatible server
     const res = await request.get(`${API}/api/models`);
     expect(res.ok()).toBeTruthy();
     const models = (await res.json()) as { name: string; selected: boolean }[];
-    const mock = models.find((m) => m.name === MOCK_MODEL);
-    expect(mock).toBeTruthy();
-    expect(mock?.selected).toBe(true);
+    expect(models.some((m) => m.name === MOCK_MODEL)).toBe(true);
+    const sel = await request.post(`${API}/api/models/select`, { data: { name: MOCK_MODEL } });
+    expect(sel.ok()).toBeTruthy();
+    const after = (await (await request.get(`${API}/api/models`)).json()) as { name: string; selected: boolean }[];
+    expect(after.find((m) => m.name === MOCK_MODEL)?.selected).toBe(true);
   });
 
   test("chat ui sends a message and shows the mock echo reply", async ({

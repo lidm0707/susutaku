@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use crate::domain::{
-    ArtifactKind, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, INTERRUPTED_NOTE,
-    PermissionGate, Prompt, ResourceService, SearchMode, SearchResult, SkillService, TOOL_DENIED,
-    TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall, ToolEvent, ToolKind, ToolSet,
-    ToolUse,
+    ArtifactKind, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, GenStats,
+    INTERRUPTED_NOTE, PermissionGate, Prompt, ResourceService, SearchMode, SearchResult,
+    SkillService, TOOL_DENIED, TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall,
+    ToolEvent, ToolKind, ToolSet, ToolUse,
 };
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::ModelEngines;
@@ -15,8 +15,6 @@ use crate::port::outbound::{
     AgentConfigRepo, AgentRun, Approvals, BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch,
     Runner, Searcher, ThreadEnvs,
 };
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 use task_rs::resource::UpsertResource;
 use task_rs::{Decision, Permissions, ThinkLevel};
 
@@ -333,7 +331,7 @@ impl ChatUseCase {
         {
             return None;
         }
-        if !self.is_work_request(&cmd.message, cmd.tokenizer).await {
+        if !self.is_work_request(&cmd.message).await {
             return None;
         }
         let create = BoardOp::CreateCard {
@@ -360,10 +358,10 @@ impl ChatUseCase {
     }
 
     /// One tiny YES/NO inference: does the message ask for work?
-    async fn is_work_request(&self, message: &str, tok: TokKind) -> bool {
+    async fn is_work_request(&self, message: &str) -> bool {
         let prompt = format!("{CLASSIFY_PROMPT}{message}{CLASSIFY_QUESTION}");
         match self
-            .infer(&self.engine, prompt, None, CLASSIFY_MAX_TOKENS, tok, false)
+            .infer(&self.engine, prompt, None, CLASSIFY_MAX_TOKENS, false)
             .await
         {
             Ok(r) => r.text.trim().to_uppercase().starts_with(CLASSIFY_YES),
@@ -377,10 +375,9 @@ impl ChatUseCase {
         prompt: String,
         image: Option<String>,
         max_tokens: usize,
-        tok: TokKind,
         think: bool,
     ) -> Result<GenReply, String> {
-        let rx = engine.submit_with_image(prompt, image, max_tokens, tok, think)?;
+        let rx = engine.submit_with_image(prompt, image, max_tokens, think)?;
         rx.await
             .map_err(|_| "inference dropped the job".to_string())?
     }
@@ -727,14 +724,7 @@ impl ChatHandling for ChatUseCase {
         );
         let engine = self.agent_engine(cmd.agent.as_deref()).await;
         let mut reply = self
-            .infer(
-                &engine,
-                prompt,
-                cmd.image.clone(),
-                cmd.max_tokens,
-                cmd.tokenizer,
-                think,
-            )
+            .infer(&engine, prompt, cmd.image.clone(), cmd.max_tokens, think)
             .await?;
         let mut last_good = (reply.text.clone(), reply.model.clone(), reply.stats);
 
@@ -754,7 +744,7 @@ impl ChatHandling for ChatUseCase {
                         &tools,
                     );
                     reply = match self
-                        .infer(&engine, prompt, None, cmd.max_tokens, cmd.tokenizer, think)
+                        .infer(&engine, prompt, None, cmd.max_tokens, think)
                         .await
                     {
                         Ok(r) => {
@@ -919,7 +909,7 @@ impl ChatHandling for ChatUseCase {
                 &tools,
             );
             reply = match self
-                .infer(&engine, prompt, None, cmd.max_tokens, cmd.tokenizer, think)
+                .infer(&engine, prompt, None, cmd.max_tokens, think)
                 .await
             {
                 Ok(r) => {
@@ -969,7 +959,6 @@ impl ChatHandling for ChatUseCase {
                     Prompt::build(&cmd.message, &context, false, false, &tools),
                     None,
                     cmd.max_tokens,
-                    cmd.tokenizer,
                     think,
                 )
                 .await

@@ -1,13 +1,13 @@
 # susutaku local orchestration.
 #
-# Daily driver (Metal on host, backend NOT in docker):
+# Daily driver (backend on host, NOT in docker):
 #   make up          # postgres + web (nginx UI, http://localhost:3334)
-#   make backend     # backend on host, real MLX models from models/
-#   make mock-model  # instead of `make backend`: fake model server :8992
+#   make backend     # backend on host; models come from the providers you set
+#                    # (Local = llama.cpp / LM Studio at SUSUTAKU_LOCAL_MODEL_URL)
+#   make mock-model  # fake OpenAI-compatible model server on :8992 for testing
 #
 # Fully-containerized stacks:
 #   make e2e         # postgres + mock-model + backend + web + playwright
-#   make client-test # hub + backend + sandbox client integration test
 #
 # Everything: make down
 
@@ -16,7 +16,6 @@ MAIN    := -f docker/compose/base.yml
 DEMO    := -f docker/compose/demo.yml
 DEPLOY  := -f docker/compose/deploy.yml
 E2E     := -f docker/compose/playwright-backend.yml
-CLIENT  := -f docker/compose/client-test.yml
 
 WEB_PORT     := 3334
 BACKEND_PORT := 8991
@@ -24,7 +23,7 @@ MODEL_PORT   := 8992
 
 MOCK_IMAGE := susutaku-mock-model
 
-.PHONY: help run up down web db logs backend mock-model e2e e2e-down client-test client-test-down clean cover cover-html
+.PHONY: help run up down web db logs backend mock-model e2e e2e-down clean cover cover-html
 
 help:
 	@grep -E '^# |^[a-z-]+:' Makefile
@@ -39,7 +38,7 @@ real-demo:
 	@echo "demo stack up (mock local model). logs: $(COMPOSE) $(DEMO) logs -f"
 
 ## deploy: one compose — pg + backend + web(nginx), private, loopback UI only
-## host model server must run separately (Metal): make mock-model, or your MLX server on :8992
+## the model runs outside: make mock-model, or llama.cpp / LM Studio on the host
 deploy:
 	$(COMPOSE) $(DEPLOY) up --build -d
 	@until curl -sf http://localhost:$(WEB_PORT) >/dev/null; do sleep 1; done
@@ -77,11 +76,11 @@ adminer:
 logs:
 	$(COMPOSE) $(MAIN) logs -f
 
-## backend: run backend on host (real MLX, needs Metal)
+## backend: run backend on host (point the Local provider at llama.cpp / LM Studio)
 backend:
 	cargo run -p backend
 
-## mock-model: fake model server on :8992 (use INSTEAD of real backend)
+## mock-model: fake OpenAI-compatible model server on :8992 (no real model needed)
 mock-model:
 	docker build -f docker/mock/Dockerfile.mock-model -t $(MOCK_IMAGE) .
 	docker rm -f susutaku-mock-model 2>/dev/null || true
@@ -99,18 +98,12 @@ e2e:
 	$(COMPOSE) $(E2E) up --build -d
 	$(COMPOSE) $(E2E) logs -f playwright
 
-## client-test: hub + backend + sandbox client, then show RESULT lines
-client-test:
-	$(COMPOSE) $(CLIENT) up --build -d
-	$(COMPOSE) $(CLIENT) logs hub | grep RESULT || true
-
 ## down: stop all stacks (keeps volumes)
 down:
 	$(COMPOSE) $(DEPLOY) down || true
 	$(COMPOSE) $(DEMO) down || true
 	$(COMPOSE) $(MAIN) down || true
 	$(COMPOSE) $(E2E) down || true
-	$(COMPOSE) $(CLIENT) down || true
 	$(COMPOSE) $(MAIN) --profile adminer down || true
 	-docker rm -f susutaku-mock-model
 
@@ -128,4 +121,3 @@ clean: down
 	$(COMPOSE) $(DEMO) down -v || true
 	$(COMPOSE) $(MAIN) down -v
 	$(COMPOSE) $(E2E) down -v || true
-	$(COMPOSE) $(CLIENT) down -v || true

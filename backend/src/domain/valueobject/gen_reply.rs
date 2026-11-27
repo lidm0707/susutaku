@@ -1,6 +1,6 @@
 //! Inference result value objects.
 
-use susutaku_mlx::stats::GenStats;
+use super::GenStats;
 
 /// Result of one queued generation.
 pub struct GenReply {

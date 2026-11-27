@@ -9,13 +9,12 @@ use task_rs::{COLUMN_DONE, COLUMN_FAILED, CardRow, RunRecordNew, StoreError};
 use backend::app::card_run;
 use backend::app::task::TaskApp;
 use backend::domain::GenReply;
+use backend::domain::GenStats;
 use backend::domain::{CardService, CommentService, NewCard};
 use backend::port::outbound::{
     MockAgentConfigRepo, MockCardRepo, MockCardTx, MockCommentRepo, MockCommentTx, MockProjectRepo,
     MockResourceRepo, MockSkillRepo, MockWorkspaceRepo,
 };
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 
 const CARD_ID: i64 = 5;
 const AGENT_NAME: &str = "qwen";
@@ -189,7 +188,6 @@ impl backend::port::outbound::Inference for FixedEngine {
         &self,
         prompt: String,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -377,7 +375,6 @@ async fn run_card_routes_through_agent_model() {
             &self,
             _: String,
             _: usize,
-            _: TokKind,
             _: bool,
         ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
             Err("shared engine must not be used".to_string())

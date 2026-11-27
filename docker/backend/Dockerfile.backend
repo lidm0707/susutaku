@@ -19,10 +19,6 @@ ENV SQLX_OFFLINE=true
 # NOTE: --bin filters the whole build, so the backend needs its own command.
 RUN cargo build --release -p backend && cargo build --release -p core-agent --bin susutaku-mcp
 
-# Hub-only build: the client-test stack uses a tiny proto-rs stub hub instead
-# of the model server, so no MLX/model deps are needed at runtime.
-RUN cargo build --release -p proto-rs --example hub_stub
-
 FROM debian:stable-slim AS backend-runtime
 # curl for in-container API tests (the stack publishes no ports); certs for https probes.
 # node + @openai/codex: the codex oauth bridge and `codex exec` need the CLI
@@ -51,13 +47,3 @@ WORKDIR /app
 EXPOSE 8991
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]
 
-# Hub-only runtime (docker-compose.client-test.yml): tiny stub hub that
-# registers client nodes and round-trips a probe command to each.
-FROM debian:stable-slim AS hub-runtime
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/target/release/examples/hub_stub /usr/local/bin/hub_stub
-ENV HUB_PORT=8993
-EXPOSE 8993
-ENTRYPOINT ["hub_stub"]

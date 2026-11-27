@@ -18,16 +18,10 @@ susutaku/
 │   ├── core-agent/            ← agent state, podman sandbox (podman/{sandbox,runner,image}.rs),
 │   │                            sandbox contract (sandbox_abstract_layer.rs), toolcalls, web search
 │   ├── manager-rs/            ← manager process: per-agent/per-task slots, work trees, run/logs API
-│   ├── local_model/           ← standalone model server (MLX on Metal, hub, HTTP API)
-│   │                            — owns model size/quant policy (see its AGENTS.md)
-│   ├── hf_loader/             ← model dir scanning + loadability filter (policy: local_model/AGENTS.md)
-│   ├── mlx-rs/                ← MLX inference backend
-│   ├── gguf-rs/               ← GGUF model file parsing
 │   ├── task-rs/             ← task board MODEL only (pure data, zero SQL)
 │   │                            workspace → project → card; rows, DTOs, StoreError,
 │   │                            TaskStatus transitions; SQL lives in backend/infra/postgres
 │   ├── prompt-sys/            ← prompt builder + sections
-│   ├── proto-rs/              ← hub/client protocol (codec, client, server)
 │   ├── agent_3th_cli/         ← claude_cli · codex_cli (CLI integrations)
 │   ├── cloud_model_api/       ← zai_api · ai_interface_layer (cloud model HTTP APIs)
 │   ├── latenspace/            ← latent context store (token-budgeted context entries)
@@ -42,7 +36,6 @@ susutaku/
 │   ├── web/                   ← Dockerfile.web · nginx.conf
 │   ├── mock/                  ← Dockerfile.mock-model
 │   └── test/                  ← Dockerfile.playwright
-├── models/                    ← local model dirs (see names_models.md)
 ├── .plans/                    ← numbered plan files (00–99) — write one per task
 ├── check_pipe/                ← artifacts of the playwright-pipe e2e stack
 ├── check_real/                ← artifacts of real-run checks
@@ -62,10 +55,11 @@ susutaku/
   `sandbox_abstract_layer.rs`; the shipping backend is the **rootless podman
   sandbox** (`podman/`: sandbox, runner, limits, image mgmt).
   Toolcalls (fetch, web search, card create, MCP server) live in `toolcall/`.
-- `crates/hf_loader` — model dir scanning + loadability filter (policy: `crates/local_model/AGENTS.md`)
-- `crates/mlx-rs` — MLX inference backend
-- `crates/local_model` — standalone model server (MLX on Metal, hub, HTTP API).
-  Owns the model size/quantization policy — see `crates/local_model/AGENTS.md`.
+- **No model runs inside susutaku.** Models come from providers: cloud APIs
+  (z.ai), OAuth CLIs (Claude, Codex) and the **Local provider** — any
+  OpenAI-compatible server (llama.cpp `llama-server` :8080, LM Studio :1234,
+  Ollama :11434) at a base URL with an optional bearer key
+  (`backend/src/infra/model_client.rs`, Settings → providers → local).
 - `crates/task-rs` — task board MODEL, pure data + ops, zero SQL; hierarchy
   workspace → project → task (card); one entity per piece of work — a Board
   Card IS a Task. Cards carry agent state (`agent_name`, `agent_state` JSON),
@@ -76,7 +70,6 @@ susutaku/
   automation, never a card. All SQL lives in
   `backend/src/infra/postgres/` (one file per table, owns `MIGRATION_SQL`
   + the `Store`); store integration tests live in `backend/tests/`.
-- `crates/gguf-rs` — GGUF model file parsing
 - `crates/agent_3th_cli/` — third-party CLI integrations (`claude_cli`, `codex_cli`)
 - `crates/cloud_model_api/` — cloud model HTTP APIs (`zai_api`, `ai_interface_layer`)
 - `crates/latenspace` — latent context: token-budgeted `Context` entries
@@ -90,17 +83,16 @@ susutaku/
 - The backend can run alone in a container (`docker/backend/Dockerfile.backend`,
   `debian:stable-slim`) and execute agents in-container: agent commands run in
   the **rootless podman sandbox** (`crates/core-agent/src/podman/`) — nested
-  podman with the sandbox image built at container start. No macOS/Metal
-  dependency in the agent path. Private compose stack:
+  podman with the sandbox image built at container start. Private compose stack:
   `docker/compose/sandbox.yml` (postgres + backend, no published ports; test
   via `docker compose exec` + curl).
 - Required compose flags — nested podman needs namespace/FUSE/cgroup
   delegation: `security_opt: [seccomp=unconfined, apparmor=unconfined]`,
   `privileged: true`, `/dev/fuse` (full story: `docs/podman-sandbox.md`).
-- Inference is always remote: `main.rs` builds `RemoteModel` from
-  `SUSUTAKU_LOCAL_MODEL_URL` (default `127.0.0.1:8992`). In a container set it
-  to the host model server (`http://host.docker.internal:8992`) — MLX itself
-  never runs inside the backend container.
+- Inference is always external: `main.rs` builds the Local provider
+  (`RemoteModel`) from the saved Settings endpoint, else
+  `SUSUTAKU_LOCAL_MODEL_URL` (default `http://127.0.0.1:8080`, llama.cpp). In a
+  container point it at the host server (`http://host.docker.internal:8080`).
 - `DATABASE_URL` must point at the postgres service (not `localhost:5434`).
 - Agent sandbox network defaults to `--network=none`: agent commands have no
   internet unless a run explicitly enables it (e.g. card runs fetching dependencies);
@@ -122,9 +114,8 @@ susutaku/
   (postgres + mock-model + backend + web + playwright, no published ports);
   host-backend variant: `docker/compose/playwright.yml`. Details:
   `docs/playwright-workflow.md`, `docs/playwright-backend-workflow.md`.
-- `Dockerfile.backend` is multi-stage and its LAST stage is `hub-runtime` —
-  compose `build:` MUST set `target: backend-runtime` or the container
-  silently runs the hub stub instead of the backend.
+- `Dockerfile.backend` is multi-stage; compose `build:` sets
+  `target: backend-runtime`.
 - The backend auto-seeds `owner`/`owner` (must_change_password) on a fresh DB,
   so e2e admin creds are owner/owner + rotation (`E2E_ADMIN_NEW_PASSWORD`),
   not a separate e2e-admin user.

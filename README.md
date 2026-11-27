@@ -4,130 +4,52 @@
   <img src="assets/susutaku_jibi.png" alt="susutaku mascot" width="360" />
 </div>
 
-**susutaku is a harness agent**: it plans work, automates executing that plan,
-and scales execution across machines through a manager process — powered by an
-improved local model server.
+**susutaku is an agent harness for scheduled work.** Agents run your tasks on
+a schedule or on demand, inside a sandbox, with Claude Code-style permissions —
+and you supervise everything from one inbox. Bring your own model: a cloud
+API, an OAuth CLI, or a local OpenAI-compatible server (llama.cpp, LM Studio).
 
 ```
-plan → pipeline of stages → manager process spawns sandboxed agents → results + state
-                ↑
-   local model server (MLX / GGUF hub)
+routine / task card ──▶ agent (persona · tools · permission policy)
+                              │ model: cloud API · Claude/Codex OAuth · local llama.cpp / LM Studio
+                              ▼
+                 tool call ──▶ permission gate ──▶ allow → podman sandbox / web / board
+                                                  ask   → your approvals inbox
+                                                  deny  → refused, model told why
 ```
 
 ## What it does
 
-1. **Plan** — work is captured as plans (`.plans`, numbered 00–99) and tasks on
-   a Kanban board (workspace → project → card), each card carrying per-card
-   agent state.
-2. **Automate the plan** — routines run on a cron schedule; each card runs its
-   assigned agent (model inference + tools) directly.
-3. **Scale across machines** — the **manager process** (`manager-rs`) owns one
-   sandboxed work tree per agent, spawns agent sandboxes on demand, runs the
-   agent's commands inside them, and on task finish returns the result plus the
-   sandbox state (cwd + transcript) before teardown. Stale work trees from
-   crashed runs are reclaimed automatically.
-4. **Local model server** — `local_model` serves inference over HTTP + a TCP
-   hub: a pool of dedicated inference threads (MLX and GGUF engines), model
-   switching at runtime, and a hub-only mode for distributed deployments.
+- **Schedule work** — routines run on a cron schedule; task cards run their
+  assigned agent once or on a timer.
+- **Bring your own model** — Settings → providers: z.ai (API key), Claude and
+  Codex (OAuth), or **Local**: any OpenAI-compatible server (`llama-server`
+  :8080, LM Studio :1234, Ollama :11434) with an optional API key. No model
+  runs inside susutaku.
+- **Run safely** — every agent shell command runs in a rootless podman
+  sandbox (no internet unless the agent's policy allows `Network`). Every tool
+  call passes a Claude Code-style permission gate: allow / ask / deny rules such
+  as `Shell(cargo test*)` or `Fetch(domain:github.com)`, deny always wins.
+- **Supervise** — calls that need approval wait in the approvals inbox (dock
+  shield + badge); scheduled runs park in review until you answer. Allow once,
+  always allow (saves a rule that must cover the call), or deny.
 
 ## Architecture
 
 | Path | Description |
 |---|---|
-| `backend/` | HTTP backend: harness/agent API, sandbox adapter, auth, settings |
-| `crates/manager-rs` | Manager process: per-agent/per-task sandboxed work trees, spawn/run/finish, scaling |
-| `crates/core-agent` | Agent state, rootless podman sandbox (`podman/`), toolcalls, web search |
-| `crates/local_model` | **Local model server**: HTTP API + TCP hub, engine pool (MLX/GGUF) |
-| `crates/mlx-rs` | MLX inference backend |
-| `crates/hf_loader` | Model dir scanning + loadability filter (size/quant policy: see `local_model` AGENTS.md) |
-| `crates/task-rs` | Task board model (pure data — SQL lives in `backend/src/infra/postgres/`) |
-| `crates/gguf-rs` | GGUF model file parsing |
-| `crates/agent_3th_cli/` | `claude_cli`, `codex_cli` |
-| `crates/cloud_model_api/` | `zai_api`, `ai_interface_layer` |
-| `crates/prompt-sys` | Prompt handling |
-| `web_ui/` | Web UI, including the Kanban board page |
-| `docker/` | Backend container image + compose stacks |
-| `models/` | Local model directories |
+| `backend/` | HTTP backend: agents, tasks, routines, chat, approvals, providers, settings |
+| `backend/src/infra/model_client.rs` | Local provider: OpenAI-compatible client (`/v1/models`, `/v1/chat/completions`) |
+| `crates/task-rs` | Pure model: board, routines, users, **permission rules** (no SQL) |
+| `crates/core-agent` | Agent state, rootless podman sandbox (`podman/`), web tools, MCP server |
+| `crates/manager-rs` | Per-agent / per-task sandbox slots: spawn, run, finish |
+| `crates/agent_3th_cli/` | `claude_cli`, `codex_cli` — OAuth CLI providers |
+| `crates/cloud_model_api/` | `zai_api`, `ai_interface_layer` — cloud API providers |
+| `crates/prompt-sys` · `latenspace` · `modelless` | Prompt building, tool-call parsing/repair, token budgeting |
+| `web_ui/` | React UI |
+| `docker/` | Backend image + compose stacks |
 
-## Local model server
-
-`crates/local_model` (`src/main.rs`):
-
-- **HTTP API** (`HTTP_PORT`, override with `HTTP_PORT_ENV`) — inference
-  requests and model selection (`ModelSwitch`).
-- **TCP hub** (`TCP_PORT`, override with `TCP_PORT_ENV`) — connects remote
-  workers/backends to the model pool; multiple machines scale inference.
-- **Engine pool** (`ModelPool`) — each model runs on a dedicated thread
-  (owning the non-Send MLX model); jobs are submitted through a clonable
-  `Engine` handle and answered via oneshot channels. GGUF models route to the
-  GGUF engine, everything else to MLX.
-- **Hub-only mode** — if model init fails, the hub and HTTP API still start
-  (inference requests fail per-job), e.g. for a hub-only container.
-
-Model discovery goes through `hf_loader::loadable_models` — never hardcode
-model paths. Policy (`crates/hf_loader/src/lib.rs`): MLX models must be
-**4-bit and at most 30 GiB** on disk; GGUF models must be **Q4** quantized;
-select at runtime via `POST /api/models/select`.
-
-### Running
-
-```sh
-cargo run -p local_model
-# local-model hub listening on tcp://0.0.0.0:<tcp-port>
-# local-model listening on http://0.0.0.0:<http-port>
-```
-
-The backend connects to it via `SUSUTAKU_LOCAL_MODEL_URL` (default
-`127.0.0.1:8992`). In Docker, use `http://host.docker.internal:8992` — MLX
-itself never runs inside the backend container.
-
-## Sandboxed agent execution
-
-- Every agent command runs in a **rootless podman container**
-  (`crates/core-agent/src/podman/`), workspace bind-mounted, env allow-list,
-  rlimits, timeout kill. The sandbox contract is `sandbox_abstract_layer.rs`;
-  podman is the shipping backend on all host OSes (macOS needs
-  `podman machine`).
-- The backend can run agents fully inside Docker (`docker/compose/deploy.yml`,
-  or the standalone `docker/compose/sandbox.yml`): nested podman requires
-  `security_opt: [seccomp=unconfined, apparmor=unconfined]`, `privileged: true`
-  and `/dev/fuse` — the sandbox refuses to run unsandboxed. See
-  `docs/podman-sandbox.md`.
-- Sandbox network defaults to `--network=none`: agent commands have no internet
-  unless a run explicitly enables it (card runs fetching dependencies); `claude`/`codex`
-  CLIs must be baked into the image to be usable.
-
-## Kanban board (plan tracking)
-
-Postgres via `docker/compose/base.yml` (host port **5434**):
-
-```
-postgres://susutaku:susutaku@localhost:5434/susutaku
-```
-
-> `sqlx` macros compile against the live DB — keep the container up when
-> running `cargo check` on `backend` (all task SQL lives in
-> `backend/src/infra/postgres/`, one file per table; `crates/task-rs` is
-> pure model and compiles without a DB).
-
-API: `/api/workspaces`, `/api/workspaces/{id}/projects`,
-`/api/task/cards?project_id=`, `/api/task/cards/{id}/move`,
-`/api/task/cards/{id}/agent` (per-card agent name/state JSON),
-`/api/task/cards/{id}/schedule` (cron), `/api/task/cards/{id}/image`,
-`/api/task/cards/{id}/run` + `/runs` (run the assigned agent, view history).
-Durable run output: posted to the card as a comment on finish.
-
-Auth: argon2 password hashing, ranked roles
-(`owner > super_admin > admin > editor > viewer`), bearer tokens
-(`/api/auth/login`, `/api/auth/bootstrap`, `/api/auth/users`). With zero users,
-an unauthenticated `POST /api/auth/users` creates the first user, forced to
-role `owner`.
-
-## Requirements
-
-- Rust (edition 2024)
-- Docker + Docker Compose (Postgres; optionally the backend container)
-- macOS with Apple Silicon for local MLX inference (or a remote model server)
+Roadmap: `.plans/01-best-harness-restructure.md`.
 
 ## Getting started
 
@@ -135,12 +57,16 @@ role `owner`.
 # 1. Postgres
 docker compose -f docker/compose/base.yml up -d
 
-# 2. Model server
-cargo run -p local_model
+# 2. A model (any one): llama.cpp, LM Studio, or a cloud provider in Settings
+llama-server -m your-model.gguf --port 8080      # or start LM Studio's server (:1234)
 
 # 3. Backend
 cargo run -p backend
 ```
+
+Then open the UI, go to **Settings → providers → local**, pick the llama.cpp
+or LM Studio preset (or type a URL), and press **save & test connection**.
+`SUSUTAKU_LOCAL_MODEL_URL` sets the default (`http://127.0.0.1:8080`).
 
 Backend in Docker (sandboxed agents):
 
@@ -149,6 +75,26 @@ docker compose -f docker/compose/sandbox.yml up -d
 ```
 
 `DATABASE_URL` must point at the postgres *service*, not `localhost:5434`.
+Nested podman needs `security_opt: [seccomp=unconfined, apparmor=unconfined]`,
+`privileged: true` and `/dev/fuse` — see `docs/podman-sandbox.md`.
+
+## Data and auth
+
+Postgres on host port **5434** (`postgres://susutaku:susutaku@localhost:5434/susutaku`).
+All SQL lives in `backend/src/infra/postgres/` (sqlx macros; the offline
+cache is in `.sqlx/`).
+
+Auth: argon2 passwords, ranked roles
+(`owner > super_admin > admin > editor > viewer`), bearer tokens. With zero
+users, an unauthenticated `POST /api/auth/users` creates the first user as
+`owner`.
+
+## Requirements
+
+- Rust (edition 2024)
+- Docker + Docker Compose (Postgres; optionally the backend container)
+- podman for agent sandboxes (`podman machine` on macOS)
+- A model: llama.cpp / LM Studio locally, or a cloud / OAuth provider
 
 ## Development rules
 

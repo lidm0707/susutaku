@@ -6,13 +6,12 @@
 use std::sync::{Arc, Mutex};
 
 use backend::app::ChatUseCase;
+use backend::domain::GenStats;
 use backend::domain::{BoardResult, ChatCmd, GenReply, MemoryHit, SearchMode, SearchResult};
 use backend::port::inbound::ChatHandling;
 use backend::port::outbound::{
     BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch, Runner, Searcher,
 };
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 
 struct NoSearch;
 impl Searcher for NoSearch {
@@ -47,7 +46,6 @@ impl Inference for FakeEngine {
         &self,
         prompt: String,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -136,7 +134,6 @@ async fn recalls_before_and_remembers_after() {
             message: "hello".to_string(),
             mode: SearchMode::Off,
             max_tokens: 32,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token: None,
             agent: None,
@@ -177,7 +174,6 @@ async fn works_without_memory() {
             message: "hi".to_string(),
             mode: SearchMode::Off,
             max_tokens: 32,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token: None,
             agent: None,

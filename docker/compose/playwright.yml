@@ -3,7 +3,7 @@
 # No service publishes a port to the host — everything stays on the internal
 # docker network. All configuration is environment inside this compose file.
 #
-# MLX inference needs macOS Metal, so the backend runs on the HOST
+# The backend runs on the HOST
 # (`cargo run -p backend`); the web service proxies /api to it. The e2e user
 # is seeded through the real auth API using admin credentials provided via
 # env (see tests/helpers.ts + docs/playwright-workflow.md).
@@ -28,7 +28,7 @@ services:
       context: ../..
       dockerfile: docker/web/Dockerfile.web
     environment:
-      # MLX inference needs macOS Metal -> the backend runs on the HOST.
+      # the backend runs on the HOST (cargo run -p backend).
       BACKEND_URL: http://host.docker.internal:${BACKEND_PORT:-8991}
     extra_hosts:
       - "host.docker.internal:host-gateway"

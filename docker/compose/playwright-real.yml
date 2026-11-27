@@ -1,11 +1,11 @@
-# E2E stack with the BACKEND IN A CONTAINER talking to the REAL local model
-# server on the HOST (default http://host.docker.internal:8992 — MLX never
-# runs in the container). The agent sandbox runs in the backend container,
+# E2E stack with the BACKEND IN A CONTAINER talking to a REAL local model
+# server on the HOST (llama.cpp `llama-server` default
+# http://host.docker.internal:8080; LM Studio uses :1234). The agent sandbox runs in the backend container,
 # hence the security_opt flags (same as docker-compose.sandbox.yml).
 #
 # Results/screenshots are bind-mounted to check_real/ on the host for review.
 #
-#   REAL_MODEL_URL=http://host.docker.internal:8992 \
+#   REAL_MODEL_URL=http://host.docker.internal:8080 \
 #     docker compose -f docker/compose/playwright-real.yml up --build --exit-code-from playwright
 name: susutaku-e2e-real
 
@@ -24,7 +24,7 @@ services:
       dockerfile: docker/backend/Dockerfile.backend
     environment:
       DATABASE_URL: postgres://susutaku:susutaku@postgres:5432/susutaku_e2e
-      SUSUTAKU_LOCAL_MODEL_URL: ${REAL_MODEL_URL:-http://host.docker.internal:8992}
+      SUSUTAKU_LOCAL_MODEL_URL: ${REAL_MODEL_URL:-http://host.docker.internal:8080}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     security_opt:

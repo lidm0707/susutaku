@@ -6,9 +6,6 @@ import {
   Server,
   Globe,
   User,
-  Terminal,
-  Copy,
-  Check,
   Zap,
   Code2,
   HardDrive,
@@ -38,7 +35,6 @@ import {
   fetch_models,
   select_model,
   pretty_name,
-  size_label,
   type ZaiSettings,
   type ZaiModel,
   type ZaiModelAction,
@@ -111,72 +107,6 @@ export default function Settings() {
 
 /* --- client env --- */
 
-const INSTALL_PATH = "/install.sh";
-
-function install_command(): string {
-  const params = new URLSearchParams({ server: window.location.origin });
-  return `curl -fsSL "${window.location.origin}${INSTALL_PATH}?${params}" | sh`;
-}
-
-function InstallCmd() {
-  const [copied, setCopied] = useState(false);
-  const cmd = install_command();
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(cmd);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // clipboard unavailable (non-secure context) — command stays selectable
-    }
-  }
-  return (
-    <div className="install-cmd">
-      <div className="install-cmd-row">
-        <code>{cmd}</code>
-        <button type="button" className="icon-btn" onClick={copy} aria-label="copy install command">
-          {copied ? <Check size={14} /> : <Copy size={14} />}
-        </button>
-      </div>
-      <p className="install-cmd-hint">
-        paste in a terminal on the other machine — it registers itself as a sandbox client; inference uses this server's model endpoint
-      </p>
-
-      <h3 className="install-cmd-title">how it works</h3>
-      <ol className="install-cmd-steps">
-        <li>
-          run the command above in a terminal on the machine you want to connect —
-          it downloads the client and registers it as a sandbox client of this server
-        </li>
-        <li>
-          the client creates one sandbox dir per running agent locally, named
-          <code>susutaku-agent-sandbox-&lt;pid&gt;</code>
-        </li>
-        <li>
-          once running, the machine appears in the <strong>runtime</strong> dialog
-          (sidebar) — its per-agent sandboxes are listed under <strong>agent sandboxes</strong>,
-          and stale entries (dead clients) can be removed there anytime
-        </li>
-      </ol>
-
-      <h3 className="install-cmd-title">to uninstall</h3>
-      <ol className="install-cmd-steps">
-        <li>
-          stop the client on that machine: <code>pkill -f susutaku-agent-sandbox</code>
-        </li>
-        <li>
-          remove its working dirs: <code>rm -rf ~/susutaku-agent-sandbox-*</code>
-        </li>
-        <li>
-          on the server, open the <strong>sandbox</strong> page and press
-          <strong> sweep stale</strong> to clean up dead registrations — or run
-          <code> curl -X POST {window.location.origin}/api/sandbox/sweep</code>
-        </li>
-      </ol>
-    </div>
-  );
-}
-
 function ClientEnvTab() {
   const [env, setEnv] = useState<ClientEnv | null>(null);
   const [workspacePath, setWorkspacePath] = useState("");
@@ -218,7 +148,6 @@ function ClientEnvTab() {
     ...(env?.reported
       ? [{ id: "browser", name: "browser client", desc: env.platform || "web", icon: <Globe size={16} /> }]
       : []),
-    { id: "install", name: "install client", desc: "connect a computer", icon: <Terminal size={16} /> },
   ];
 
   return (
@@ -279,7 +208,6 @@ function ClientEnvTab() {
           </dl>
         </section>
       )}
-      {pane === "install" && <InstallCmd />}
     </SplitLayout>
   );
 }
@@ -292,7 +220,7 @@ const PROVIDER_ITEMS: (SideItem & { id: ProviderTab })[] = [
   { id: "zai", name: "external", desc: "cloud api (openai-compatible)", icon: <Zap size={16} /> },
   { id: "codex", name: "codex cli", desc: "oauth bridge", icon: <Code2 size={16} /> },
   { id: "claude", name: "claude", desc: "claude.ai oauth", icon: <Code2 size={16} /> },
-  { id: "local", name: "local mlx", desc: "on-device model", icon: <HardDrive size={16} /> },
+  { id: "local", name: "local", desc: "llama.cpp · LM Studio", icon: <HardDrive size={16} /> },
 ];
 
 function ProvidersTab() {
@@ -316,7 +244,6 @@ function ProvidersTab() {
       {provider === "codex" && <CodexProvider />}
       {provider === "claude" && <ClaudeProvider />}
       {provider === "local" && <LocalProvider />}
-      {provider === "local" && <LocalEndpoint />}
     </SplitLayout>
   );
 }
@@ -842,91 +769,140 @@ function ClaudeProvider() {
   );
 }
 
+/// Where common local servers listen. Base URL only — the client adds
+/// `/v1/models` and `/v1/chat/completions`.
+const LOCAL_PRESETS = [
+  { name: "llama.cpp", url: "http://127.0.0.1:8080", hint: "llama-server -m model.gguf --port 8080" },
+  { name: "LM Studio", url: "http://127.0.0.1:1234", hint: "Developer → Start server (port 1234)" },
+  { name: "Ollama", url: "http://127.0.0.1:11434", hint: "ollama serve (OpenAI API at /v1)" },
+] as const;
+
+/// Local provider: point the harness at any OpenAI-compatible server —
+/// no model runs inside susutaku itself.
 function LocalProvider() {
+  const [endpoint, setEndpoint] = useState("");
+  const [keySet, setKeySet] = useState(false);
+  const [apiKey, setApiKey] = useState("");
   const [models, setModels] = useState<ModelInfo[]>([]);
-  const [selected, setSelected] = useState<string>("");
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
+  const [selected, setSelected] = useState("");
+  const [probe, setProbe] = useState<{ ok: boolean; text: string } | null>(null);
+  const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    fetch_models()
-      .then((list: ModelInfo[]) => {
-        setModels(list);
-        setSelected(list.find((m) => m.selected)?.name || "");
-      })
-      .catch((err: unknown) => setError(err instanceof Error ? err.message : String(err)));
-  }, []);
-
-  async function pick(e: React.ChangeEvent<HTMLSelectElement>) {
-    const name = e.target.value;
-    setStatus("");
-    setError("");
+  async function load_models(): Promise<boolean> {
     try {
-      await select_model(name);
-      setSelected(name);
-      setStatus("selected");
+      const list = await fetch_models();
+      setModels(list);
+      setSelected(list.find((m) => m.selected)?.name || "");
+      setProbe({ ok: true, text: `connected — ${list.length} model${list.length === 1 ? "" : "s"}` });
+      return true;
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
+      setModels([]);
+      setProbe({ ok: false, text: `can't reach the server: ${err instanceof Error ? err.message : String(err)}` });
+      return false;
     }
   }
-
-  return (
-    <form className="settings-form">
-      <h2 className="sub">
-        <Cpu size={14} /> local mlx · {selected ? pretty_name(selected) : "no model selected"} ({models.length} discovered)
-      </h2>
-      <label htmlFor="local-model">model</label>
-      <select id="local-model" value={selected} onChange={pick}>
-        <option value="" disabled>
-          select a model
-        </option>
-        {models.map((m) => (
-          <option key={m.name} value={m.name} disabled={!m.loadable}>
-            {m.selected ? "★ " : ""}
-            {pretty_name(m.name)} · {m.engine.toUpperCase()} · {size_label(m.bytes)}
-          </option>
-        ))}
-      </select>
-      {status && <span className="saved-mark">{status}</span>}
-      {error && <p className="error">{error}</p>}
-    </form>
-  );
-}
-
-function LocalEndpoint() {
-  const [endpoint, setEndpoint] = useState("");
 
   useEffect(() => {
     fetch_local_settings()
-      .then((s) => setEndpoint(s.endpoint))
+      .then((s) => {
+        setEndpoint(s.endpoint);
+        setKeySet(s.api_key_set);
+      })
       .catch(() => {});
+    void load_models();
   }, []);
 
-  async function submit(e: React.FormEvent) {
+  async function save(e: React.FormEvent) {
     e.preventDefault();
+    setBusy(true);
     try {
-      await save_local_settings(endpoint.trim());
-      toast("local endpoint saved", "success");
+      const s = await save_local_settings(endpoint.trim(), apiKey ? apiKey : undefined);
+      setKeySet(s.api_key_set);
+      setApiKey("");
+      if (await load_models()) toast("local provider saved", "success");
     } catch (err: unknown) {
       toast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusy(false);
     }
   }
 
+  async function clear_key() {
+    const s = await save_local_settings(endpoint.trim(), "");
+    setKeySet(s.api_key_set);
+    toast("api key cleared", "success");
+  }
+
+  async function pick(e: React.ChangeEvent<HTMLSelectElement>) {
+    const name = e.target.value;
+    await select_model(name);
+    setSelected(name);
+    toast(`default local model: ${name}`, "success");
+  }
+
   return (
-    <form className="settings-form" onSubmit={submit}>
-      <h2 className="sub">local model</h2>
-      <label htmlFor="local-endpoint">endpoint</label>
+    <form className="settings-form" onSubmit={save} aria-label="local provider">
+      <h2 className="sub">
+        <Cpu size={14} /> local provider · {selected ? pretty_name(selected) : "no model selected"}
+      </h2>
+      <p className="hint">
+        Run a model with llama.cpp, LM Studio or Ollama on this machine (or your network) and point the harness at it.
+        Anything that speaks the OpenAI API works.
+      </p>
+      <div className="local-presets" role="group" aria-label="server presets">
+        {LOCAL_PRESETS.map((p) => (
+          <button key={p.name} type="button" title={p.hint} onClick={() => setEndpoint(p.url)}>
+            {p.name}
+          </button>
+        ))}
+      </div>
+      <label htmlFor="local-endpoint">server URL</label>
       <input
         id="local-endpoint"
         value={endpoint}
-        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEndpoint(e.target.value)}
-        placeholder="http://127.0.0.1:8992"
+        onChange={(e) => setEndpoint(e.target.value)}
+        placeholder="http://127.0.0.1:8080"
+        spellCheck={false}
+      />
+      <label htmlFor="local-api-key">API key {keySet ? "(stored)" : "(optional)"}</label>
+      <input
+        id="local-api-key"
+        type="password"
+        value={apiKey}
+        onChange={(e) => setApiKey(e.target.value)}
+        placeholder={keySet ? "•••••••• — leave blank to keep" : "only if the server was started with --api-key"}
         autoComplete="off"
       />
-      <p className="model-empty">openai-compatible endpoint (/v1/chat/completions)</p>
-      <div className="form-row">
-        <button type="submit">save</button>
+      <div className="local-actions">
+        <button type="submit" disabled={busy || !endpoint.trim()}>
+          save &amp; test connection
+        </button>
+        {keySet && (
+          <button type="button" onClick={() => void clear_key()}>
+            clear key
+          </button>
+        )}
       </div>
+      {probe && (
+        <p className={probe.ok ? "local-probe ok" : "local-probe fail"} role="status">
+          {probe.text}
+        </p>
+      )}
+      {models.length > 0 && (
+        <>
+          <label htmlFor="local-model">default model</label>
+          <select id="local-model" value={selected} onChange={pick}>
+            <option value="" disabled>
+              select a model
+            </option>
+            {models.map((m) => (
+              <option key={m.name} value={m.name}>
+                {m.name}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
     </form>
   );
 }

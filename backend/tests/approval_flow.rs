@@ -12,6 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use backend::app::ChatUseCase;
 use backend::app::approval::{ApprovalRegistry, StreamApprovals, save_allow_rule};
+use backend::domain::GenStats;
 use backend::domain::{
     AgentConfigService, ApprovalAnswer, BoardResult, ChatCmd, GenReply, PendingCall, SearchMode,
     SearchResult, TOOL_DENIED,
@@ -20,8 +21,6 @@ use backend::port::inbound::ChatHandling;
 use backend::port::outbound::{
     Approvals, BoardOps, Fetcher, Inference, MockAgentConfigRepo, ModelSwitch, Runner, Searcher,
 };
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 use task_rs::{AgentConfigRow, CardRow};
 
 const AGENT: &str = "dev";
@@ -65,7 +64,6 @@ impl Inference for ShellOnceEngine {
         &self,
         _prompt: String,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
         let round = self.0.fetch_add(1, Ordering::SeqCst);
@@ -144,7 +142,6 @@ fn cmd() -> ChatCmd {
         message: "list the files".into(),
         mode: SearchMode::Auto,
         max_tokens: 64,
-        tokenizer: TokKind::Normal,
         think: false,
         board_token: None,
         agent: Some(AGENT.into()),

@@ -1,5 +1,6 @@
-// Mock of the local MLX model server (proto-rs) for e2e runs: the backend's
-// RemoteModel talks to /api/models, /api/models/select and /api/inference.
+// Mock of a local OpenAI-compatible model server (llama.cpp / LM Studio)
+// for e2e runs: the backend's Local provider calls /v1/models and
+// /v1/chat/completions.
 // Replies are deterministic so tests never need a real model:
 // - prompt offers tools and has no results yet -> one TOOL: line (the backend
 //   runs it and comes back with "Tool results:")
@@ -10,8 +11,6 @@ const http = require("node:http");
 
 const PORT = Number(process.env.MOCK_MODEL_PORT || 8992);
 const MODEL_NAME = "e2e-mock";
-const MODEL_BYTES = 4_800_000_000;
-const MODEL_ENGINE = "mock";
 
 const TOOL_OFFER_MARKER = "You HAVE web tools";
 const TOOL_RESULT_MARKER = "Tool results:";
@@ -114,30 +113,31 @@ function sendJson(res, body) {
   res.end(payload);
 }
 
+// OpenAI-compatible surface, like llama.cpp's llama-server or LM Studio:
+// GET /v1/models, POST /v1/chat/completions (non-streamed).
 const server = http.createServer(async (req, res) => {
-  if (req.method === "GET" && req.url === "/api/models") {
-    sendJson(res, [
-      {
-        name: MODEL_NAME,
-        loadable: true,
-        bytes: MODEL_BYTES,
-        engine: MODEL_ENGINE,
-        selected: true,
-      },
-    ]);
-    return;
-  }
-  if (req.method === "POST" && req.url === "/api/models/select") {
-    const body = JSON.parse((await readBody(req)) || "{}");
-    sendJson(res, { selected: body.name || MODEL_NAME });
-    return;
-  }
-  if (req.method === "POST" && req.url === "/api/inference") {
-    const body = JSON.parse((await readBody(req)) || "{}");
+  if (req.method === "GET" && req.url === "/v1/models") {
     sendJson(res, {
-      model: MODEL_NAME,
-      text: replyFor(String(body.prompt || "")),
-      stats: STATS,
+      object: "list",
+      data: [{ id: MODEL_NAME, object: "model", owned_by: "mock" }],
+    });
+    return;
+  }
+  if (req.method === "POST" && req.url === "/v1/chat/completions") {
+    const body = JSON.parse((await readBody(req)) || "{}");
+    const messages = Array.isArray(body.messages) ? body.messages : [];
+    const prompt = String(messages.length ? messages[messages.length - 1].content || "" : "");
+    const text = replyFor(prompt);
+    sendJson(res, {
+      id: "chatcmpl-mock",
+      object: "chat.completion",
+      model: body.model || MODEL_NAME,
+      choices: [{ index: 0, message: { role: "assistant", content: text }, finish_reason: "stop" }],
+      usage: {
+        prompt_tokens: STATS.prompt_tokens,
+        completion_tokens: STATS.decode_tokens,
+        total_tokens: STATS.prompt_tokens + STATS.decode_tokens,
+      },
     });
     return;
   }

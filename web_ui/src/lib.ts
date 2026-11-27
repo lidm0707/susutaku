@@ -594,20 +594,27 @@ export async function save_zai_settings(api_key: string, model: string): Promise
   return res.json();
 }
 
+/// Local provider: any OpenAI-compatible server (llama.cpp, LM Studio, …).
 export interface LocalModelSettings {
   endpoint: string;
+  /// whether a bearer key is stored (the key itself is never returned)
+  api_key_set: boolean;
 }
 
 export async function fetch_local_settings(): Promise<LocalModelSettings> {
   return (await api("/api/settings/local")).json();
 }
 
-export async function save_local_settings(endpoint: string): Promise<void> {
-  await api("/api/settings/local", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ endpoint }),
-  });
+/// Save the Local provider. `api_key`: undefined keeps the stored key,
+/// "" clears it.
+export async function save_local_settings(endpoint: string, api_key?: string): Promise<LocalModelSettings> {
+  return (
+    await api("/api/settings/local", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint, api_key }),
+    })
+  ).json();
 }
 
 export async function zai_model_action(req: ZaiModelAction): Promise<ZaiSettings> {
@@ -998,23 +1005,6 @@ export async function fetch_sandbox_logs(path: string): Promise<SandboxLogEntry[
   return res.json();
 }
 
-export async function run_machine_agent(
-  hostname: string,
-  agent: string,
-  cmd: string,
-): Promise<{ output: string }> {
-  const res = await fetch(
-    `${API_BASE}/api/machines/${encodeURIComponent(hostname)}/agents/${encodeURIComponent(agent)}/run`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ cmd }),
-    },
-  );
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-  return res.json();
-}
-
 export async function fetch_workspaces(): Promise<Workspace[]> {
   return (await api("/api/workspaces")).json();
 }
@@ -1251,19 +1241,12 @@ export interface MachineView {
   ram_gib: number;
   ok: boolean;
   local: boolean;
-  client_id: number | null;
   agents: AgentBrief[];
   sandboxes: SandboxDir[];
 }
 
 export async function fetch_machines(): Promise<MachineView[]> {
   return (await api("/api/machines")).json();
-}
-
-export async function kick_machine(hostname: string): Promise<{ hostname: string; kicked: boolean }> {
-  const res = await api(`/api/machines/${encodeURIComponent(hostname)}/kick`, { method: "POST" });
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-  return res.json();
 }
 
 export interface MachineAgent {

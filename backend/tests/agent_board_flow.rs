@@ -4,13 +4,12 @@
 use std::sync::{Arc, Mutex};
 
 use backend::app::ChatUseCase;
+use backend::domain::GenStats;
 use backend::domain::{
     BoardOp, BoardRequest, BoardResult, ChatCmd, GenReply, SearchMode, SearchResult,
 };
 use backend::port::inbound::ChatHandling;
 use backend::port::outbound::{BoardOps, Fetcher, Inference, ModelSwitch, Runner, Searcher};
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 
 const MARK_CARD_CREATED: &str = "card 2 created";
 const MARK_AGENT_ASSIGNED: &str = "agent nightly assigned";
@@ -78,7 +77,6 @@ impl Inference for BoardFlowEngine {
         &self,
         prompt: String,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -113,7 +111,6 @@ impl Inference for AutoCardEngine {
         &self,
         prompt: String,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -196,7 +193,6 @@ async fn agent_creates_card_then_assigns_agent() {
             message: "search donald trump and create that card".to_string(),
             mode: SearchMode::Auto,
             max_tokens: 64,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token: Some("tok".to_string()),
             agent: Some("nightly".to_string()),
@@ -248,7 +244,6 @@ fn auto_cmd(message: &str) -> ChatCmd {
         message: message.to_string(),
         mode: SearchMode::Auto,
         max_tokens: 64,
-        tokenizer: TokKind::Normal,
         think: false,
         board_token: Some("tok".to_string()),
         agent: Some("nightly".to_string()),
@@ -298,7 +293,6 @@ async fn scheduled_card_is_not_auto_run() {
             &self,
             prompt: String,
             _max_tokens: usize,
-            _tok: TokKind,
             _think: bool,
         ) -> Result<tokio::sync::oneshot::Receiver<Result<GenReply, String>>, String> {
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -343,7 +337,6 @@ async fn scheduled_card_is_not_auto_run() {
             message: "run backups every 5 hours".to_string(),
             mode: SearchMode::Auto,
             max_tokens: 64,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token: Some("tok".to_string()),
             agent: Some("nightly".to_string()),

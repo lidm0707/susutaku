@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
+use crate::domain::GenStats;
 use ai_interface_layer::message::Message;
 use ai_interface_layer::provider::ChatProvider;
 use ai_interface_layer::request::ChatRequest;
-use susutaku_mlx::stats::GenStats;
-use susutaku_mlx::tok::TokKind;
 use tokio::sync::broadcast;
 use zai_api::client::DEFAULT_MODEL;
 
@@ -172,14 +171,8 @@ impl ZaiEngine {
 }
 
 impl Inference for ZaiEngine {
-    fn submit(
-        &self,
-        prompt: String,
-        max_tokens: usize,
-        tok: TokKind,
-        think: bool,
-    ) -> Result<ReplyRx, String> {
-        self.submit_with_image(prompt, None, max_tokens, tok, think)
+    fn submit(&self, prompt: String, max_tokens: usize, think: bool) -> Result<ReplyRx, String> {
+        self.submit_with_image(prompt, None, max_tokens, think)
     }
 
     fn submit_with_image(
@@ -187,7 +180,6 @@ impl Inference for ZaiEngine {
         prompt: String,
         image: Option<String>,
         _max_tokens: usize,
-        _tok: TokKind,
         _think: bool,
     ) -> Result<ReplyRx, String> {
         if self.cancelled() {

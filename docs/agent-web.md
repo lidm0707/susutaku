@@ -29,7 +29,7 @@ graph TD
 ## Step by step
 
 1. **User sends a message** — the web UI calls `POST /api/chat/zai` (JSON
-   reply), `POST /api/chat/zai/stream` (SSE), or `POST /api/chat` (local MLX
+   reply), `POST /api/chat/zai/stream` (SSE), or `POST /api/chat` (Local provider: llama.cpp / LM Studio
    model). The request carries `{ message, agent?, thread_id?, card_id?,
    run_id?, max_tokens?, search?, tokenizer?, think? }`.
    `search` controls tooling: `"off"` = plain chat, `"on"` (force) = always
@@ -98,7 +98,7 @@ graph TD
 ## Other agent paths from the web
 
 - **Model selection** — `POST /api/models/select` switches the model the agent
-  answers with; `GET /api/models` lists loadable ones (via `hf_loader`).
+  answers with; `GET /api/models` lists what the Local provider serves (`/v1/models`).
 - **Manager agents** — named agents with their own work trees, spawned on
   demand; the chat reaches them with `TOOL: AGENT_RUN` (or
   `POST /api/manager/agents/{agent}/run` directly).

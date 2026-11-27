@@ -546,14 +546,13 @@ async fn submit(
     prompt: String,
     max_tokens: usize,
 ) -> Result<String, String> {
-    use susutaku_mlx::tok::TokKind;
     let model = cfg.model.trim();
     let routed = engines
         .and_then(|e| e.engine_for(model))
         .filter(|_| !model.is_empty());
     let target = routed.as_ref().unwrap_or(engine);
     let rx = target
-        .submit(prompt, max_tokens, TokKind::Normal, false)
+        .submit(prompt, max_tokens, false)
         .map_err(|e| e.to_string())?;
     match tokio::time::timeout(std::time::Duration::from_secs(INFER_TURN_TIMEOUT_SECS), rx).await {
         Ok(Ok(Ok(reply))) => Ok(reply.text),

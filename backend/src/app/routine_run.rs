@@ -95,12 +95,7 @@ async fn execute(
         .and_then(|e| e.engine_for(model))
         .filter(|_| !model.is_empty());
     let target = routed.as_ref().unwrap_or(engine);
-    let rx = match target.submit(
-        prompt,
-        INFER_MAX_TOKENS,
-        susutaku_mlx::tok::TokKind::Normal,
-        false,
-    ) {
+    let rx = match target.submit(prompt, INFER_MAX_TOKENS, false) {
         Ok(rx) => rx,
         Err(e) => return fail(&format!("inference failed: {e}")),
     };

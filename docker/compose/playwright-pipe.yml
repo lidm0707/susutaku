@@ -2,7 +2,7 @@
 # backend + web + playwright, all in containers on a private network with a
 # dedicated compose project name. Shares nothing with the dev stack or the
 # other e2e stacks (own db, own network, own artifact dir check_pipe/).
-# The mock model server makes runs deterministic — no host MLX needed.
+# The mock model server makes runs deterministic — no real model needed.
 #
 #   docker compose -f docker/compose/playwright-pipe.yml up --build --exit-code-from playwright
 #

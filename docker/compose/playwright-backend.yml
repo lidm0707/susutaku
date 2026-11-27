@@ -1,7 +1,7 @@
 # E2E stack with the BACKEND IN A CONTAINER and a mock local model server.
 #
-# Unlike docker-compose.playwright.yml (backend on the host because MLX needs
-# Metal), this stack has no host dependency at all:
+# Unlike docker-compose.playwright.yml (backend on the host), this stack has
+# no host dependency at all:
 #   postgres + mock-model + backend + web + playwright, all on the internal
 #   docker network, no published ports.
 #

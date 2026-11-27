@@ -1,15 +1,7 @@
-# Web chat -> inline qwen3.8 (MLX) backend.
-#
-# Metal reality check: MLX inference only works on Apple Silicon macOS with
-# direct Metal access. Linux containers (even on a Mac) have no Metal, so:
-#   - `web` runs in Docker (vite build + nginx, proxies /api -> host backend)
-#   - `backend` must run on the HOST:  cargo run -p backend
-# The `backend-container` service is behind the `container-backend`
-# profile for Linux/GPU-passthrough setups only (no Metal -> /api/chat 500s).
-#
-#   cargo run -p backend          # host, loads models/ qwen3.8 4bit mlx
-#   docker compose -f docker/compose/base.yml up web --build
-#   # then open http://localhost:3334
+# Daily stack: postgres + web UI (+ qdrant for chat memory). The backend runs
+# on the host (`make backend`); models come from the providers configured in
+# Settings -> providers (cloud APIs, Claude/Codex OAuth, or a Local
+# OpenAI-compatible server such as llama.cpp `llama-server` or LM Studio).
 name: susutaku
 
 services:
@@ -62,7 +54,7 @@ services:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
 
-  # Optional: backend in a container (no Metal -> /api/chat will 500).
+  # Optional: backend in a container (set SUSUTAKU_LOCAL_MODEL_URL or cloud providers).
   backend-container:
     profiles: ["container-backend"]
     build:

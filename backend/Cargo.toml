@@ -18,8 +18,6 @@ serde_json = { workspace = true }
 base64 = "0.22"
 hostname = "0.4"
 libc = "0.2"
-proto-rs = { workspace = true }
-susutaku-mlx = { workspace = true }
 core-agent = { workspace = true }
 ureq = { workspace = true }
 fastembed = "5"

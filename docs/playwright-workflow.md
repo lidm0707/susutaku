@@ -11,7 +11,7 @@ dependency), see `playwright-backend-workflow.md`.
 ## Architecture
 
 ```
-host: cargo run -p backend        # MLX needs macOS Metal, stays on host :8991
+host: cargo run -p backend        # backend on host :8991
       |
       | BACKEND_URL (env in compose)
       v
@@ -96,7 +96,7 @@ manual psql/hash step anymore.
 ## The loop
 
 ```sh
-# 1. Start the host backend (MLX/Metal requirement)
+# 1. Start the host backend
 cargo run -p backend
 
 # 2. Run the whole suite in Docker (builds, runs, exits with test status)
@@ -120,9 +120,8 @@ docker compose -f docker/compose/playwright.yml run --rm \
   (5434/3334) or leak during CI; access is only via the compose network.
 - **Env-only configuration.** Everything differs-by-environment is a compose
   variable; the image and tests contain no secrets or URLs.
-- **Host backend by design.** MLX cannot run under Linux containers, so the
-  proxy contract (`/api -> BACKEND_URL`) is tested exactly as it ships, while
-  inference stays on Metal.
+- **Host backend option.** The proxy contract (`/api -> BACKEND_URL`) is tested
+  exactly as it ships.
 - **Feature tests + UX snapshots in one run.** Functional failures and visual
   regressions are caught by the same `docker compose up`, no separate tooling.
 - **Screenshots as artifacts, baselines in git.** `screenshots/pages/*.png` are

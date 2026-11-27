@@ -5,7 +5,6 @@ use std::time::Duration;
 use backend::api;
 use backend::app::ChatUseCase;
 use backend::app::board::BoardService;
-use backend::infra::client::node::ClientNode;
 use backend::infra::model_client::RemoteModel;
 use backend::infra::podman::AgentSandbox;
 use backend::infra::postgres::connect;
@@ -18,36 +17,27 @@ use tracing_subscriber::EnvFilter;
 
 const PORT: u16 = 8991;
 const DEFAULT_LOG_LEVEL: &str = "info";
-const SERVER_URL: &str = "http://127.0.0.1:8992";
+/// Local OpenAI-compatible server (llama.cpp `llama-server` default port;
+/// LM Studio uses :1234). Overridden by the saved Local provider endpoint.
+const SERVER_URL: &str = "http://127.0.0.1:8080";
 const SERVER_URL_ENV: &str = "SUSUTAKU_LOCAL_MODEL_URL";
-const HUB_ADDR_ENV: &str = "SUSUTAKU_HUB_ADDR";
 const HEALTH_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
 }
 
-fn local_model_url() -> String {
-    let saved = local::read_saved()
-        .map(|s| s.endpoint)
-        .filter(|e| !e.is_empty());
-    saved.unwrap_or_else(|| env_or(SERVER_URL_ENV, SERVER_URL))
+/// The Local provider: saved endpoint (else env/default) and saved key.
+fn local_model() -> RemoteModel {
+    let saved = local::read_saved().unwrap_or_default();
+    let url = Some(saved.endpoint)
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| env_or(SERVER_URL_ENV, SERVER_URL));
+    RemoteModel::new(&url).with_api_key(&saved.api_key)
 }
 
 fn chat_memory() -> Option<Arc<dyn ChatMemory>> {
     chat_memory::from_env().map(|m| Arc::new(m) as Arc<dyn ChatMemory>)
-}
-
-async fn spawn_client_node(sandbox: Arc<AgentSandbox>) {
-    let Ok(hub_addr) = std::env::var(HUB_ADDR_ENV) else {
-        return;
-    };
-    let node = ClientNode::new(&hub_addr, sandbox);
-    tokio::spawn(async move {
-        if let Err(err) = node.run().await {
-            tracing::error!("client node stopped: {err}");
-        }
-    });
 }
 
 fn init_tracing() {
@@ -87,9 +77,8 @@ async fn main() {
         Ok(_) => {}
         Err(err) => tracing::warn!("stale run recovery failed: {err}"),
     }
-    let model = Arc::new(RemoteModel::new(&local_model_url()));
+    let model = Arc::new(local_model());
     let sandbox = Arc::new(AgentSandbox::restore().expect("agent sandbox init"));
-    spawn_client_node(sandbox.clone()).await;
     let codex_workspace = sandbox.root();
     let manager = Manager::new();
     let board = Arc::new(BoardService::new(

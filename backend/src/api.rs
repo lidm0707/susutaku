@@ -43,9 +43,7 @@ use crate::port::outbound::{
     ModelEngines, ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
 use prompt_sys::{MAX_PROMPT_CHARS, PromptBuilder, Role as PromptRole};
-use proto_rs::AgentBrief;
 use std::path::PathBuf;
-use susutaku_mlx::tok::TokKind;
 
 const DEFAULT_MAX_TOKENS: usize = 512;
 
@@ -211,11 +209,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
     let core = core.merge(manager_router);
     let machines_router = Router::new()
         .route("/api/machines", get(machines))
-        .route("/api/machines/{hostname}/kick", post(kick_machine))
-        .route(
-            "/api/machines/{hostname}/agents/{agent}/run",
-            post(run_machine_agent),
-        )
         .route("/api/agents/whereis/{agent}", get(agent_whereis))
         .with_state(MachinesState {
             manager: manager.clone(),
@@ -296,7 +289,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .route("/api/host", get(host_spec_handler))
         .route("/api/sandbox/purge", post(purge_sandbox))
         .route("/api/sandbox/sweep", post(sweep_sandboxes))
-        .route("/install.sh", get(install_script))
         .with_state(settings_state.clone())
         .layer(Extension(zai_deps));
     let local_settings_router = Router::new()
@@ -1118,7 +1110,6 @@ async fn chat<T: ChatHandling>(
     headers: axum::http::HeaderMap,
     Json(req): Json<ChatRequest>,
 ) -> Result<Json<ChatReply>, ApiError> {
-    let tok = TokKind::parse(req.tokenizer.as_deref());
     let board_token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -1130,7 +1121,6 @@ async fn chat<T: ChatHandling>(
             message: req.message,
             mode: SearchMode::parse(req.search.as_deref()),
             max_tokens: req.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
-            tokenizer: tok,
             think: req.think.unwrap_or(false),
             board_token,
             agent: req.agent.clone(),
@@ -1149,7 +1139,6 @@ async fn chat<T: ChatHandling>(
         searched: outcome.searched,
         tools,
         memories: outcome.memories,
-        tokenizer: tok.as_str(),
         prompt_tokens: outcome.stats.prompt_tokens,
         prompt_tps: outcome.stats.prompt_tps(),
         decode_tokens: outcome.stats.decode_tokens,
@@ -1256,7 +1245,6 @@ async fn chat_codex(
     State(state): State<Arc<CodexChatState>>,
     Json(req): Json<CodexChatRequest>,
 ) -> Result<Json<ChatReply>, ApiError> {
-    const TOKENIZER: &str = "codex";
     const ZERO_TPS: f64 = 0.0;
     let model = req.model.clone().filter(|m| !m.is_empty());
     let workspace = state.auth.workspace().to_path_buf();
@@ -1279,7 +1267,6 @@ async fn chat_codex(
         searched: false,
         tools: Vec::new(),
         memories: Vec::new(),
-        tokenizer: TOKENIZER,
         prompt_tokens: 0,
         prompt_tps: ZERO_TPS,
         decode_tokens: 0,
@@ -1487,11 +1474,16 @@ async fn set_system_prompt(
 #[derive(Serialize, utoipa::ToSchema)]
 struct LocalEndpointReply {
     endpoint: String,
+    /// Whether a bearer key is stored (the key itself never leaves).
+    api_key_set: bool,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
 struct LocalEndpointRequest {
     endpoint: String,
+    /// Omitted = keep the stored key; "" = clear it.
+    #[serde(default)]
+    api_key: Option<String>,
 }
 
 struct LocalSettingsState {
@@ -1509,6 +1501,7 @@ async fn get_local_endpoint(
 ) -> Json<LocalEndpointReply> {
     Json(LocalEndpointReply {
         endpoint: state.model.base_url(),
+        api_key_set: state.model.has_api_key(),
     })
 }
 
@@ -1524,11 +1517,15 @@ async fn set_local_endpoint(
 ) -> Result<Json<LocalEndpointReply>, ApiError> {
     state
         .settings
-        .set_local_endpoint(req.endpoint.trim())
+        .set_local(req.endpoint.trim(), req.api_key.as_deref())
         .map_err(ApiError::internal)?;
     state.model.set_base_url(req.endpoint.trim());
+    if req.api_key.is_some() {
+        state.model.set_api_key(req.api_key.clone());
+    }
     Ok(Json(LocalEndpointReply {
         endpoint: state.model.base_url(),
+        api_key_set: state.model.has_api_key(),
     }))
 }
 
@@ -1799,7 +1796,6 @@ async fn chat_zai(
     headers: http::HeaderMap,
     Json(req): Json<ZaiChatRequest>,
 ) -> Result<Json<ChatReply>, ApiError> {
-    const TOKENIZER: &str = "zai";
     let board_token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -1835,7 +1831,6 @@ async fn chat_zai(
             message,
             mode: SearchMode::Auto,
             max_tokens: DEFAULT_MAX_TOKENS,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token,
             agent: req.agent.clone(),
@@ -1870,7 +1865,6 @@ async fn chat_zai(
         searched: outcome.searched,
         tools,
         memories: outcome.memories,
-        tokenizer: TOKENIZER,
         prompt_tokens: outcome.stats.prompt_tokens,
         prompt_tps: ZERO_TPS,
         decode_tokens: outcome.stats.decode_tokens,
@@ -1915,7 +1909,6 @@ async fn chat_zai_stream(
     headers: http::HeaderMap,
     Json(req): Json<ZaiChatRequest>,
 ) -> Result<Sse<SseBody>, ApiError> {
-    const TOKENIZER: &str = "zai";
     let board_token = headers
         .get(http::header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -1970,7 +1963,6 @@ async fn chat_zai_stream(
         message,
         mode: SearchMode::Auto,
         max_tokens: DEFAULT_MAX_TOKENS,
-        tokenizer: TokKind::Normal,
         think: false,
         board_token,
         agent: req.agent.clone(),
@@ -2002,7 +1994,6 @@ async fn chat_zai_stream(
                     searched: outcome.searched,
                     tools,
                     memories: outcome.memories,
-                    tokenizer: TOKENIZER,
                     prompt_tokens: outcome.stats.prompt_tokens,
                     prompt_tps: ZERO_TPS,
                     decode_tokens: outcome.stats.decode_tokens,
@@ -2210,7 +2201,6 @@ async fn compact_chat_thread(
             message: format!("{COMPACT_PROMPT}\n\n{transcript}"),
             mode: SearchMode::Off,
             max_tokens: COMPACT_MAX_TOKENS,
-            tokenizer: TokKind::Normal,
             think: false,
             board_token: None,
             agent: None,
@@ -2326,7 +2316,6 @@ async fn chat_claude(
     State(_auth): State<Arc<ClaudeAuth>>,
     Json(req): Json<ClaudeChatRequest>,
 ) -> Result<Json<ChatReply>, ApiError> {
-    const TOKENIZER: &str = "claude";
     const ZERO_TPS: f64 = 0.0;
     const MODEL: &str = "claude";
     let reply = tokio::task::spawn_blocking(move || claude_chat::chat(&req.message))
@@ -2339,7 +2328,6 @@ async fn chat_claude(
         searched: false,
         tools: Vec::new(),
         memories: Vec::new(),
-        tokenizer: TOKENIZER,
         prompt_tokens: 0,
         prompt_tps: ZERO_TPS,
         decode_tokens: 0,
@@ -3877,11 +3865,6 @@ async fn host_spec_handler() -> Json<HostSpec> {
     Json(host_spec::host_spec())
 }
 
-/// Default model-server URL when no endpoint is saved in local settings.
-const MODEL_SERVER_DEFAULT: &str = "http://127.0.0.1:8992";
-/// Hub probe budget: machines panel must stay responsive when the hub is down.
-const HUB_TIMEOUT_SECS: u64 = 3;
-
 #[derive(Serialize, utoipa::ToSchema)]
 struct MachineView {
     hostname: String,
@@ -3895,36 +3878,17 @@ struct MachineView {
     /// round trips through the hub succeeded.
     ok: bool,
     local: bool,
-    /// Hub client id when the machine is a registered remote worker.
-    client_id: Option<u64>,
     /// Agents running on this machine: name/runs/last-command.
     agents: Vec<AgentBriefDto>,
     sandboxes: Vec<SandboxDirInfo>,
 }
 
-/// OpenAPI mirror of `proto_rs::AgentBrief` (proto-rs has no utoipa dep).
+/// One agent slot on this machine.
 #[derive(Serialize, utoipa::ToSchema)]
 struct AgentBriefDto {
     name: String,
     runs: u64,
     last_cmd: Option<String>,
-}
-
-impl AgentBriefDto {
-    fn of(a: proto_rs::AgentBrief) -> Self {
-        Self {
-            name: a.name,
-            runs: a.runs,
-            last_cmd: a.last_cmd,
-        }
-    }
-}
-
-fn model_server_url() -> String {
-    crate::infra::settings::local::read_saved()
-        .map(|s| s.endpoint)
-        .filter(|e| !e.is_empty())
-        .unwrap_or_else(|| MODEL_SERVER_DEFAULT.to_string())
 }
 
 fn sandbox_info(d: &core_agent::podman::SandboxDir) -> SandboxDirInfo {
@@ -3935,98 +3899,17 @@ fn sandbox_info(d: &core_agent::podman::SandboxDir) -> SandboxDirInfo {
     }
 }
 
-/// Remote hub clients; each reachable client's sandbox root is resolved with
-/// a `pwd` dispatch through the hub command channel.
-fn remote_machines(local_hostname: &str) -> Vec<MachineView> {
-    let url = model_server_url();
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(HUB_TIMEOUT_SECS))
-        .build();
-    let Ok(resp) = agent.get(&format!("{url}/api/clients")).call() else {
-        return Vec::new();
-    };
-    let Ok(val) = resp.into_json::<serde_json::Value>() else {
-        return Vec::new();
-    };
-    let Some(rows) = val.as_array() else {
-        return Vec::new();
-    };
-    rows.iter()
-        .map(|c| {
-            let id = c["id"].as_u64();
-            let agents = hub_client_agents(&agent, &url, id);
-            let sandboxes = hub_client_sandbox(&agent, &url, id);
-            let ok = agents.is_some() || sandboxes.is_some();
-            MachineView {
-                hostname: c["hostname"].as_str().unwrap_or("client").to_string(),
-                os: c["os"].as_str().unwrap_or_default().to_string(),
-                arch: c["arch"].as_str().unwrap_or_default().to_string(),
-                role: c["role"].as_str().unwrap_or_default().to_string(),
-                ram_gib: c["ram_gib"].as_u64().unwrap_or(0),
-                ok,
-                local: false,
-                client_id: id,
-                agents: agents
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(AgentBriefDto::of)
-                    .collect(),
-                sandboxes: sandboxes.unwrap_or_default(),
-            }
-        })
-        .filter(|m| m.hostname != local_hostname)
-        .collect()
-}
-
-/// Agent names a remote client machine currently holds; `None` when the
-/// round trip through the hub failed (machine unreachable).
-fn hub_client_agents(agent: &ureq::Agent, url: &str, id: Option<u64>) -> Option<Vec<AgentBrief>> {
-    let id = id?;
-    let resp = agent
-        .get(&format!("{url}/api/clients/{id}/agents"))
-        .call()
-        .ok()?;
-    let names = resp.into_json::<Vec<AgentBrief>>().ok()?;
-    Some(names)
-}
-
-/// Sandbox roots of a remote client; `None` when the `pwd` dispatch through
-/// the hub failed (machine unreachable).
-fn hub_client_sandbox(
-    agent: &ureq::Agent,
-    url: &str,
-    id: Option<u64>,
-) -> Option<Vec<SandboxDirInfo>> {
-    let id = id?;
-    let body = serde_json::json!({ "cmd": "pwd" }).to_string();
-    let resp = agent
-        .post(&format!("{url}/api/clients/{id}/command"))
-        .send_string(&body)
-        .ok()?;
-    let val = resp.into_json::<serde_json::Value>().ok()?;
-    match val["output"].as_str() {
-        Some(path) if !path.trim().is_empty() => Some(vec![SandboxDirInfo {
-            pid: 0,
-            alive: true,
-            path: path.trim().to_string(),
-        }]),
-        // reachable but no sandbox yet
-        _ => Some(Vec::new()),
-    }
-}
-
 fn machine_views(manager: &manager_rs::manager::Manager) -> Vec<MachineView> {
     const GIB: u64 = 1024 * 1024 * 1024;
     let host = host_spec::host_spec();
-    let mut views = vec![MachineView {
-        hostname: host.hostname.clone(),
+    vec![MachineView {
+        hostname: host.hostname,
         os: host.os,
         arch: host.arch,
         role: "backend".to_string(),
         ram_gib: host.memory_bytes / GIB,
         ok: true,
         local: true,
-        client_id: None,
         agents: manager
             .snapshot()
             .into_iter()
@@ -4037,9 +3920,7 @@ fn machine_views(manager: &manager_rs::manager::Manager) -> Vec<MachineView> {
             })
             .collect(),
         sandboxes: AgentSandbox::dirs().iter().map(sandbox_info).collect(),
-    }];
-    views.extend(remote_machines(&host.hostname));
-    views
+    }]
 }
 
 /// State for the machines routes: agent inventory of this backend.
@@ -4060,50 +3941,6 @@ async fn machines(State(state): State<MachinesState>) -> Json<Vec<MachineView>> 
             .await
             .unwrap_or_default(),
     )
-}
-
-#[derive(Serialize, utoipa::ToSchema)]
-struct MachineKickReply {
-    hostname: String,
-    kicked: bool,
-}
-
-/// Forcibly disconnect a registered client machine from the hub. The client
-/// node reconnects every 3 s while alive, so this drops dead/stale
-/// registrations; stopping the client process is the real uninstall.
-async fn kick_machine(Path(hostname): Path<String>) -> Result<Json<MachineKickReply>, ApiError> {
-    let lookup = hostname.clone();
-    let kicked = tokio::task::spawn_blocking(move || -> Result<bool, String> {
-        let url = model_server_url();
-        let agent = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(HUB_TIMEOUT_SECS))
-            .build();
-        let rows = agent
-            .get(&format!("{url}/api/clients"))
-            .call()
-            .map_err(|e| format!("hub unreachable: {e}"))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("hub reply: {e}"))?;
-        let id = rows
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|c| c["hostname"].as_str() == Some(lookup.as_str()))
-                    .and_then(|c| c["id"].as_u64())
-            })
-            .ok_or_else(|| format!("machine {lookup} is not registered"))?;
-        let reply = agent
-            .post(&format!("{url}/api/clients/{id}/kick"))
-            .call()
-            .map_err(|e| format!("kick failed: {e}"))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("kick reply: {e}"))?;
-        Ok(reply["kicked"].as_bool().unwrap_or(false))
-    })
-    .await
-    .map_err(|e| ApiError::bad_request(e.to_string()))?
-    .map_err(ApiError::bad_request)?;
-    Ok(Json(MachineKickReply { hostname, kicked }))
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -4151,75 +3988,6 @@ async fn sandbox_logs(
 #[derive(Deserialize, utoipa::ToSchema)]
 struct SandboxLogsRequest {
     path: String,
-}
-
-#[derive(Deserialize, utoipa::ToSchema)]
-struct MachineAgentRunRequest {
-    cmd: String,
-}
-
-#[derive(Serialize, utoipa::ToSchema)]
-struct MachineAgentReply {
-    output: String,
-}
-
-/// Dispatch a per-agent command to the shared machine `hostname` (a hub
-/// client). The client node spawns the agent's own work tree on first call,
-/// so this both spawns and runs in one round trip.
-async fn dispatch_machine_agent(
-    hostname: String,
-    agent: String,
-    cmd: String,
-) -> Result<Json<MachineAgentReply>, ApiError> {
-    if agent.is_empty() {
-        return Err(ApiError::bad_request("agent name required"));
-    }
-    let url = model_server_url();
-    let output = tokio::task::spawn_blocking(move || {
-        let agent_ = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(HUB_TIMEOUT_SECS))
-            .build();
-        let rows = agent_
-            .get(&format!("{url}/api/clients"))
-            .call()
-            .map_err(|e| format!("hub unreachable: {e}"))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("hub reply: {e}"))?;
-        let id = rows
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|c| c["hostname"].as_str() == Some(hostname.as_str()))
-                    .and_then(|c| c["id"].as_u64())
-            })
-            .ok_or_else(|| format!("machine {hostname} is not registered"))?;
-        agent_
-            .post(&format!("{url}/api/clients/{id}/command"))
-            .send_string(&serde_json::json!({ "cmd": cmd, "agent": agent }).to_string())
-            .map_err(|e| format!("dispatch failed: {e}"))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("dispatch reply: {e}"))?["output"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "dispatch reply missing output".to_string())
-    })
-    .await
-    .map_err(|e| ApiError::bad_request(e.to_string()))?
-    .map_err(ApiError::bad_request)?;
-    Ok(Json(MachineAgentReply { output }))
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/machines/{hostname}/agents/{agent}/run",
-    request_body = MachineAgentRunRequest,
-    responses((status = 200, body = MachineAgentReply), (status = 400, body = str))
-)]
-async fn run_machine_agent(
-    Path((hostname, agent)): Path<(String, String)>,
-    Json(req): Json<MachineAgentRunRequest>,
-) -> Result<Json<MachineAgentReply>, ApiError> {
-    dispatch_machine_agent(hostname, agent, req.cmd).await
 }
 
 #[utoipa::path(
@@ -4569,8 +4337,8 @@ struct AgentWhereReply {
     local: bool,
 }
 
-/// Which machine holds `agent`: the backend's own manager first, then every
-/// registered client machine (hub agent round trip). 404 when nowhere.
+/// Which machine holds `agent` (this backend, when its manager has the
+/// slot). 404 when nowhere.
 async fn agent_whereis(
     State(state): State<MachinesState>,
     Path(agent): Path<String>,
@@ -4581,13 +4349,11 @@ async fn agent_whereis(
     let manager = state.manager;
     let agent_name = agent.clone();
     let found = tokio::task::spawn_blocking(move || {
-        if manager.snapshot().iter().any(|a| a.agent == agent_name) {
-            return Some((host_spec::host_spec().hostname, true));
-        }
-        remote_machines(&host_spec::host_spec().hostname)
-            .into_iter()
-            .find(|m| m.agents.iter().any(|a| a.name == agent_name))
-            .map(|m| (m.hostname, false))
+        manager
+            .snapshot()
+            .iter()
+            .any(|a| a.agent == agent_name)
+            .then(|| (host_spec::host_spec().hostname, true))
     })
     .await
     .map_err(|e| ApiError::bad_request(e.to_string()))?;
@@ -4691,31 +4457,6 @@ fn tail_chars(s: &str, max: usize) -> String {
 struct StoredOutcome {
     agent: String,
     result: Option<String>,
-}
-
-/// Installer for remote runtime clients. Unauthenticated by design — it only
-/// probes the downloading machine.
-async fn install_script(
-    axum::extract::Query(q): axum::extract::Query<crate::infra::client::install::InstallQuery>,
-) -> Response {
-    use crate::infra::client::install;
-    let server = q
-        .server
-        .unwrap_or_else(|| "http://127.0.0.1:8991".to_owned());
-    (
-        [
-            (
-                http::header::CONTENT_TYPE,
-                "text/x-shellscript; charset=utf-8",
-            ),
-            (
-                http::header::HeaderName::from_static("content-disposition"),
-                "attachment; filename=\"install.sh\"",
-            ),
-        ],
-        install::render_install_script(&server),
-    )
-        .into_response()
 }
 
 #[derive(OpenApi)]
@@ -4856,8 +4597,6 @@ struct ChatRequest {
     max_tokens: Option<usize>,
     /// "on" | "off" | "auto" (default: model decides, Zed-style).
     search: Option<String>,
-    /// "normal" | "katgpt" (default: normal).
-    tokenizer: Option<String>,
     /// Emit a reasoning block (default: off — closed thinking).
     think: Option<bool>,
     /// Agent name from the chat modal; registers the exchange with the
@@ -4924,7 +4663,6 @@ struct ChatReply {
     tools: Vec<ToolUseDto>,
     /// Recalled memory lines used as context; empty = memory not used.
     memories: Vec<String>,
-    tokenizer: &'static str,
     prompt_tokens: usize,
     prompt_tps: f64,
     decode_tokens: usize,

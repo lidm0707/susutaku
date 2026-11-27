@@ -34,7 +34,6 @@ pub struct ChatCmd {
     pub message: String,
     pub mode: SearchMode,
     pub max_tokens: usize,
-    pub tokenizer: susutaku_mlx::tok::TokKind,
     /// Emit a reasoning block (gemma `<|think|>` system turn / qwen native
     /// thinking). Default off.
     pub think: bool,
@@ -66,5 +65,5 @@ pub struct ChatOutcome {
     pub tools: Vec<ToolUse>,
     /// Recalled memory lines prepended to the context; empty = none used.
     pub memories: Vec<String>,
-    pub stats: susutaku_mlx::stats::GenStats,
+    pub stats: super::GenStats,
 }
