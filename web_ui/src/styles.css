@@ -5898,22 +5898,44 @@ select.agent-multi {
   flex-wrap: wrap;
   gap: 0.4rem;
 }
-.approval-actions button {
+/* beats .overlay-box button[type="button"] inside chat and the task slide-over */
+.approval-prompt .approval-actions button[type="button"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
   font-size: 0.78rem;
-  padding: 0.3rem 0.6rem;
+  padding: 0.3rem 0.65rem;
   border-radius: 6px;
-  border: 1px solid #444;
+  border: 1px solid #555;
   background: #24242a;
   color: #e6e6ea;
   cursor: pointer;
 }
-.approval-actions button.danger {
+.approval-prompt .approval-actions button[type="button"]:hover:not(:disabled) {
+  border-color: #888;
+}
+.approval-prompt .approval-actions button[type="button"] code {
+  font-size: 0.74rem;
+  color: #e8d9b0;
+}
+.approval-prompt .approval-actions button.danger[type="button"] {
   border-color: #7a3a3a;
   color: #f2b8b8;
 }
-.approval-actions button:disabled {
+.approval-prompt .approval-actions button[type="button"]:disabled {
   opacity: 0.5;
   cursor: default;
+}
+.field label.agent-perm-label {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.3rem;
+  margin-top: 0.5rem;
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #888;
 }
 .approval-error {
   margin: 0.4rem 0 0;

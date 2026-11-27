@@ -96,6 +96,13 @@ const PERMISSION_MODE_LABELS: Record<(typeof PERMISSION_MODES)[number], string> 
   bypassPermissions: "bypass — run everything not denied (owner only)",
 };
 
+const PERM_RULE_ROWS = 2;
+const PERM_LIST_LABELS = {
+  allow: "allow — runs without asking",
+  ask: "ask — waits for your approval",
+  deny: "deny — never runs (wins over allow)",
+} as const;
+
 /// One rule per line in the form; empty lines dropped.
 function rule_lines(text: string): string[] {
   return text
@@ -628,16 +635,18 @@ export default function AgentSettings() {
                 </Select>
               </div>
               {(["allow", "ask", "deny"] as const).map((kind) => (
-                <TextArea
-                  key={kind}
-                  aria-label={`${kind} rules`}
-                  className="agent-perm-rules"
-                  value={fields[`perm_${kind}`]}
-                  onChange={(e) => set(`perm_${kind}`, e.target.value)}
-                  rows={2}
-                  spellCheck={false}
-                  placeholder={`${kind}: one rule per line, e.g. Shell(cargo test*) · Fetch(domain:github.com)`}
-                />
+                <label key={kind} className="agent-perm-label">
+                  {PERM_LIST_LABELS[kind]}
+                  <TextArea
+                    aria-label={`${kind} rules`}
+                    className="agent-perm-rules"
+                    value={fields[`perm_${kind}`]}
+                    onChange={(e) => set(`perm_${kind}`, e.target.value)}
+                    rows={Math.max(PERM_RULE_ROWS, fields[`perm_${kind}`].split("\n").length)}
+                    spellCheck={false}
+                    placeholder="one rule per line, e.g. Shell(cargo test*) · Fetch(domain:github.com)"
+                  />
+                </label>
               ))}
               <p className="agent-tool-hint">
                 deny wins, then ask, then allow; unmatched calls follow the mode. Scheduled runs never bypass.
