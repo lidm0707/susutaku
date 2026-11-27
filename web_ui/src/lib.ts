@@ -77,7 +77,7 @@ export interface Agent {
   persona: string;
   prompt: string;
   output: string;
-  /// Tool allow-list (search|fetch|shell|board|coding|math|git); empty/omitted = all tools.
+  /// Tool allow-list (search|fetch|shell|board|coding); empty/omitted = all tools.
   allowed_tools?: string[];
   /// false = the agent must never receive images (screenshots).
   receive_images?: boolean;
@@ -87,6 +87,18 @@ export interface Agent {
   ctx_limit?: number;
   /// Full-context behaviour: "compact" (default, Zed-style) | "warn" | "new_thread" | "keep_going".
   ctx_policy?: string;
+  /// Claude Code-style permission policy; omitted on update = keep stored.
+  permissions?: AgentPermissions;
+}
+
+/// Agent tool permissions, Claude Code style: deny wins, then ask, then
+/// allow; unmatched calls fall back to the mode. Rules look like
+/// `Shell(cargo test*)`, `Fetch(domain:github.com)`, `Coding(src/**)`.
+export interface AgentPermissions {
+  mode: "default" | "acceptEdits" | "plan" | "bypassPermissions";
+  allow: string[];
+  ask: string[];
+  deny: string[];
 }
 
 export interface Workspace {
@@ -238,40 +250,6 @@ export async function save_client_env(
   return res.json();
 }
 
-export interface GitRepo {
-  project_id: number;
-  url: string;
-  secret_set: boolean;
-}
-
-export async function fetch_git_repos(): Promise<GitRepo[]> {
-  const res = await fetch(`${API_BASE}/api/settings/git/repos`);
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-  const body = await res.json();
-  return body.repos as GitRepo[];
-}
-
-export async function set_git_repo(
-  project_id: number,
-  url: string,
-  secret?: string
-): Promise<GitRepo> {
-  const res = await fetch(`${API_BASE}/api/settings/git/repos/${project_id}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url, secret }),
-  });
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-  return res.json();
-}
-
-export async function remove_git_repo(project_id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/settings/git/repos/${project_id}`, {
-    method: "DELETE",
-  });
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-}
-
 export interface EnvVar {
   name: string;
   value: string;
@@ -309,38 +287,6 @@ export async function remove_env_var(name: string): Promise<EnvVar[]> {
   const body = await res.json();
   return body.vars as EnvVar[];
 }
-
-export type AgentGitOp = "status" | "diff" | "branch" | "commit" | "push" | "pr";
-
-export interface AgentGitBody {
-  op: AgentGitOp;
-  url?: string;
-  name?: string;
-  message?: string;
-  branch?: string;
-  title?: string;
-  head?: string;
-  base?: string;
-}
-
-export async function agent_git(
-  agent: string,
-  body: AgentGitBody,
-  project_id?: number
-): Promise<string> {
-  const res = await api(`/api/manager/agents/${encodeURIComponent(agent)}/git`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ ...body, project_id }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`git ${body.op} failed: ${res.status} ${text}`);
-  }
-  const reply = await res.json();
-  return (reply as { output: string }).output;
-}
-
 
 export interface PromptSection {
   role: string;
@@ -687,27 +633,6 @@ export async function fetch_quota_board(): Promise<PlatformQuota[]> {
 
 export async function fetch_zai_quota(): Promise<ZaiQuota> {
   const res = await fetch(`${API_BASE}/api/settings/zai/quota`);
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-  return res.json();
-}
-
-export interface CodexUsageRow {
-  captured_at: string;
-  plan_type: string | null;
-  primary_used_percent: number | null;
-  primary_resets_at: string | null;
-  secondary_used_percent: number | null;
-  secondary_resets_at: string | null;
-}
-
-export async function fetch_codex_usage_latest(): Promise<CodexUsageRow | null> {
-  const res = await fetch(`${API_BASE}/api/codex/usage/latest`);
-  if (!res.ok) throw new ApiError(res.status, await res.text());
-  return res.json();
-}
-
-export async function fetch_codex_usage_history(limit = 20): Promise<CodexUsageRow[]> {
-  const res = await fetch(`${API_BASE}/api/codex/usage/history?limit=${limit}`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -1295,69 +1220,14 @@ export async function run_agent_command(agent: string, cmd: string): Promise<str
   return res.output;
 }
 
-export interface GitToolRequest {
-  op: "clone" | "status" | "diff";
-  url?: string;
-  token?: string;
-}
-
-/** Host-side git toolcall (clone/status/diff) in an agent's work tree. */
-export async function run_agent_git(agent: string, tool: GitToolRequest): Promise<string> {
-  const res: { agent: string; output: string } = await (
-    await api(`/api/manager/agents/${encodeURIComponent(agent)}/git`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(tool),
-    })
-  ).json();
-  return res.output;
-}
-
-export async function run_machine_git(
-  hostname: string,
-  agent: string,
-  tool: GitToolRequest,
-): Promise<string> {
-  const res: { output: string } = await (
-    await api(
-      `/api/machines/${encodeURIComponent(hostname)}/agents/${encodeURIComponent(agent)}/git`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(tool),
-      },
-    )
-  ).json();
-  return res.output;
-}
-
-
 export interface StoredOutcome {
   agent: string;
   result: string | null;
-  patch: string;
-  commit: string | null;
-  /** Set when the finish asked for a push: remote output or failure. */
-  push?: string;
 }
 
-export interface FinishPush {
-  push: boolean;
-  /** Project whose bound git repo supplies the push url + token. */
-  project_id?: number;
-  branch?: string;
-}
-
-export async function finish_manager_agent(
-  agent: string,
-  push?: FinishPush
-): Promise<StoredOutcome> {
+export async function finish_manager_agent(agent: string): Promise<StoredOutcome> {
   return (
-    await api(`/api/manager/agents/${encodeURIComponent(agent)}/finish`, {
-      method: "POST",
-      headers: push ? { "Content-Type": "application/json" } : undefined,
-      body: push ? JSON.stringify(push) : undefined,
-    })
+    await api(`/api/manager/agents/${encodeURIComponent(agent)}/finish`, { method: "POST" })
   ).json();
 }
 

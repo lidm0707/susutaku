@@ -40,20 +40,6 @@ fn tool_defs() -> Vec<ToolDef> {
             }),
         },
         ToolDef {
-            name: "definition",
-            description: "LSP go-to-definition: resolve the symbol at a file position.",
-            schema: json!({
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "text": { "type": "string" },
-                    "line": { "type": "integer" },
-                    "col": { "type": "integer" }
-                },
-                "required": ["path", "text", "line", "col"]
-            }),
-        },
-        ToolDef {
             name: "create_card",
             description: "Create a task card on the susutaku board.",
             schema: json!({
@@ -141,12 +127,6 @@ fn dispatch(params: &Value) -> Result<Option<String>, String> {
         },
         "web_search" => Tool::WebSearch {
             query: arg(&args, "query")?,
-        },
-        "definition" => Tool::Definition {
-            path: arg(&args, "path")?,
-            text: arg(&args, "text")?,
-            line: num(&args, "line")?,
-            col: num(&args, "col")?,
         },
         "create_card" => Tool::CreateCard {
             project_id: num(&args, "project_id")?,

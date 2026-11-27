@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use utoipa::ToSchema;
-use work::services::cron::Cron;
+use crate::domain::valueobject::cron::Cron;
 
 use super::task::TaskApp;
 use crate::port::outbound::{Inference, ModelEngines};

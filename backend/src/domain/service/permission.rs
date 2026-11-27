@@ -1,0 +1,149 @@
+//! The single permission gate every agent tool call passes before it runs —
+//! chat turns and card runs alike. Built-in hard denies come first (no rule
+//! can override them), then the agent's Claude Code-style policy
+//! (`task_rs::Permissions`: deny wins, then ask, then allow, then the mode).
+
+use core_agent::toolcall::net_guard;
+use task_rs::permission::url_host;
+use task_rs::{Decision, PermRequest, PermTool, Permissions, Verdict};
+
+use crate::domain::{ToolCall, ToolKind, ToolSet};
+
+const HTTP_SCHEME: &str = "http://";
+const HTTPS_SCHEME: &str = "https://";
+const PARENT_DIR: &str = "..";
+const PATH_SEP: char = '/';
+
+pub const REASON_SSRF: &str = "hard:internal-address";
+pub const REASON_SCHEME: &str = "hard:non-http-url";
+pub const REASON_PATH_ESCAPE: &str = "hard:path-escape";
+
+/// Board op names used as the rule subject, e.g. `Card(CARD_RUN)`.
+const OP_BOARD_LIST: &str = "BOARD_LIST";
+const OP_CARD_FIND: &str = "CARD_FIND";
+const OP_CARD_CREATE: &str = "CARD_CREATE";
+const OP_CARD_AGENT: &str = "CARD_AGENT";
+const OP_CARD_IMAGE: &str = "CARD_IMAGE";
+const OP_CARD_RUN: &str = "CARD_RUN";
+const OP_CARD_ROUTINE: &str = "CARD_ROUTINE";
+const OP_CARD_ROUTINE_CLEAR: &str = "CARD_ROUTINE_CLEAR";
+
+/// Fed back to the model when a call is not run.
+pub const NOTE_DENIED: &str = "tool denied by the agent's permission rules";
+pub const NOTE_NEEDS_APPROVAL: &str = "tool needs approval and was NOT run — no one approved it. Tell the user which call needs permission (they can add an allow rule for this agent), or continue without it";
+
+pub struct PermissionGate;
+
+impl PermissionGate {
+    /// Judge one call. `unattended` = no human is watching (card runs), so
+    /// bypass mode never applies.
+    pub fn check(policy: &Permissions, call: &ToolCall, unattended: bool) -> Verdict {
+        let (tool, subject) = Self::request(call);
+        if let Some(reason) = Self::hard_deny(tool, &subject) {
+            return Verdict {
+                decision: Decision::Deny,
+                reason: reason.to_owned(),
+            };
+        }
+        policy.decide(&PermRequest {
+            tool,
+            subject: &subject,
+            unattended,
+        })
+    }
+
+    /// Shorthand: may this call run without asking?
+    pub fn allows(policy: &Permissions, call: &ToolCall, unattended: bool) -> bool {
+        Self::check(policy, call, unattended).decision == Decision::Allow
+    }
+
+    /// The model-facing note for a call that was not run.
+    pub fn note(verdict: &Verdict) -> String {
+        let base = match verdict.decision {
+            Decision::Ask => NOTE_NEEDS_APPROVAL,
+            Decision::Deny | Decision::Allow => NOTE_DENIED,
+        };
+        format!("{base} ({})", verdict.reason)
+    }
+
+    /// Tools offered to the model: the agent's tool list minus whatever its
+    /// policy removes outright (bare deny rule, plan mode).
+    pub fn offered(tools: &ToolSet, policy: &Permissions) -> ToolSet {
+        let mut out = ToolSet::default();
+        for kind in ToolKind::ALL {
+            if tools.allows(kind) && policy.offers(Self::perm_tool(kind)) {
+                out.grant(kind);
+            }
+        }
+        out
+    }
+
+    pub const fn tool_kind(tool: PermTool) -> ToolKind {
+        match tool {
+            PermTool::Search => ToolKind::Search,
+            PermTool::Fetch => ToolKind::Fetch,
+            PermTool::Shell => ToolKind::Shell,
+            PermTool::Board => ToolKind::Board,
+            PermTool::Card => ToolKind::Card,
+            PermTool::Routine => ToolKind::Routine,
+            PermTool::Coding => ToolKind::Coding,
+            PermTool::Agent => ToolKind::Agent,
+        }
+    }
+
+    pub const fn perm_tool(kind: ToolKind) -> PermTool {
+        match kind {
+            ToolKind::Search => PermTool::Search,
+            ToolKind::Fetch => PermTool::Fetch,
+            ToolKind::Shell => PermTool::Shell,
+            ToolKind::Board => PermTool::Board,
+            ToolKind::Card => PermTool::Card,
+            ToolKind::Routine => PermTool::Routine,
+            ToolKind::Coding => PermTool::Coding,
+            ToolKind::Agent => PermTool::Agent,
+        }
+    }
+
+    /// Tool + the text its rule patterns match against.
+    pub fn request(call: &ToolCall) -> (PermTool, String) {
+        match call {
+            ToolCall::Search(q) => (PermTool::Search, q.clone()),
+            ToolCall::Fetch(url) => (PermTool::Fetch, url.clone()),
+            ToolCall::Shell(cmd) => (PermTool::Shell, cmd.clone()),
+            ToolCall::Coding { path, .. } => (PermTool::Coding, path.clone()),
+            ToolCall::AgentRun { agent, .. } => (PermTool::Agent, agent.clone()),
+            ToolCall::BoardList => (PermTool::Board, OP_BOARD_LIST.to_owned()),
+            ToolCall::CardFind { .. } => (PermTool::Board, OP_CARD_FIND.to_owned()),
+            ToolCall::CardCreate { .. } => (PermTool::Card, OP_CARD_CREATE.to_owned()),
+            ToolCall::CardAgent { .. } => (PermTool::Card, OP_CARD_AGENT.to_owned()),
+            ToolCall::CardImage { .. } => (PermTool::Card, OP_CARD_IMAGE.to_owned()),
+            ToolCall::CardRun { .. } => (PermTool::Card, OP_CARD_RUN.to_owned()),
+            ToolCall::CardSchedule { .. } => (PermTool::Routine, OP_CARD_ROUTINE.to_owned()),
+            ToolCall::CardRoutineClear { .. } => {
+                (PermTool::Routine, OP_CARD_ROUTINE_CLEAR.to_owned())
+            }
+        }
+    }
+
+    /// Denies no rule or mode can lift.
+    fn hard_deny(tool: PermTool, subject: &str) -> Option<&'static str> {
+        match tool {
+            PermTool::Fetch => {
+                let url = subject.trim();
+                if !url.starts_with(HTTP_SCHEME) && !url.starts_with(HTTPS_SCHEME) {
+                    return Some(REASON_SCHEME);
+                }
+                url_host(url)
+                    .is_none_or(|h| net_guard::host_blocked(&h))
+                    .then_some(REASON_SSRF)
+            }
+            PermTool::Coding => {
+                let path = subject.trim();
+                let escapes =
+                    path.starts_with(PATH_SEP) || path.split(PATH_SEP).any(|seg| seg == PARENT_DIR);
+                escapes.then_some(REASON_PATH_ESCAPE)
+            }
+            _ => None,
+        }
+    }
+}

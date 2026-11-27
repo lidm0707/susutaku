@@ -29,6 +29,7 @@ fn agent_cfg(name: String) -> AgentConfigRow {
         thinking: "off".into(),
         ctx_limit: 128000,
         ctx_policy: "compact".into(),
+        permissions: None,
     }
 }
 

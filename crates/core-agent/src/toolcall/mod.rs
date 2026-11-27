@@ -1,7 +1,6 @@
 pub mod fetch;
-pub mod git_in_sandbox;
-pub mod lsp;
 pub mod mcp;
+pub mod net_guard;
 pub mod task;
 pub mod web_search;
 
@@ -16,6 +15,15 @@ pub fn http() -> ureq::Agent {
         .build()
 }
 
+/// Agent for model-chosen URLs: same timeout, but every connection (the
+/// first request and each redirect hop) may only reach public addresses.
+pub fn public_http() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+        .resolver(net_guard::resolve_public)
+        .build()
+}
+
 /// The agent's tool surface: one enum, one dispatch point (no hard-coded
 /// call sites per tool).
 #[derive(Debug, Clone)]
@@ -25,12 +33,6 @@ pub enum Tool {
     },
     WebSearch {
         query: String,
-    },
-    Definition {
-        path: String,
-        text: String,
-        line: u32,
-        col: usize,
     },
     CreateCard {
         project_id: i64,
@@ -44,7 +46,6 @@ impl Tool {
         match self {
             Tool::Fetch { .. } => "fetch",
             Tool::WebSearch { .. } => "web_search",
-            Tool::Definition { .. } => "definition",
             Tool::CreateCard { .. } => "create_card",
         }
     }
@@ -56,12 +57,6 @@ impl Tool {
             Tool::WebSearch { query } => {
                 web_search::search(query).map(|r| SearchResultList(r).to_string())
             }
-            Tool::Definition {
-                path,
-                text,
-                line,
-                col,
-            } => lsp::definition(lsp::DEFAULT_ROOT, path, text, *line, *col),
             Tool::CreateCard {
                 project_id,
                 title,

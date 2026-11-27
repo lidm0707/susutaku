@@ -63,29 +63,6 @@ exists.
 - The card detail view shows the linked environment and a diff summary.
 - Closing/completing the card purges the environment.
 
-## Phase 3 — review per environment (planned)
-
-- The review page lists **environments**: manager agent slots (as today) plus
-  thread envs.
-- Each environment renders the same diff panel (files, +adds/−dels, click for
-  the patch modal) and the commit / push / PR actions.
-- Each environment has an "adjust again" chat input that posts into the bound
-  thread — the agent keeps working in exactly that work tree.
-
-## Phase 4 — merge to local main + conflicts (planned)
-
-- The backend keeps one managed clone per project at
-  `work/projects/<project_id>` (the "local main work tree").
-- Merge flow: commit the env's work → merge into the project's main work
-  tree (git2 in `git-rs`, pure Rust — no `git` binary).
-- **On success** the environment is purged.
-- **On conflict** the merge aborts with the list of conflicted files and:
-  - the review page shows a conflict alert + badge;
-  - a chat message lands in the bound thread with the conflict files;
-  - the user chooses: type in chat ("fix the merge") and the agent edits /
-    commits / the merge is retried — or resolve manually in the editor and
-    mark resolved, then retry.
-
 ## Code map (implemented parts)
 
 | Piece | File |

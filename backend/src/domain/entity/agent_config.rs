@@ -18,4 +18,6 @@ pub struct AgentConfigDraft {
     /// Full-context behaviour, one of CtxPolicy::as_str
     /// ("warn"|"new_thread"|"keep_going").
     pub ctx_policy: String,
+    /// Permission policy JSON (`task_rs::PermissionsDoc`), already validated.
+    pub permissions: String,
 }

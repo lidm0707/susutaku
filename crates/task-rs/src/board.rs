@@ -71,7 +71,9 @@ impl Board {
     }
 
     pub fn remove_column(&mut self, id: &str) -> Result<(), BoardError> {
-        let idx = self.column_index(id).ok_or_else(|| BoardError::NoSuchColumn(id.to_string()))?;
+        let idx = self
+            .column_index(id)
+            .ok_or_else(|| BoardError::NoSuchColumn(id.to_string()))?;
         self.columns.remove(idx);
         Ok(())
     }
@@ -98,9 +100,16 @@ impl Board {
             .find(|c| c.id == id)
     }
 
-    pub fn move_card(&mut self, id: CardId, to_column: &str, position: usize) -> Result<(), BoardError> {
+    pub fn move_card(
+        &mut self,
+        id: CardId,
+        to_column: &str,
+        position: usize,
+    ) -> Result<(), BoardError> {
         let (card, _) = self.take_card(id)?;
-        let to_idx = self.column_index(to_column).ok_or_else(|| BoardError::NoSuchColumn(to_column.to_string()))?;
+        let to_idx = self
+            .column_index(to_column)
+            .ok_or_else(|| BoardError::NoSuchColumn(to_column.to_string()))?;
         let slot = position.min(self.columns[to_idx].cards.len());
         self.columns[to_idx].cards.insert(slot, card);
         Ok(())
@@ -122,8 +131,12 @@ impl Board {
     }
 
     fn column_mut(&mut self, id: &str) -> Result<&mut Column, BoardError> {
-        let idx = self.column_index(id).ok_or_else(|| BoardError::NoSuchColumn(id.to_string()))?;
-        self.columns.get_mut(idx).ok_or(BoardError::NoSuchColumn(id.to_string()))
+        let idx = self
+            .column_index(id)
+            .ok_or_else(|| BoardError::NoSuchColumn(id.to_string()))?;
+        self.columns
+            .get_mut(idx)
+            .ok_or(BoardError::NoSuchColumn(id.to_string()))
     }
 
     fn take_card(&mut self, id: CardId) -> Result<(Card, usize), BoardError> {
@@ -133,7 +146,11 @@ impl Board {
             .position(|c| c.cards.iter().any(|c| c.id == id))
             .ok_or(BoardError::NoSuchCard(id))?;
         let col = &mut self.columns[from_idx];
-        let pos = col.cards.iter().position(|c| c.id == id).ok_or(BoardError::NoSuchCard(id))?;
+        let pos = col
+            .cards
+            .iter()
+            .position(|c| c.id == id)
+            .ok_or(BoardError::NoSuchCard(id))?;
         Ok((col.cards.remove(pos), from_idx))
     }
 }

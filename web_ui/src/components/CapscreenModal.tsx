@@ -20,8 +20,8 @@ interface Props {
 }
 
 /// Annotate an image — captured screen, uploaded file, or dropped file — with
-/// lines and circles (GPU via wgpu wasm when built, 2D-canvas fallback
-/// otherwise), then hand the PNG to the caller.
+/// lines and circles on a 2D canvas,
+/// then hand the PNG to the caller.
 export default function CapscreenModal({ open, on_close, on_send }: Props) {
   const [shot, setShot] = useState<HTMLCanvasElement | null>(null);
   const [annotator, setAnnotator] = useState<ScreenAnnotator | null>(null);

@@ -1,6 +1,5 @@
 //! Sandbox adapter: agent shell tool backed by core_agent's podman sandbox.
 
-use crate::domain::GitOp;
 use crate::port::outbound::Runner;
 use core_agent::podman::{Sandbox, SandboxDir};
 use std::path::PathBuf;
@@ -94,40 +93,8 @@ impl Runner for AgentSandbox {
         std::fs::write(&target, content).map_err(|e| e.to_string())
     }
 
-    fn read_file(&self, path: &str) -> Result<String, String> {
-        let target = self.work_tree_path(path)?;
-        std::fs::read_to_string(&target).map_err(|e| e.to_string())
-    }
-
     fn workspace_root(&self) -> std::path::PathBuf {
         self.inner.root()
-    }
-
-    fn has_git_repo(&self) -> bool {
-        self.inner.root().join(".git").exists()
-    }
-
-    fn git(&self, op: &GitOp) -> Result<String, String> {
-        if op.sandbox_only() {
-            return Err(
-                "branch/commit/push/pr run inside a named agent's own container — spawn an agent first"
-                    .to_string(),
-            );
-        }
-        let tool = match op {
-            GitOp::Clone { url, token } => proto_rs::GitTool::Clone {
-                url: url.clone().ok_or_else(|| "clone needs a url".to_string())?,
-                token: token.clone(),
-            },
-            GitOp::Status => proto_rs::GitTool::Status,
-            GitOp::Diff => proto_rs::GitTool::Diff,
-            GitOp::TaskBranch { name } => proto_rs::GitTool::TaskBranch { name: name.clone() },
-            GitOp::Branch { .. }
-            | GitOp::Commit { .. }
-            | GitOp::Push { .. }
-            | GitOp::PullRequest { .. } => unreachable!("excluded by sandbox_only"),
-        };
-        manager_rs::git_state::apply(&self.inner.root(), &tool)
     }
 }
 

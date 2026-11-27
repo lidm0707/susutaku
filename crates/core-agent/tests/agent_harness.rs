@@ -8,12 +8,6 @@ fn tool_names_are_stable() {
             url: "https://x.test".into(),
         },
         Tool::WebSearch { query: "q".into() },
-        Tool::Definition {
-            path: "a.rs".into(),
-            text: String::new(),
-            line: 0,
-            col: 0,
-        },
         Tool::CreateCard {
             project_id: 1,
             title: "t".into(),
@@ -22,8 +16,7 @@ fn tool_names_are_stable() {
     ];
     assert_eq!(tools[0].name(), "fetch");
     assert_eq!(tools[1].name(), "web_search");
-    assert_eq!(tools[2].name(), "definition");
-    assert_eq!(tools[3].name(), "create_card");
+    assert_eq!(tools[2].name(), "create_card");
 }
 
 #[test]

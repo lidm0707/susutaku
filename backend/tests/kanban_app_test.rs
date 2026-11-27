@@ -151,6 +151,7 @@ async fn runner_app(cards: MockCardRepo) -> TaskApp {
             thinking: "off".into(),
             ctx_limit: 128000,
             ctx_policy: "compact".into(),
+            permissions: None,
         }))
     });
     runner_app_with(test_store().await, cards, agents).await
@@ -366,6 +367,7 @@ async fn run_card_routes_through_agent_model() {
             thinking: "off".into(),
             ctx_limit: 128000,
             ctx_policy: "compact".into(),
+            permissions: None,
         }))
     });
 

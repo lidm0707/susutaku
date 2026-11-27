@@ -3,7 +3,7 @@
 //! `card` = task_cards, `run` = run_records, `activity`, `comment`,
 //! `resource`, `agent`, `skill`, `chat`, `user` = users+auth_sessions,
 //! `agent_token` = agent_run_tokens, `routine` = routines+routine_runs,
-//! `attachment` = card_attachments, `codex_usage`.
+//! `attachment` = card_attachments.
 
 pub mod activity;
 pub mod agent;
@@ -11,7 +11,6 @@ pub mod agent_token;
 pub mod attachment;
 pub mod card;
 pub mod chat;
-pub mod codex_usage;
 pub mod comment;
 pub mod resource;
 pub mod routine;
@@ -342,6 +341,26 @@ CREATE TABLE IF NOT EXISTS run_events (
 "#,
     r#"
 CREATE INDEX IF NOT EXISTS run_events_card_idx ON run_events (card_id, id);
+"#,
+    // Claude Code-style permission policy (JSON, see task_rs::permission).
+    r#"
+ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS permissions TEXT;
+"#,
+    // One-time backfill for agents created before permissions existed: they
+    // keep the access they had — their allow-list (or every tool when it was
+    // empty) becomes allow rules. New agents are always written with a
+    // policy, so this never touches them.
+    r#"
+UPDATE agent_settings
+SET permissions = json_build_object(
+    'mode', 'default',
+    'allow', CASE WHEN cardinality(allowed_tools) = 0
+        THEN to_json(ARRAY['Search','Fetch','Shell','Coding','Board','Card','Routine','Agent'])
+        ELSE to_json(allowed_tools) END,
+    'ask', '[]'::json,
+    'deny', '[]'::json
+)::text
+WHERE permissions IS NULL;
 "#,
 ];
 

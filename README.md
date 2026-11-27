@@ -19,8 +19,8 @@ plan → pipeline of stages → manager process spawns sandboxed agents → resu
 1. **Plan** — work is captured as plans (`.plans`, numbered 00–99) and tasks on
    a Kanban board (workspace → project → card), each card carrying per-card
    agent state.
-2. **Automate the plan** — `piplines` wires named stages into a sequential
-   graph; a payload flows stage to stage until the plan's steps have run.
+2. **Automate the plan** — routines run on a cron schedule; each card runs its
+   assigned agent (model inference + tools) directly.
 3. **Scale across machines** — the **manager process** (`manager-rs`) owns one
    sandboxed work tree per agent, spawns agent sandboxes on demand, runs the
    agent's commands inside them, and on task finish returns the result plus the
@@ -35,21 +35,16 @@ plan → pipeline of stages → manager process spawns sandboxed agents → resu
 | Path | Description |
 |---|---|
 | `backend/` | HTTP backend: harness/agent API, sandbox adapter, auth, settings |
-| `crates/manager-rs` | Manager process: per-agent/per-task sandboxed work trees, spawn/run/finish + push/PR, scaling |
+| `crates/manager-rs` | Manager process: per-agent/per-task sandboxed work trees, spawn/run/finish, scaling |
 | `crates/core-agent` | Agent state, rootless podman sandbox (`podman/`), toolcalls, web search |
 | `crates/local_model` | **Local model server**: HTTP API + TCP hub, engine pool (MLX/GGUF) |
 | `crates/mlx-rs` | MLX inference backend |
 | `crates/hf_loader` | Model dir scanning + loadability filter (size/quant policy: see `local_model` AGENTS.md) |
 | `crates/task-rs` | Task board model (pure data — SQL lives in `backend/src/infra/postgres/`) |
-| `crates/pdf-rs` | PDF parsing |
 | `crates/gguf-rs` | GGUF model file parsing |
 | `crates/agent_3th_cli/` | `claude_cli`, `codex_cli` |
 | `crates/cloud_model_api/` | `zai_api`, `ai_interface_layer` |
-| `crates/work` | Applications/services built on the crates above |
-| `crates/queue-rs` | Queueing |
 | `crates/prompt-sys` | Prompt handling |
-| `crates/math` · `physic` · `bio` · `chemi` · `quatum` | Engine-free domain libraries (math, simulations, qubit gates) |
-| `crates/plan` · `text_ide` · `git-rs` · `lsp-rs` | Plan model, text editor kit, git2 work-tree control, LSP client/tools |
 | `web_ui/` | Web UI, including the Kanban board page |
 | `docker/` | Backend container image + compose stacks |
 | `models/` | Local model directories |
@@ -99,7 +94,7 @@ itself never runs inside the backend container.
   and `/dev/fuse` — the sandbox refuses to run unsandboxed. See
   `docs/podman-sandbox.md`.
 - Sandbox network defaults to `--network=none`: agent commands have no internet
-  unless a run explicitly enables it (in-sandbox git push/PR); `claude`/`codex`
+  unless a run explicitly enables it (card runs fetching dependencies); `claude`/`codex`
   CLIs must be baked into the image to be usable.
 
 ## Kanban board (plan tracking)

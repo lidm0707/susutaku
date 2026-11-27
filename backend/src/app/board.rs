@@ -184,7 +184,7 @@ impl BoardOps for BoardService {
             }
             BoardOp::SetCron { card_id, cron } => {
                 if let Some(expr) = &cron {
-                    work::services::cron::Cron::parse(expr).map_err(|e| e.to_string())?;
+                    crate::domain::valueobject::cron::Cron::parse(expr).map_err(|e| e.to_string())?;
                 }
                 self.store
                     .set_cron(card_id, cron.as_deref())

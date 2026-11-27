@@ -13,7 +13,7 @@ impl Store {
     pub async fn list_agents(&self) -> Result<Vec<AgentConfigRow>, StoreError> {
         let rows = sqlx::query_as!(
             AgentConfigRow,
-            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy
+            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions
                FROM agent_settings ORDER BY id"#
         )
         .fetch_all(&self.pool)
@@ -24,7 +24,7 @@ impl Store {
     pub async fn agent_by_name(&self, name: &str) -> Result<Option<AgentConfigRow>, StoreError> {
         let row = sqlx::query_as!(
             AgentConfigRow,
-            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy
+            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions
                FROM agent_settings WHERE name = $1"#,
             name
         )
@@ -35,8 +35,8 @@ impl Store {
 
     pub async fn create_agent(&self, cfg: &AgentConfigRow) -> Result<i64, StoreError> {
         let row = sqlx::query!(
-            r#"INSERT INTO agent_settings (name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            r#"INSERT INTO agent_settings (name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
                RETURNING id AS "id: i64""#,
             cfg.name,
             cfg.model,
@@ -48,6 +48,7 @@ impl Store {
             cfg.thinking,
             cfg.ctx_limit,
             cfg.ctx_policy,
+            cfg.permissions,
         )
         .fetch_one(&self.pool)
         .await
@@ -63,7 +64,7 @@ impl Store {
             r#"UPDATE agent_settings
                SET name = $2, model = $3, persona = $4, prompt = $5, output = $6,
                    allowed_tools = $7, receive_images = $8, thinking = $9,
-                   ctx_limit = $10, ctx_policy = $11
+                   ctx_limit = $10, ctx_policy = $11, permissions = $12
                WHERE id = $1"#,
             upd.id,
             upd.name,
@@ -76,6 +77,7 @@ impl Store {
             upd.thinking,
             upd.ctx_limit,
             upd.ctx_policy,
+            upd.permissions,
         )
         .execute(&self.pool)
         .await
@@ -123,26 +125,29 @@ impl AgentConfigRepo for PgTask {
             thinking: cfg.thinking,
             ctx_limit: cfg.ctx_limit,
             ctx_policy: cfg.ctx_policy,
+            permissions: Some(cfg.permissions),
         };
         let id = self.store().create_agent(&row).await?;
         Ok(AgentConfigRow { id, ..row })
     }
 
     async fn update(&self, id: i64, cfg: AgentConfigDraft) -> Result<(), StoreError> {
-        let upd = AgentConfigUpdate {
-            id,
-            name: Box::leak(cfg.name.into_boxed_str()),
-            model: Box::leak(cfg.model.into_boxed_str()),
-            persona: Box::leak(cfg.persona.into_boxed_str()),
-            prompt: Box::leak(cfg.prompt.into_boxed_str()),
-            output: Box::leak(cfg.output.into_boxed_str()),
-            allowed_tools: Box::leak(cfg.allowed_tools.into_boxed_slice()),
-            receive_images: cfg.receive_images,
-            thinking: Box::leak(cfg.thinking.into_boxed_str()),
-            ctx_limit: cfg.ctx_limit,
-            ctx_policy: Box::leak(cfg.ctx_policy.into_boxed_str()),
-        };
-        self.store().update_agent(upd).await
+        self.store()
+            .update_agent(AgentConfigUpdate {
+                id,
+                name: &cfg.name,
+                model: &cfg.model,
+                persona: &cfg.persona,
+                prompt: &cfg.prompt,
+                output: &cfg.output,
+                allowed_tools: &cfg.allowed_tools,
+                receive_images: cfg.receive_images,
+                thinking: &cfg.thinking,
+                ctx_limit: cfg.ctx_limit,
+                ctx_policy: &cfg.ctx_policy,
+                permissions: &cfg.permissions,
+            })
+            .await
     }
 
     async fn remove(&self, id: i64) -> Result<(), StoreError> {

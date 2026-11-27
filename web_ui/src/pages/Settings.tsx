@@ -20,7 +20,6 @@ import {
   Clock,
   Bell,
   HelpCircle,
-  GitBranch,
   Variable,
 } from "lucide-react";
 import { Modal } from "../ui/Overlay.jsx";
@@ -51,22 +50,12 @@ import {
   zai_say_hi,
   save_zai_schedule,
   type ZaiQuota,
-  fetch_codex_usage_latest,
-  fetch_codex_usage_history,
-  type CodexUsageRow,
   fetch_alert_settings,
   save_alert_settings,
-  fetch_workspaces,
-  fetch_projects,
-  fetch_git_repos,
-  set_git_repo,
-  remove_git_repo,
   fetch_env_vars,
   set_env_var,
   remove_env_var,
   type EnvVar,
-  type GitRepo,
-  type Project,
 } from "../lib.js";
 
 type Tab =
@@ -75,7 +64,6 @@ type Tab =
   | "alerts"
   | "timezone"
   | "users"
-  | "git"
   | "envvars";
 
 const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"] as const;
@@ -86,7 +74,6 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "alerts", label: "alerts" },
   { id: "timezone", label: "timezone" },
   { id: "users", label: "users" },
-  { id: "git", label: "git repos" },
   { id: "envvars", label: "env vars" },
 ];
 
@@ -116,7 +103,6 @@ export default function Settings() {
         {tab === "alerts" && <AlertsTab />}
         {tab === "timezone" && <TimezoneTab />}
         {tab === "users" && <UsersTab />}
-        {tab === "git" && <GitReposTab />}
         {tab === "envvars" && <EnvVarsTab />}
       </section>
     </main>
@@ -326,7 +312,6 @@ function ProvidersTab() {
 
   return (
     <SplitLayout items={PROVIDER_ITEMS} active={provider} on_pick={(id) => setProvider(id as ProviderTab)} label="ai providers">
-      {provider === "codex" && <CodexUsageBlock tz={tz} />}
       {provider === "zai" && <ZaiProvider tz={tz} />}
       {provider === "codex" && <CodexProvider />}
       {provider === "claude" && <ClaudeProvider />}
@@ -834,179 +819,6 @@ function ZaiQuotaBlock({ tz }: { tz: string }) {
   );
 }
 
-type CodexUsageState =
-  | { latest: CodexUsageRow | null; history: CodexUsageRow[] }
-  | { error: true }
-  | null;
-
-const CODEX_USAGE_HISTORY_POINTS = 12;
-
-/// Full date + time for multi-day reset windows (weekly etc.).
-function reset_datetime(ms: number, tz: string): string {
-  const fmt = new Intl.DateTimeFormat("en-GB", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-    ...(tz !== TZ_LOCAL ? { timeZone: tz } : {}),
-  });
-  return fmt.format(new Date(ms));
-}
-
-function CodexUsageBlock({ tz }: { tz: string }) {
-  const [state, setState] = useState<CodexUsageState>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function load() {
-    setBusy(true);
-    try {
-      const [latest, history] = await Promise.all([
-        fetch_codex_usage_latest(),
-        fetch_codex_usage_history(CODEX_USAGE_HISTORY_POINTS),
-      ]);
-      setState({ latest, history });
-    } catch {
-      setState({ error: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  useEffect(() => {
-    load();
-  }, []);
-
-  return (
-    <section className="quota-board" aria-label="codex usage">
-      <p className="quota-board-head">
-        <span className="quota-board-title">codex usage (sampled)</span>
-        <button type="button" className="icon-btn" title="refresh codex usage" disabled={busy} onClick={load}>
-          <RefreshCw size={14} />
-        </button>
-      </p>
-      {state === null && <p className="model-empty">loading…</p>}
-      {state !== null && "error" in state && <p className="model-empty">codex usage unavailable</p>}
-      {state !== null && !("error" in state) && (state.latest === null ? (
-        <p className="model-empty">no samples yet — scheduler stores one every few minutes</p>
-      ) : (
-        <CodexUsageLatest row={state.latest} tz={tz} history={state.history} />
-      ))}
-    </section>
-  );
-}
-
-function CodexUsageLatest({
-  row,
-  tz,
-  history,
-}: {
-  row: CodexUsageRow;
-  tz: string;
-  history: CodexUsageRow[];
-}) {
-  return (
-    <div className="codex-usage">
-      <p className="model-empty zai-quota-note">
-        plan {row.plan_type ?? "?"} · sampled {reset_datetime(Date.parse(row.captured_at), tz)} ({tz_label(tz)})
-      </p>
-      <div className="codex-usage-windows">
-        <CodexUsageWindow
-          label="5h window"
-          pct={row.primary_used_percent}
-          reset={row.primary_resets_at}
-          tz={tz}
-        />
-        {row.secondary_used_percent !== null && (
-          <CodexUsageWindow
-            label="weekly"
-            pct={row.secondary_used_percent}
-            reset={row.secondary_resets_at}
-            tz={tz}
-          />
-        )}
-      </div>
-      <CodexUsageHistory history={history} tz={tz} />
-    </div>
-  );
-}
-
-function CodexUsageWindow({
-  label,
-  pct,
-  reset,
-  tz,
-}: {
-  label: string;
-  pct: number | null;
-  reset: string | null;
-  tz: string;
-}) {
-  const shown = pct ?? 0;
-  const countdown = reset !== null ? until_label(Date.parse(reset)) : null;
-  return (
-    <div className="codex-usage-window">
-      <p className="codex-usage-window-head">
-        <span className="codex-usage-window-label">{label}</span>
-        <span className="codex-usage-window-pct">{pct !== null ? `${pct}%` : "—"}</span>
-      </p>
-      <span
-        className="zai-quota-bar codex-usage-bar"
-        role="progressbar"
-        aria-valuenow={shown}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={`${label} usage`}
-      >
-        <span className={`zai-quota-fill ${quota_bar_class(shown)}`} style={{ width: `${Math.min(100, Math.max(0, shown))}%` }} />
-      </span>
-      <p className="codex-usage-window-reset">
-        {countdown !== null ? (
-          <>
-            <Clock size={11} /> resets in {countdown}
-          </>
-        ) : (
-          "\u00a0"
-        )}
-      </p>
-    </div>
-  );
-}
-
-/// Humanized distance, e.g. "3h 20m" / "42m" / "5d".
-function until_label(ms: number): string {
-  const mins = Math.max(0, Math.round((ms - Date.now()) / 60_000));
-  if (mins >= 60 * 24) return `${Math.floor(mins / (60 * 24))}d ${Math.floor((mins % (60 * 24)) / 60)}h`;
-  if (mins >= 60) return `${Math.floor(mins / 60)}h ${mins % 60}m`;
-  return `${mins}m`;
-}
-
-function CodexUsageHistory({ history, tz }: { history: CodexUsageRow[]; tz: string }) {
-  if (history.length < 2) return null;
-  const points = history.slice(0, CODEX_USAGE_HISTORY_POINTS).reverse();
-  return (
-    <div className="codex-usage-history">
-      <div className="codex-usage-spark" role="img" aria-label="5h usage over recent samples">
-        {points.map((row) => {
-          const pct = row.primary_used_percent ?? 0;
-          return (
-            <span
-              key={row.captured_at}
-              className={`codex-usage-spark-bar ${quota_bar_class(pct)}`}
-              title={`${reset_datetime(Date.parse(row.captured_at), tz)} · ${row.primary_used_percent ?? "—"}%`}
-              style={{ height: `${Math.max(4, Math.min(100, pct))}%` }}
-            />
-          );
-        })}
-      </div>
-      <p className="codex-usage-history-note">
-        last {points.length} samples · oldest → newest
-      </p>
-    </div>
-  );
-}
-
 function quota_bar_class(pct: number): string {
   return pct < QUOTA_MINT_MAX ? "mint" : pct < QUOTA_LEMON_MAX ? "lemon" : "pink";
 }
@@ -1266,186 +1078,6 @@ function CreateUserModal({
         {error && <p className="error">{error}</p>}
       </form>
     </Modal>
-  );
-}
-
-/* --- git repos --- */
-
-interface ProjectRepo extends GitRepo {
-  project: Project;
-}
-
-function GitReposTab() {
-  const [entries, setEntries] = useState<ProjectRepo[]>([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [pane, setPane] = useState("");
-
-  async function reload(): Promise<ProjectRepo[]> {
-    setLoading(true);
-    setError("");
-    try {
-      const workspaces = await fetch_workspaces();
-      const projects = (
-        await Promise.all(workspaces.map((w) => fetch_projects(w.id)))
-      ).flat();
-      const repos = await fetch_git_repos();
-      const next = projects.map((p) => ({
-        project: p,
-        project_id: p.id,
-        url: repos.find((r) => r.project_id === p.id)?.url || "",
-        secret_set: repos.find((r) => r.project_id === p.id)?.secret_set || false,
-      }));
-      setEntries(next);
-      return next;
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-      return [];
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void reload().then((next) => {
-      if (next.length > 0) setPane((cur) => (cur === "" ? String(next[0].project_id) : cur));
-    });
-  }, []);
-
-  const items: SideItem[] = entries.map((e) => ({
-    id: String(e.project_id),
-    name: e.project.name,
-    desc: e.url ? e.secret_set ? "repo + token set" : "repo set" : "no repo",
-    icon: <GitBranch size={16} />,
-  }));
-  const active = entries.find((e) => String(e.project_id) === pane);
-
-  return (
-    <SplitLayout items={items} active={pane} on_pick={setPane} label="git repos">
-      {loading && <p className="sub">loading…</p>}
-      {!loading && entries.length === 0 && <p className="sub">no projects yet</p>}
-      {!loading && error && <p className="error">{error}</p>}
-      {active && <GitRepoForm key={active.project_id} entry={active} on_saved={reload} />}
-    </SplitLayout>
-  );
-}
-
-function GitRepoForm({
-  entry,
-  on_saved,
-}: {
-  entry: ProjectRepo;
-  on_saved: () => Promise<unknown>;
-}) {
-  const AUTOSAVE_DEBOUNCE_MS = 600;
-
-  const [url, setUrl] = useState(entry.url);
-  const [secret, setSecret] = useState("");
-  const [savedUrl, setSavedUrl] = useState(entry.url);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-
-  async function save(clear: boolean) {
-    setStatus("");
-    setError("");
-    try {
-      await set_git_repo(entry.project_id, url.trim(), clear ? "" : secret || undefined);
-      setSavedUrl(url.trim());
-      setSecret("");
-      setStatus(clear ? "token cleared" : secret ? "token saved" : "repo saved");
-      await on_saved();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  useEffect(() => {
-    const next = url.trim();
-    if (next === savedUrl || !next) return;
-    const t = setTimeout(() => {
-      void save(false);
-    }, AUTOSAVE_DEBOUNCE_MS);
-    return () => clearTimeout(t);
-  }, [url, savedUrl]);
-
-  async function remove() {
-    setStatus("");
-    setError("");
-    try {
-      await remove_git_repo(entry.project_id);
-      setUrl("");
-      await on_saved();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : String(err));
-    }
-  }
-
-  return (
-    <section className="provider-section" aria-label={`git repo for ${entry.project.name}`}>
-      <h3>
-        <GitBranch size={14} /> {entry.project.name}
-      </h3>
-      <p className="sub">
-        {entry.url
-          ? entry.secret_set
-            ? "repo + token set — token is write-only"
-            : "repo set, no token (public repo or ssh)"
-          : "no repo yet — agent work trees start empty"}
-      </p>
-      <form
-        className="git-repo-form"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void save(false);
-        }}
-      >
-        <div className="form-row">
-          <input
-            type="url"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            placeholder="https://github.com/org/repo.git"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </div>
-        <div className="form-row">
-          <input
-            type="password"
-            value={secret}
-            onChange={(e) => setSecret(e.target.value)}
-            onBlur={() => {
-              if (secret) void save(false);
-            }}
-            placeholder={entry.secret_set ? "replace access token…" : "access token (write-only)…"}
-            autoComplete="new-password"
-          />
-        </div>
-        <div className="form-row">
-          {entry.secret_set && (
-            <span className="token-set-mark">
-              <KeyRound size={12} /> token set
-            </span>
-          )}
-          {status && (
-            <span className="saved-mark">
-              {status.startsWith("token saved") && <Check size={12} />} {status}
-            </span>
-          )}
-          {entry.secret_set && (
-            <button type="button" onClick={() => void save(true)}>
-              clear token
-            </button>
-          )}
-          {entry.url && (
-            <button type="button" onClick={() => void remove()}>
-              <Trash2 size={14} /> remove
-            </button>
-          )}
-          {error && <span className="error">{error}</span>}
-        </div>
-      </form>
-    </section>
   );
 }
 

@@ -39,12 +39,11 @@ use crate::infra::zai::chat::{STREAM_EVENT_CAPACITY, StreamEvent, ZaiEngine};
 use crate::infra::zai::settings::{SettingsState, ZaiSettings};
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentGit, AgentRun, BoardOps, ChatMemory, Fetcher, Inference, ModelEndpoint,
-    ModelEngines, ModelSwitch, ProjectGit, Runner, Searcher, ThreadEnvs,
+    AgentConfigRepo, AgentRun, BoardOps, ChatMemory, Fetcher, Inference, ModelEndpoint,
+    ModelEngines, ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
 use prompt_sys::{MAX_PROMPT_CHARS, PromptBuilder, Role as PromptRole};
 use proto_rs::AgentBrief;
-use proto_rs::GitTool;
 use std::path::PathBuf;
 use susutaku_mlx::tok::TokKind;
 
@@ -62,10 +61,8 @@ struct ZaiChatDeps {
     agents: Arc<dyn AgentConfigRepo>,
     settings: Arc<SettingsState>,
     store: std::sync::Arc<crate::infra::postgres::Store>,
-    agent_git: Arc<dyn AgentGit>,
     agent_run: Arc<dyn AgentRun>,
     thread_envs: Arc<dyn ThreadEnvs>,
-    project_git: Arc<dyn ProjectGit>,
     /// Persists tool artifacts onto the turn's target card.
     resources: Arc<ResourceService>,
     /// Live chat runs keyed by client run id, for cancellation.
@@ -161,11 +158,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         )),
         agents: Arc::new(crate::infra::postgres::PgTask::new(task_store.clone())),
         settings,
-        project_git: Arc::new(crate::infra::project_git::SettingsProjectGit::new(
-            task_store.clone(),
-        )),
         store: task_store,
-        agent_git: Arc::new(crate::infra::manager_git::ManagerGit::new(manager.clone())),
         agent_run: Arc::new(crate::infra::manager_run::ManagerRun::new(manager)),
         thread_envs: Arc::new(crate::infra::thread_env::ThreadEnvManager::new()),
         resources: Arc::new(ResourceService::new(Arc::new(
@@ -182,7 +175,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
     codex_workspace: PathBuf,
     runner: Arc<dyn Runner>,
     task_store: std::sync::Arc<crate::infra::postgres::Store>,
-    usage_store: std::sync::Arc<codex_usage_rs::Store>,
     manager: Arc<manager_rs::manager::Manager>,
     model_cfg: Arc<dyn ModelEndpoint>,
 ) -> Router {
@@ -206,7 +198,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
             get(manager_list_agents).post(spawn_agent),
         )
         .route("/api/manager/agents/{agent}/run", post(run_agent_command))
-        .route("/api/manager/agents/{agent}/git", post(run_agent_git))
         .route("/api/manager/agents/{agent}/logs", get(agent_logs))
         .route("/api/manager/agents/{agent}/finish", post(finish_agent))
         .route(
@@ -216,7 +207,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .with_state(ManagerState {
             manager: manager.clone(),
             store: task_store.clone(),
-            settings: settings_state.clone(),
         });
     let core = core.merge(manager_router);
     let machines_router = Router::new()
@@ -225,10 +215,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .route(
             "/api/machines/{hostname}/agents/{agent}/run",
             post(run_machine_agent),
-        )
-        .route(
-            "/api/machines/{hostname}/agents/{agent}/git",
-            post(run_machine_git),
         )
         .route("/api/agents/whereis/{agent}", get(agent_whereis))
         .with_state(MachinesState {
@@ -278,11 +264,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
             "/api/settings/alerts",
             get(get_alert_settings).post(set_alert_settings),
         )
-        .route("/api/settings/git/repos", get(list_git_repos))
-        .route(
-            "/api/settings/git/repos/{project_id}",
-            put(set_git_repo).delete(remove_git_repo),
-        )
         .route(
             "/api/settings/env-vars",
             get(list_env_vars).put(set_env_var),
@@ -327,13 +308,9 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
             settings: Arc::new(SettingsState::load()),
             model: model_cfg,
         }));
-    let usage = Router::new()
-        .route("/api/codex/usage/latest", get(codex_usage_latest))
-        .route("/api/codex/usage/history", get(codex_usage_history))
-        .with_state(usage_store.clone());
     let quota = Router::new()
         .route("/api/quota", get(quota_board))
-        .with_state((settings_state.clone(), usage_store));
+        .with_state(settings_state.clone());
     let engines = std::sync::Arc::new(crate::infra::zai::router::ZaiRouter::new(
         settings_state.clone(),
     ));
@@ -348,7 +325,6 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .merge(claude)
         .merge(settings)
         .merge(local_settings_router)
-        .merge(usage)
         .merge(quota)
         .merge(task_router(task_state(
             task_store,
@@ -1420,46 +1396,17 @@ fn now_ms() -> i64 {
     path = "/api/quota",
     responses((status = 200, body = QuotaBoard))
 )]
-async fn quota_board(
-    State((settings, usage)): State<(Arc<SettingsState>, Arc<codex_usage_rs::Store>)>,
-) -> Json<QuotaBoard> {
-    let latest = usage.latest().await.ok().flatten();
-    let board =
-        tokio::task::spawn_blocking(move || crate::infra::provider_quota::board(&settings, latest))
-            .await
-            .unwrap_or(QuotaBoard {
-                platforms: Vec::new(),
-            });
+async fn quota_board(State(settings): State<Arc<SettingsState>>) -> Json<QuotaBoard> {
+    let board = tokio::task::spawn_blocking(move || crate::infra::provider_quota::board(&settings))
+        .await
+        .unwrap_or(QuotaBoard {
+            platforms: Vec::new(),
+        });
     Json(board)
 }
 
-const CODEX_USAGE_HISTORY_DEFAULT_LIMIT: i64 = 50;
-const CODEX_USAGE_HISTORY_MAX_LIMIT: i64 = 500;
-
 /// Max run-event rows returned per fetch of the card agent stream.
 const RUN_EVENTS_LIMIT: i64 = 1000;
-
-#[derive(Deserialize)]
-struct UsageHistoryQuery {
-    limit: Option<i64>,
-}
-
-async fn codex_usage_latest(
-    State(store): State<Arc<codex_usage_rs::Store>>,
-) -> Json<Option<codex_usage_rs::Row>> {
-    Json(store.latest().await.ok().flatten())
-}
-
-async fn codex_usage_history(
-    State(store): State<Arc<codex_usage_rs::Store>>,
-    Query(query): Query<UsageHistoryQuery>,
-) -> Json<Vec<codex_usage_rs::Row>> {
-    let limit = query
-        .limit
-        .unwrap_or(CODEX_USAGE_HISTORY_DEFAULT_LIMIT)
-        .clamp(1, CODEX_USAGE_HISTORY_MAX_LIMIT);
-    Json(store.history(limit).await.unwrap_or_default())
-}
 
 #[derive(Serialize, utoipa::ToSchema)]
 struct ZaiHiReply {
@@ -1673,81 +1620,6 @@ async fn set_alert_settings(
 }
 
 #[derive(serde::Serialize, utoipa::ToSchema)]
-struct GitRepoReply {
-    project_id: i64,
-    url: String,
-    secret_set: bool,
-}
-
-fn git_repo_reply(repo: &crate::infra::settings::git::GitRepo) -> GitRepoReply {
-    GitRepoReply {
-        project_id: repo.project_id,
-        url: crate::infra::settings::git::redact_url(&repo.url),
-        secret_set: repo.secret_set(),
-    }
-}
-
-#[derive(serde::Deserialize, utoipa::ToSchema)]
-struct GitRepoRequest {
-    url: String,
-    /// Omit to keep the stored secret; empty string clears it.
-    secret: Option<String>,
-}
-
-#[derive(serde::Serialize, utoipa::ToSchema)]
-struct GitReposReply {
-    repos: Vec<GitRepoReply>,
-}
-
-#[utoipa::path(
-    get,
-    path = "/api/settings/git/repos",
-    responses((status = 200, body = GitReposReply))
-)]
-async fn list_git_repos(State(state): State<Arc<SettingsState>>) -> Json<GitReposReply> {
-    Json(GitReposReply {
-        repos: state.git_repos().iter().map(git_repo_reply).collect(),
-    })
-}
-
-#[utoipa::path(
-    put,
-    path = "/api/settings/git/repos/{project_id}",
-    request_body = GitRepoRequest,
-    responses((status = 200, body = GitRepoReply), (status = 400, body = str), (status = 500, body = str))
-)]
-async fn set_git_repo(
-    State(state): State<Arc<SettingsState>>,
-    Path(project_id): Path<i64>,
-    Json(req): Json<GitRepoRequest>,
-) -> Result<Json<GitRepoReply>, ApiError> {
-    state
-        .set_git_repo(project_id, &req.url, req.secret.as_deref())
-        .map_err(ApiError::bad_request)?;
-    let repo = state
-        .git_repo(project_id)
-        .ok_or_else(|| ApiError::internal("repo not found after save"))?;
-    Ok(Json(git_repo_reply(&repo)))
-}
-
-#[utoipa::path(
-    delete,
-    path = "/api/settings/git/repos/{project_id}",
-    responses((status = 200, body = GitReposReply), (status = 500, body = str))
-)]
-async fn remove_git_repo(
-    State(state): State<Arc<SettingsState>>,
-    Path(project_id): Path<i64>,
-) -> Result<Json<GitReposReply>, ApiError> {
-    state
-        .remove_git_repo(project_id)
-        .map_err(ApiError::internal)?;
-    Ok(Json(GitReposReply {
-        repos: state.git_repos().iter().map(git_repo_reply).collect(),
-    }))
-}
-
-#[derive(serde::Serialize, utoipa::ToSchema)]
 struct EnvVarReply {
     name: String,
     /// Secret values come back masked — the raw value never leaves the
@@ -1929,10 +1801,8 @@ async fn chat_zai(
         deps.board.clone(),
         deps.agents.clone(),
     )
-    .with_agent_git(zai_deps_.agent_git.clone())
     .with_agent_run(zai_deps_.agent_run.clone())
     .with_thread_envs(zai_deps_.thread_envs.clone())
-    .with_project_git(zai_deps_.project_git.clone())
     .with_resources(deps.resources.clone());
     let message = match build_system_message(&req.system)? {
         Some(sys) => format!("{}\n\n{}", sys.content, req.message),
@@ -2058,10 +1928,8 @@ async fn chat_zai_stream(
         deps.board.clone(),
         deps.agents.clone(),
     )
-    .with_agent_git(deps.agent_git.clone())
     .with_agent_run(deps.agent_run.clone())
     .with_thread_envs(deps.thread_envs.clone())
-    .with_project_git(deps.project_git.clone())
     .with_resources(deps.resources.clone())
     .with_tool_events(tool_tx);
     let message = match build_system_message(&req.system)? {
@@ -2483,7 +2351,6 @@ type TaskStore = std::sync::Arc<TaskState>;
 struct ManagerState {
     manager: Arc<manager_rs::manager::Manager>,
     store: std::sync::Arc<crate::infra::postgres::Store>,
-    settings: Arc<SettingsState>,
 }
 
 fn task_state(
@@ -3030,7 +2897,7 @@ async fn set_card_schedule(
 ) -> Result<&'static str, ApiError> {
     require_edit(&user)?;
     if let Some(expr) = &req.cron {
-        work::services::cron::Cron::parse(expr)
+        crate::domain::valueobject::cron::Cron::parse(expr)
             .map_err(|e| ApiError::bad_request(e.to_string()))?;
     }
     state
@@ -3192,6 +3059,11 @@ async fn create_agent(
     let thinking = valid_thinking(req.thinking.as_deref())?;
     let ctx_limit = valid_ctx_limit(req.ctx_limit)?;
     let ctx_policy = valid_ctx_policy(req.ctx_policy.as_deref())?;
+    // New agents start from the default policy (read-only tools run,
+    // everything else needs approval) unless the request sets one.
+    let permissions = valid_permissions(&user, req.permissions.as_ref())?
+        .unwrap_or_default()
+        .to_json();
     let row = state
         .app
         .agents
@@ -3206,6 +3078,7 @@ async fn create_agent(
             thinking,
             ctx_limit,
             ctx_policy,
+            permissions,
         })
         .await
         .map_err(cfg_err)?;
@@ -3229,6 +3102,21 @@ async fn update_agent_cfg(
     let thinking = valid_thinking(req.thinking.as_deref())?;
     let ctx_limit = valid_ctx_limit(req.ctx_limit)?;
     let ctx_policy = valid_ctx_policy(req.ctx_policy.as_deref())?;
+    // A request without `permissions` keeps the stored policy.
+    let permissions = match valid_permissions(&user, req.permissions.as_ref())? {
+        Some(p) => p.to_json(),
+        None => state
+            .app
+            .agents
+            .list()
+            .await
+            .map_err(cfg_err)?
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND))?
+            .permissions()
+            .to_json(),
+    };
     state
         .app
         .agents
@@ -3245,6 +3133,7 @@ async fn update_agent_cfg(
                 thinking,
                 ctx_limit,
                 ctx_policy,
+                permissions,
             },
         )
         .await
@@ -3576,7 +3465,7 @@ async fn list_routine_runs(
 }
 
 fn validate_routine_cron(expr: &str) -> Result<(), ApiError> {
-    work::services::cron::Cron::parse(expr)
+    crate::domain::valueobject::cron::Cron::parse(expr)
         .map(|_| ())
         .map_err(|e| ApiError::bad_request(format!("invalid cron: {e}")))
 }
@@ -4061,81 +3950,6 @@ async fn run_machine_agent(
     dispatch_machine_agent(hostname, agent, req.cmd).await
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-struct MachineAgentGitRequest {
-    op: String,
-    url: Option<String>,
-    token: Option<String>,
-    name: Option<String>,
-    message: Option<String>,
-    branch: Option<String>,
-    title: Option<String>,
-    head: Option<String>,
-    base: Option<String>,
-    project_id: Option<i64>,
-}
-
-#[utoipa::path(
-    post,
-    path = "/api/machines/{hostname}/agents/{agent}/git",
-    request_body = MachineAgentGitRequest,
-    responses((status = 200, body = MachineAgentReply), (status = 400, body = str))
-)]
-async fn run_machine_git(
-    Path((hostname, agent)): Path<(String, String)>,
-    Json(req): Json<MachineAgentGitRequest>,
-) -> Result<Json<MachineAgentReply>, ApiError> {
-    let tool = AgentGitRequest {
-        op: req.op,
-        url: req.url,
-        token: req.token,
-        name: req.name,
-        message: req.message,
-        branch: req.branch,
-        title: req.title,
-        head: req.head,
-        base: req.base,
-        project_id: req.project_id,
-    }
-    .tool()?;
-    if agent.is_empty() {
-        return Err(ApiError::bad_request("agent name required"));
-    }
-    let url = model_server_url();
-    let output = tokio::task::spawn_blocking(move || {
-        let agent_ = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(HUB_TIMEOUT_SECS))
-            .build();
-        let rows = agent_
-            .get(&format!("{url}/api/clients"))
-            .call()
-            .map_err(|e| format!("hub unreachable: {e}"))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("hub reply: {e}"))?;
-        let id = rows
-            .as_array()
-            .and_then(|rows| {
-                rows.iter()
-                    .find(|c| c["hostname"].as_str() == Some(hostname.as_str()))
-                    .and_then(|c| c["id"].as_u64())
-            })
-            .ok_or_else(|| format!("machine {hostname} is not registered"))?;
-        agent_
-            .post(&format!("{url}/api/clients/{id}/command"))
-            .send_string(&serde_json::json!({ "agent": agent, "git": tool }).to_string())
-            .map_err(|e| format!("dispatch failed: {e}"))?
-            .into_json::<serde_json::Value>()
-            .map_err(|e| format!("dispatch reply: {e}"))?["output"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "dispatch reply missing output".to_string())
-    })
-    .await
-    .map_err(|e| ApiError::bad_request(e.to_string()))?
-    .map_err(ApiError::bad_request)?;
-    Ok(Json(MachineAgentReply { output }))
-}
-
 #[utoipa::path(
     post,
     path = "/api/sandbox/purge",
@@ -4170,9 +3984,6 @@ pub struct AgentListReply {
 #[derive(Deserialize, utoipa::ToSchema)]
 struct AgentSpawnRequest {
     agent: String,
-    /// Seed the agent work tree from this project's configured git repo
-    /// (only applies on the first spawn, while the work tree is fresh).
-    project_id: Option<i64>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -4207,18 +4018,9 @@ async fn spawn_agent(
     State(state): State<ManagerState>,
     Json(req): Json<AgentSpawnRequest>,
 ) -> Result<Json<AgentSpawnReply>, ApiError> {
-    let repo = req.project_id.and_then(|id| {
-        state
-            .settings
-            .git_repo(id)
-            .map(|r| manager_rs::manager::RemoteRepo {
-                url: r.url,
-                token: r.secret,
-            })
-    });
     let work_tree = state
         .manager
-        .spawn_with_repo(&req.agent, repo.as_ref())
+        .spawn(&req.agent)
         .map_err(ApiError::bad_request)?;
     Ok(Json(AgentSpawnReply {
         agent: req.agent,
@@ -4456,99 +4258,6 @@ async fn project_agents(
     }))
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
-struct AgentGitRequest {
-    /// `clone` needs `url`; `branch` needs `name`; `commit` needs `message`;
-    /// `push` takes `branch`; `pr` takes `title`/`head`/`base`; `status` and
-    /// `diff` take no arguments. `project_id` supplies the stored repo
-    /// secret when `push`/`pr` carry no explicit `token`.
-    op: String,
-    url: Option<String>,
-    token: Option<String>,
-    name: Option<String>,
-    message: Option<String>,
-    branch: Option<String>,
-    title: Option<String>,
-    head: Option<String>,
-    base: Option<String>,
-    project_id: Option<i64>,
-}
-
-impl AgentGitRequest {
-    fn tool(&self) -> Result<GitTool, ApiError> {
-        match self.op.as_str() {
-            "clone" => Ok(GitTool::Clone {
-                url: self
-                    .url
-                    .clone()
-                    .ok_or_else(|| ApiError::bad_request("clone needs url"))?,
-                token: self.token.clone(),
-            }),
-            "status" => Ok(GitTool::Status),
-            "diff" => Ok(GitTool::Diff),
-            "branch" => Ok(GitTool::Branch {
-                name: self
-                    .name
-                    .clone()
-                    .filter(|n| !n.is_empty())
-                    .ok_or_else(|| ApiError::bad_request("branch needs name"))?,
-            }),
-            "commit" => Ok(GitTool::Commit {
-                message: self
-                    .message
-                    .clone()
-                    .filter(|m| !m.is_empty())
-                    .ok_or_else(|| ApiError::bad_request("commit needs message"))?,
-            }),
-            "push" => Ok(GitTool::Push {
-                branch: self
-                    .branch
-                    .clone()
-                    .filter(|b| !b.is_empty())
-                    .ok_or_else(|| ApiError::bad_request("push needs branch"))?,
-                url: self.url.clone(),
-                token: self.token.clone(),
-            }),
-            "pr" => Ok(GitTool::PullRequest {
-                title: self
-                    .title
-                    .clone()
-                    .filter(|t| !t.is_empty())
-                    .ok_or_else(|| ApiError::bad_request("pr needs title"))?,
-                head: self.head.clone().unwrap_or_default(),
-                base: self.base.clone().unwrap_or_default(),
-                url: self.url.clone(),
-                token: self.token.clone(),
-            }),
-            other => Err(ApiError::bad_request(format!(
-                "unknown git op {other} (clone | status | diff | branch | commit | push | pr)"
-            ))),
-        }
-    }
-}
-
-/// Host-side doc note: clone/status/diff run in the work tree on the host;
-/// branch/commit/push/pr run inside the named agent's own container.
-async fn run_agent_git(
-    State(state): State<ManagerState>,
-    Path(agent): Path<String>,
-    Json(mut req): Json<AgentGitRequest>,
-) -> Result<Json<AgentRunReply>, ApiError> {
-    if req.token.is_none()
-        && let Some(id) = req.project_id
-    {
-        req.token = state.settings.git_repo(id).and_then(|r| r.secret);
-    }
-    let tool = req.tool()?;
-    let manager = Arc::clone(&state.manager);
-    let git_agent = agent.clone();
-    let output = tokio::task::spawn_blocking(move || manager.git_tool(&git_agent, &tool))
-        .await
-        .map_err(|e| ApiError::bad_request(e.to_string()))?
-        .map_err(ApiError::bad_request)?;
-    Ok(Json(AgentRunReply { agent, output }))
-}
-
 async fn agent_logs(
     State(state): State<ManagerState>,
     Path(agent): Path<String>,
@@ -4622,52 +4331,18 @@ async fn agent_whereis(
     }
 }
 
-/// Optional body for the finish route: `{ push: true, project_id?, branch? }`.
-/// Pushes the task's branch (repo + token from the project's bound git repo)
-/// before the work tree is torn down.
-#[derive(Deserialize, utoipa::ToSchema)]
-struct FinishRequest {
-    #[serde(default)]
-    push: bool,
-    /// Project whose bound git repo supplies the push url + token.
-    #[serde(default)]
-    project_id: Option<i64>,
-    /// Overrides the pushed branch (default: task branch, else current).
-    #[serde(default)]
-    branch: Option<String>,
-}
-
-impl FinishRequest {
-    fn finish_push(&self, settings: &SettingsState) -> Option<manager_rs::manager::FinishPush> {
-        if !self.push {
-            return None;
-        }
-        let repo = self.project_id.and_then(|id| settings.git_repo(id));
-        Some(manager_rs::manager::FinishPush {
-            repo_url: repo.as_ref().map(|r| r.url.clone()),
-            token: repo.and_then(|r| r.secret).unwrap_or_default(),
-            branch: self.branch.clone(),
-        })
-    }
-}
-
 async fn finish_agent(
     State(state): State<ManagerState>,
     Path(agent): Path<String>,
-    req: Option<Json<FinishRequest>>,
 ) -> Result<Json<StoredOutcome>, ApiError> {
     const STATUS_FINISHED: &str = "finished";
     const STATUS_ERROR: &str = "error";
     let settings = Arc::new(SettingsState::load());
     let finish_agent_name = agent.clone();
     let manager = Arc::clone(&state.manager);
-    // Optional push: repo + token come from the project's bound git repo.
-    let finish_push = req.and_then(|Json(r)| r.finish_push(&state.settings));
-    let outcome = tokio::task::spawn_blocking(move || {
-        manager.finish_with_push(&finish_agent_name, finish_push)
-    })
-    .await
-    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let outcome = tokio::task::spawn_blocking(move || manager.finish(&finish_agent_name))
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
     match &outcome {
         Ok(out) => {
             let (settings, agent, status) =
@@ -4709,19 +4384,6 @@ async fn finish_agent(
     Ok(Json(StoredOutcome {
         agent: outcome.agent,
         result: outcome.result,
-        patch: outcome.patch,
-        commit: outcome.commit,
-        push: outcome.push.map(|r| match r {
-            Ok(out) => {
-                let out = out.trim();
-                if out.is_empty() {
-                    "pushed".to_string()
-                } else {
-                    out.to_string()
-                }
-            }
-            Err(e) => format!("push failed: {e}"),
-        }),
     }))
 }
 
@@ -4757,12 +4419,6 @@ fn tail_chars(s: &str, max: usize) -> String {
 struct StoredOutcome {
     agent: String,
     result: Option<String>,
-    patch: String,
-    commit: Option<String>,
-    /// Present when the finish asked for a push: remote output, or the
-    /// failure reason prefixed with "push failed:".
-    #[serde(skip_serializing_if = "Option::is_none")]
-    push: Option<String>,
 }
 
 /// Installer for remote runtime clients. Unauthenticated by design — it only
@@ -5425,6 +5081,32 @@ struct AgentConfigRequest {
     /// Full-context behaviour: "warn" (default) | "new_thread" | "keep_going".
     #[serde(default)]
     ctx_policy: Option<String>,
+    /// Claude Code-style policy `{mode, allow, ask, deny}`. Omitted on
+    /// create = default policy; omitted on update = keep the stored one.
+    #[serde(default)]
+    #[schema(value_type = Option<Object>)]
+    permissions: Option<task_rs::PermissionsDoc>,
+}
+
+/// Strict policy validation: bad rules/modes are a 400, and only the owner
+/// may put an agent in bypass mode.
+fn valid_permissions(
+    user: &AuthUser,
+    doc: Option<&task_rs::PermissionsDoc>,
+) -> Result<Option<task_rs::Permissions>, ApiError> {
+    let Some(doc) = doc else {
+        return Ok(None);
+    };
+    let policy = task_rs::Permissions::from_doc(doc).map_err(ApiError::bad_request)?;
+    if policy.mode == task_rs::PermissionMode::Bypass
+        && parse_role(&user.0.role)? != task_rs::Role::Owner
+    {
+        return Err(ApiError(
+            "only the owner may set bypassPermissions mode".to_string(),
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    Ok(Some(policy))
 }
 
 fn default_true() -> bool {
@@ -5472,10 +5154,14 @@ struct AgentConfigDto {
     thinking: String,
     ctx_limit: i64,
     ctx_policy: String,
+    /// Claude Code-style policy `{mode, allow, ask, deny}`.
+    #[schema(value_type = Object)]
+    permissions: task_rs::PermissionsDoc,
 }
 
 impl From<task_rs::AgentConfigRow> for AgentConfigDto {
     fn from(r: task_rs::AgentConfigRow) -> Self {
+        let permissions = r.permissions().to_doc();
         Self {
             id: r.id,
             name: r.name,
@@ -5487,6 +5173,7 @@ impl From<task_rs::AgentConfigRow> for AgentConfigDto {
             receive_images: r.receive_images,
             thinking: r.thinking,
             ctx_limit: r.ctx_limit,
+            permissions,
             ctx_policy: r.ctx_policy,
         }
     }

@@ -1,39 +1,6 @@
 //! Entity: a tool invocation parsed out of a model reply. It is the object
 //! the chat use case acts upon in the agentic loop.
 
-use crate::domain::GitOp;
-
-/// Language-server query the LSP tool performs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LspOp {
-    Definition,
-    References,
-    Hover,
-}
-
-impl LspOp {
-    const DEFINITION: &str = "DEFINITION";
-    const REFERENCES: &str = "REFERENCES";
-    const HOVER: &str = "HOVER";
-
-    fn parse(s: &str) -> Option<Self> {
-        match s.to_uppercase().as_str() {
-            Self::DEFINITION => Some(Self::Definition),
-            Self::REFERENCES => Some(Self::References),
-            Self::HOVER => Some(Self::Hover),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Definition => Self::DEFINITION,
-            Self::References => Self::REFERENCES,
-            Self::Hover => Self::HOVER,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCall {
     Search(String),
@@ -70,21 +37,6 @@ pub enum ToolCall {
     CardFind {
         query: String,
     },
-    Math(String),
-    Git {
-        op: GitOp,
-        /// Agent whose sandbox runs the op (`@agent` suffix / `agent` param).
-        agent: Option<String>,
-    },
-    Lsp {
-        op: LspOp,
-        /// Workspace-relative file path.
-        path: String,
-        /// 0-based line of the symbol position.
-        line: u32,
-        /// 0-based UTF-8 column of the symbol position.
-        col: usize,
-    },
     AgentRun {
         agent: String,
         cmd: String,
@@ -113,10 +65,6 @@ const XML_CARD_IMAGE: &str = "card_image";
 const XML_BOARD_LIST: &str = "board_list";
 const XML_CARD_FIND: &str = "card_find";
 const XML_CARD_FIND_ALIAS: &str = "find_card";
-const XML_MATH: &str = "math";
-const XML_MATH_ALIAS: &str = "geomath";
-const XML_GIT: &str = "git";
-const XML_LSP: &str = "lsp";
 const XML_AGENT_RUN: &str = "agent_run";
 const TOOL_SEARCH: &str = "SEARCH";
 const TOOL_FETCH: &str = "FETCH";
@@ -129,22 +77,8 @@ const TOOL_CARD_AGENT: &str = "CARD_AGENT";
 const TOOL_CARD_IMAGE: &str = "CARD_IMAGE";
 const TOOL_BOARD_LIST: &str = "BOARD_LIST";
 const TOOL_CARD_FIND: &str = "CARD_FIND";
-const TOOL_MATH: &str = "MATH";
-const TOOL_MATH_ALIAS: &str = "GEOMATH";
-const TOOL_GIT: &str = "GIT";
-const TOOL_LSP: &str = "LSP";
 const TOOL_AGENT_RUN: &str = "AGENT_RUN";
-const LSP_ARGS: usize = 4;
-const GIT_OP_CLONE: &str = "CLONE";
-const AGENT_PREFIX: &str = "@";
 const CRON_CLEAR: &str = "clear";
-const GIT_OP_STATUS: &str = "STATUS";
-const GIT_OP_DIFF: &str = "DIFF";
-const GIT_OP_BRANCH: &str = "BRANCH";
-const GIT_OP_COMMIT: &str = "COMMIT";
-const GIT_OP_PUSH: &str = "PUSH";
-const GIT_OP_PR: &str = "PR";
-const PR_ARG_SEP: char = '|';
 
 impl ToolCall {
     /// True when the reply offers a tool (TOOL: line or XML call) even if the
@@ -268,9 +202,6 @@ impl ToolCall {
             TOOL_CARD_FIND if !arg.is_empty() => Some(Self::CardFind {
                 query: arg.to_string(),
             }),
-            TOOL_MATH | TOOL_MATH_ALIAS if !arg.is_empty() => Some(Self::Math(arg.to_string())),
-            TOOL_GIT => Self::parse_git(arg),
-            TOOL_LSP => Self::parse_lsp(arg),
             TOOL_AGENT_RUN => Self::parse_agent_run(arg),
             _ => None,
         }
@@ -331,49 +262,8 @@ impl ToolCall {
                 }
                 Some(Self::CardFind { query })
             }
-            XML_MATH | XML_MATH_ALIAS => {
-                let expr = p("expr")?.trim().to_string();
-                if expr.is_empty() {
-                    return None;
-                }
-                Some(Self::Math(expr))
-            }
-            XML_LSP => Some(Self::Lsp {
-                op: LspOp::parse(p("op")?)?,
-                path: p("path")?.trim().to_string(),
-                line: p("line")?.trim().parse().ok()?,
-                col: p("col")?.trim().parse().ok()?,
-            }),
             XML_AGENT_RUN => {
                 Self::parse_agent_run(&format!("{} {}", p("agent")?.trim(), p("command")?.trim()))
-            }
-            XML_GIT => {
-                let op = p("op").map(str::trim);
-                let url = p("url").map(|u| u.trim().to_string());
-                let agent = p("agent")
-                    .map(|a| a.trim().to_string())
-                    .filter(|a| !a.is_empty());
-                let call = match op {
-                    Some(o) if o.eq_ignore_ascii_case(GIT_OP_COMMIT) => {
-                        Self::parse_git(&format!("{GIT_OP_COMMIT} {}", p("message")?))
-                    }
-                    Some(o) if o.eq_ignore_ascii_case(GIT_OP_BRANCH) => {
-                        Self::parse_git(&format!("{GIT_OP_BRANCH} {}", p("name")?))
-                    }
-                    Some(o) if o.eq_ignore_ascii_case(GIT_OP_PUSH) => {
-                        Self::parse_git(&format!("{GIT_OP_PUSH} {}", p("branch")?.trim()))
-                    }
-                    Some(o) if o.eq_ignore_ascii_case(GIT_OP_PR) => Self::parse_git(&format!(
-                        "{GIT_OP_PR} {} {PR_ARG_SEP} {}",
-                        p(PARAM_TITLE)?,
-                        p("base").unwrap_or("")
-                    )),
-                    _ => Self::parse_git_op(op, url.as_deref()),
-                }?;
-                match call {
-                    Self::Git { op, .. } => Some(Self::Git { op, agent }),
-                    other => Some(other),
-                }
             }
             _ => None,
         }
@@ -391,119 +281,6 @@ impl ToolCall {
             agent: agent.to_string(),
             cmd: cmd.to_string(),
         })
-    }
-
-    /// `LSP <op> <path> <line> <col>` — the path must not contain spaces.
-    fn parse_lsp(arg: &str) -> Option<Self> {
-        let parts: Vec<&str> = arg.split_whitespace().collect();
-        if parts.len() != LSP_ARGS {
-            return None;
-        }
-        Some(Self::Lsp {
-            op: LspOp::parse(parts[0])?,
-            path: parts[1].to_string(),
-            line: parts[2].parse().ok()?,
-            col: parts[3].parse().ok()?,
-        })
-    }
-
-    /// Splits a trailing `@name` token off a sandbox git op's args.
-    fn split_agent(arg: &str) -> (&str, Option<String>) {
-        match arg.rsplit_once(' ') {
-            Some((rest, token)) if token.starts_with(AGENT_PREFIX) && token.len() > 1 => (
-                rest.trim_end(),
-                Some(token[AGENT_PREFIX.len()..].to_string()),
-            ),
-            _ => (arg, None),
-        }
-    }
-
-    fn parse_git(arg: &str) -> Option<Self> {
-        let (op, tail) = match arg.split_once(' ') {
-            Some((op, tail)) => (op, Some(tail.trim())),
-            None => (arg, None),
-        };
-        let op_upper = op.to_uppercase();
-        match op_upper.as_str() {
-            GIT_OP_BRANCH => {
-                let (name, agent) = Self::split_agent(tail.filter(|s| !s.is_empty())?);
-                if name.is_empty() {
-                    return None;
-                }
-                Some(Self::Git {
-                    op: GitOp::Branch {
-                        name: name.to_string(),
-                    },
-                    agent,
-                })
-            }
-            GIT_OP_COMMIT => {
-                let (message, agent) = Self::split_agent(tail.filter(|s| !s.is_empty())?);
-                if message.is_empty() {
-                    return None;
-                }
-                Some(Self::Git {
-                    op: GitOp::Commit {
-                        message: message.to_string(),
-                    },
-                    agent,
-                })
-            }
-            GIT_OP_PUSH => {
-                let (branch, agent) = Self::split_agent(tail.unwrap_or(""));
-                Some(Self::Git {
-                    op: GitOp::Push {
-                        branch: branch.to_string(),
-                        url: None,
-                        token: None,
-                    },
-                    agent,
-                })
-            }
-            GIT_OP_PR => {
-                let arg = tail?;
-                let (arg, agent) = Self::split_agent(arg);
-                let (title, base) = match arg.split_once(PR_ARG_SEP) {
-                    Some((title, base)) => (title.trim(), base.trim()),
-                    None => (arg, ""),
-                };
-                if title.is_empty() {
-                    return None;
-                }
-                Some(Self::Git {
-                    op: GitOp::PullRequest {
-                        title: title.to_string(),
-                        head: String::new(),
-                        base: base.to_string(),
-                        url: None,
-                        token: None,
-                    },
-                    agent,
-                })
-            }
-            _ => Self::parse_git_op(Some(op), tail),
-        }
-    }
-
-    fn parse_git_op(op: Option<&str>, url: Option<&str>) -> Option<Self> {
-        match op?.to_uppercase().as_str() {
-            GIT_OP_CLONE => Some(Self::Git {
-                op: GitOp::Clone {
-                    url: url.filter(|u| !u.is_empty()).map(str::to_owned),
-                    token: None,
-                },
-                agent: None,
-            }),
-            GIT_OP_STATUS if url.is_none() => Some(Self::Git {
-                op: GitOp::Status,
-                agent: None,
-            }),
-            GIT_OP_DIFF if url.is_none() => Some(Self::Git {
-                op: GitOp::Diff,
-                agent: None,
-            }),
-            _ => None,
-        }
     }
 }
 

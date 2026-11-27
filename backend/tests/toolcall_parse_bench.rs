@@ -45,26 +45,6 @@ fn stable_cases() -> Vec<(&'static str, String, Expect)> {
             Expect::Parse,
         ),
         (
-            "git status",
-            "TOOL: GIT STATUS".to_string(),
-            Expect::Parse,
-        ),
-        (
-            "git push branch",
-            "TOOL: GIT PUSH feature/x".to_string(),
-            Expect::Parse,
-        ),
-        (
-            "lsp definition",
-            "TOOL: LSP DEFINITION src/main.rs 10 5".to_string(),
-            Expect::Parse,
-        ),
-        (
-            "math alias geomath",
-            "TOOL: GEOMATH area(3,4)".to_string(),
-            Expect::Parse,
-        ),
-        (
             "xml coding block",
             "<invoke name=\"coding\"><parameter name=\"path\">src/a.rs</parameter><parameter name=\"code\">fn main() {}</parameter></invoke>".to_string(),
             Expect::Parse,

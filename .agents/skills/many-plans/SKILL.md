@@ -25,8 +25,8 @@ Handle a long prompt containing many issues without losing track or blowing cont
 
 - For each plan, in order:
   1. Implement exactly what `## Fix` says; nothing extra.
-  2. Verify the `## Acceptance` criteria (build, test, or render check — `design_render` bin
-     for UI pages, `cargo check && cargo clippy` for Rust, `make e2e` for UI flows).
+  2. Verify the `## Acceptance` criteria (build, test, or render check —
+     `cargo check && cargo clippy` for Rust, `make e2e` for UI flows).
   3. Tick the plan off by appending `## Status: done <date>` to the plan file.
   4. If a discovery invalidates the plan, rewrite the plan BEFORE continuing to code.
 - Parallelize only across disjoint file sets (sub-agents with explicit write scopes).

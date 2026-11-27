@@ -10,13 +10,23 @@ pub enum ToolKind {
     Card,
     Routine,
     Coding,
-    Math,
-    Git,
-    Lsp,
     Agent,
 }
 
-pub const TOOL_KIND_NAMES: [(&str, ToolKind); 11] = [
+impl ToolKind {
+    pub const ALL: [Self; 8] = [
+        Self::Search,
+        Self::Fetch,
+        Self::Shell,
+        Self::Board,
+        Self::Card,
+        Self::Routine,
+        Self::Coding,
+        Self::Agent,
+    ];
+}
+
+pub const TOOL_KIND_NAMES: [(&str, ToolKind); 8] = [
     ("search", ToolKind::Search),
     ("fetch", ToolKind::Fetch),
     ("shell", ToolKind::Shell),
@@ -24,15 +34,12 @@ pub const TOOL_KIND_NAMES: [(&str, ToolKind); 11] = [
     ("card", ToolKind::Card),
     ("routine", ToolKind::Routine),
     ("coding", ToolKind::Coding),
-    ("math", ToolKind::Math),
-    ("git", ToolKind::Git),
-    ("lsp", ToolKind::Lsp),
     ("agent", ToolKind::Agent),
 ];
 
-/// Legacy allow-list entry from the removed pipeline feature; parsed but
-/// grants nothing so old agent rows keep loading.
-const LEGACY_TOOL_NAMES: [&str; 1] = ["pipeline"];
+/// Legacy allow-list entries from removed tools (pipeline, math, lsp, git);
+/// parsed but grant nothing so old agent rows keep loading.
+const LEGACY_TOOL_NAMES: [&str; 4] = ["pipeline", "math", "lsp", "git"];
 
 /// Allow-list of tools for one agent. An empty allow-list means every tool
 /// is permitted; a non-empty list permits only the listed kinds.
@@ -45,9 +52,6 @@ pub struct ToolSet {
     pub card: bool,
     pub routine: bool,
     pub coding: bool,
-    pub math: bool,
-    pub git: bool,
-    pub lsp: bool,
     pub agent: bool,
 }
 
@@ -62,9 +66,6 @@ impl ToolSet {
             card: true,
             routine: true,
             coding: true,
-            math: true,
-            git: true,
-            lsp: true,
             agent: true,
         }
     }
@@ -86,22 +87,10 @@ impl ToolSet {
                 .find(|(n, _)| *n == name)
                 .ok_or_else(|| {
                     format!(
-                        "unknown tool {name:?} (use search|fetch|shell|board|card|routine|coding|math|git|lsp|agent)"
+                        "unknown tool {name:?} (use search|fetch|shell|board|card|routine|coding|agent)"
                     )
                 })?;
-            match kind {
-                ToolKind::Search => set.search = true,
-                ToolKind::Fetch => set.fetch = true,
-                ToolKind::Shell => set.shell = true,
-                ToolKind::Board => set.board = true,
-                ToolKind::Card => set.card = true,
-                ToolKind::Routine => set.routine = true,
-                ToolKind::Coding => set.coding = true,
-                ToolKind::Math => set.math = true,
-                ToolKind::Git => set.git = true,
-                ToolKind::Lsp => set.lsp = true,
-                ToolKind::Agent => set.agent = true,
-            }
+            set.grant(*kind);
         }
         Ok(set)
     }
@@ -115,9 +104,6 @@ impl ToolSet {
             ToolKind::Card => self.card,
             ToolKind::Routine => self.routine,
             ToolKind::Coding => self.coding,
-            ToolKind::Math => self.math,
-            ToolKind::Git => self.git,
-            ToolKind::Lsp => self.lsp,
             ToolKind::Agent => self.agent,
         }
     }
@@ -127,12 +113,16 @@ impl ToolSet {
         self.board || self.card || self.routine
     }
 
-    /// Copy without the coding tool (used when the work tree has no git
-    /// repo, so coding writes would have nothing to belong to).
-    pub const fn without_coding(&self) -> Self {
-        Self {
-            coding: false,
-            ..*self
+    pub fn grant(&mut self, kind: ToolKind) {
+        match kind {
+            ToolKind::Search => self.search = true,
+            ToolKind::Fetch => self.fetch = true,
+            ToolKind::Shell => self.shell = true,
+            ToolKind::Board => self.board = true,
+            ToolKind::Card => self.card = true,
+            ToolKind::Routine => self.routine = true,
+            ToolKind::Coding => self.coding = true,
+            ToolKind::Agent => self.agent = true,
         }
     }
 }

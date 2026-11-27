@@ -58,13 +58,7 @@ graph TD
      - `TOOL: SHELL <cmd>` → executed inside the **agent sandbox**; output is
        scanned for produced files (max `ARTIFACT_SCAN_MAX = 8` per run),
      - `TOOL: CODING` (XML block, alias `write_file`) → writes a file into the
-       work tree (only offered when the work tree is a git repo),
-     - `TOOL: MATH <subcommand> …` (alias `GEOMATH`) → exact geometry math,
-     - `TOOL: GIT <OP>` → `CLONE`/`STATUS`/`DIFF` run on the host work tree;
-       `BRANCH`/`COMMIT`/`PUSH`/`PR` run inside a named agent's container
-       (selected by trailing `@<agent>` on the line),
-     - `TOOL: LSP DEFINITION|REFERENCES|HOVER <path> <line> <col>` →
-       rust-analyzer over the work tree,
+       work tree,
      - `TOOL: CARD_FIND | BOARD_LIST | CARD_CREATE | CARD_AGENT | CARD_IMAGE |
        CARD_RUN` → task-board operations through `BoardService` (legacy
        `CARD_ROUTINE`/`CARD_ROUTINE_CLEAR` still write `card.cron`, but the
@@ -161,7 +155,7 @@ A task card is the second way to drive an agent from the web. Cards carry
 per-card agent state (`agent_name` + `agent_state` JSON) and an optional
 sandbox `image`. There are **no pipelines anymore**: a card run submits the
 card's task to its assigned agent's configured model — the agent's own tools
-(shell, fetch, search, git, …) do the real work from a chat turn. Recurring
+(shell, fetch, search, …) do the real work from a chat turn. Recurring
 automation is **not** a card feature anymore — see
 [Routines](#routines-owner-handled) below.
 

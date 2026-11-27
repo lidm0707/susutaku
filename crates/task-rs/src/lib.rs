@@ -7,6 +7,7 @@ pub mod attachment;
 pub mod board;
 pub mod card;
 pub mod chat;
+pub mod permission;
 pub mod resource;
 pub mod routine;
 pub mod skill;
@@ -29,6 +30,10 @@ pub use card::{
     transition_allowed,
 };
 pub use chat::{ChatMessageRow, ChatThreadRow, ROLE_ASSISTANT, ROLE_USER};
+pub use permission::{
+    Decision, PermTool, PermissionMode, Permissions, PermissionsDoc, Request as PermRequest, Rule,
+    Verdict,
+};
 pub use resource::{ResourceRow, UpsertResource};
 pub use routine::{
     ROUTINE_TRIGGER_CRON, ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineRow,

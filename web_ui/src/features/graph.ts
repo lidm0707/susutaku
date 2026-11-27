@@ -1,10 +1,6 @@
 /// Math graph rendering.
 ///
-/// Polylines are GPU-rendered by the `wgpu-rs` wasm module (`Plotter`).
-/// Build it with:
-///   wasm-pack build crates/wgpu-rs --target web --out-dir web_ui/src/wasm/wgpu_rs
-/// The UI falls back to a 2D-canvas renderer when the module is absent.
-import { load_wasm_module } from "./capscreen.js";
+/// Polylines are drawn on a 2D canvas.
 
 export const SAMPLE_COUNT = 400;
 
@@ -21,28 +17,11 @@ export interface Plotter {
   render(): void;
 }
 
-type PlotterCtor = { new(target: HTMLCanvasElement): Promise<Plotter> };
-
-export async function load_plotter_ctor(): Promise<PlotterCtor | null> {
-  const mod = await load_wasm_module();
-  if (!mod) return null;
-  const m = mod as { Plotter?: PlotterCtor; default?: { Plotter?: PlotterCtor } };
-  return m.Plotter ?? m.default?.Plotter ?? null;
-}
-
 export async function make_plotter(target: HTMLCanvasElement): Promise<Plotter> {
-  const Ctor = await load_plotter_ctor();
-  if (Ctor) {
-    try {
-      return await (Ctor as unknown as { new: (t: HTMLCanvasElement) => Promise<Plotter> }).new(target);
-    } catch {
-      // GPU adapter/device unavailable (e.g. no WebGPU on macOS Firefox)
-    }
-  }
   return make_fallback_plotter(target);
 }
 
-/// 2D-canvas stand-in with the same interface as the wasm Plotter.
+/// 2D-canvas plotter.
 export function make_fallback_plotter(target: HTMLCanvasElement): Plotter {
   const ctx = target.getContext("2d");
   if (!ctx) throw new Error("no 2d context");

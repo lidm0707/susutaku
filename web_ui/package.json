@@ -8,8 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "gen:api": "orval --config orval.config.ts",
-    "build:wallet": "wasm-pack build ../crates/solana_wallet --target web --out-dir src/wallet-pkg --release"
+    "gen:api": "orval --config orval.config.ts"
   },
   "dependencies": {
     "@xyflow/react": "^12.11.6",

@@ -3,8 +3,8 @@ import { expect, test } from "./fixtures";
 import { API, loginToken } from "./helpers";
 
 // Graph rendering in the chat modal: an assistant reply with a ```plot fence
-// must render as a canvas via the wgpu wasm Plotter (or the 2D-canvas
-// fallback) — and never throw wasm errors ("null pointer passed to rust",
+// must render as a 2D canvas
+// — and never throw errors ("null pointer passed to rust",
 // "wasm is undefined"). The chat backend is intercepted, so this runs against
 // any stack (make deploy target included).
 

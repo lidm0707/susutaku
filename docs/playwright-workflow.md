@@ -42,7 +42,7 @@ host: cargo run -p backend        # MLX needs macOS Metal, stays on host :8991
 | `playwright/tests/chat-card-html.spec.ts` | Chat card chip (new card → chip → card page) + html fence preview/raw toggle; route-intercepted |
 | `playwright/tests/chat-dock-resize.spec.ts` | Chat dock width resize persists across reloads |
 | `playwright/tests/chat-real.spec.ts` | Real local model server, gated on `E2E_REAL_MODEL=1` (see `docker/compose/playwright-real.yml`) |
-| `playwright/tests/graph.spec.ts` | ```plot fence renders a wgpu-wasm canvas (or 2D fallback) without wasm errors; chat intercepted |
+| `playwright/tests/graph.spec.ts` | ```plot fence renders a 2D canvas without errors; chat intercepted |
 | `playwright/tests/claude.spec.ts` | Claude provider: status endpoint, callback validation |
 | `playwright/tests/settings.spec.ts` | Settings page client-env tab (server-detected host, workspace path) |
 | `playwright/tests/dock.spec.ts` | Dock modals: runtime (MachinesModal component, renamed), workspace creation (ProfileModal → PromptModal) |

@@ -12,12 +12,6 @@ fn bare_shell_line_is_a_tool_call() {
 }
 
 #[test]
-fn bare_git_line_keeps_its_arguments() {
-    let call = lenient_tool("git status").expect("git call");
-    assert!(matches!(call, ToolCall::Git { .. }));
-}
-
-#[test]
 fn leading_whitespace_is_tolerated() {
     let call = lenient_tool("  AGENT_RUN ls -la").expect("agent_run call");
     assert!(matches!(call, ToolCall::Shell(_)));

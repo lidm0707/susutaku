@@ -101,9 +101,17 @@ pub struct AgentConfigRow {
     pub ctx_limit: i64,
     /// Full-context behaviour (CtxPolicy::as_str).
     pub ctx_policy: String,
+    /// Claude Code-style permission policy as JSON (`PermissionsDoc`);
+    /// `None` only on rows not yet backfilled — read as the default policy.
+    pub permissions: Option<String>,
 }
 
 impl AgentConfigRow {
+    /// The parsed policy; unreadable/missing JSON fails closed (default mode).
+    pub fn permissions(&self) -> crate::permission::Permissions {
+        crate::permission::Permissions::from_stored(self.permissions.as_deref())
+    }
+
     pub fn think_level(&self) -> ThinkLevel {
         ThinkLevel::parse(&self.thinking).unwrap_or_default()
     }
@@ -121,4 +129,6 @@ pub struct AgentConfigUpdate<'a> {
     pub thinking: &'a str,
     pub ctx_limit: i64,
     pub ctx_policy: &'a str,
+    /// Permission policy JSON (`PermissionsDoc`).
+    pub permissions: &'a str,
 }

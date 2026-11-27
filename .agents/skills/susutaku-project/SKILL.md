@@ -41,10 +41,8 @@ docker compose -f docker/compose/base.yml up -d postgres
 |---|---|
 | Chat tool loop, board tools, agent use case | `backend/src/app/chat.rs`, `backend/src/domain/service/` |
 | Board ops exposed to the chat agent | `backend/src/domain/valueobject/board.rs` + `backend/src/app/board.rs`; tool lines parsed in `backend/src/domain/service/tool_call.rs`; prompt text in `backend/src/domain/service/prompt.rs` |
-| Card pipeline execution | `backend/src/app/pipeline_run/` (run_card_pipeline, stages in `nodes.rs`) |
 | Cron scheduler for cards | `backend/src/app/schedule_work.rs` (card.cron, 5-field UTC) |
 | HTTP API | `backend/src/api.rs` (axum; task routes, chat routes, cronjobs) |
-| Pipeline graph/stage engine | `crates/piplines` (PipelineSpec, validate_draft) |
 | Task model + Postgres store | `crates/task-rs` (`query_as!`, Postgres on 5434) |
 | Agent sandbox | `crates/core-agent/src/sandbox/{macos,linux,windows}.rs` |
 | Web UI (React TS, vite) | `web_ui/src/` — overlays: SlideOver for heavy content, Modal for light (in `src/ui/Overlay.tsx`) |
@@ -69,8 +67,7 @@ Gotchas:
 
 ## Benchmarks / design summaries
 
-Write benchmark and coverage summaries to `bench/` (e.g. design renders from
-`crates/design_render`).
+Write benchmark and coverage summaries to `bench/`.
 
 ## Chat → card → pipeline → routine flow (as built)
 

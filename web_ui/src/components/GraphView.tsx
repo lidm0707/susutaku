@@ -4,8 +4,8 @@ import { make_plotter, sample_expr, series_extent, type PlotSpec, type Plotter }
 const FALLBACK_W = 640;
 const ASPECT = 0.625; // height / width
 
-/// Canvas that renders a [`PlotSpec`] via the wgpu wasm Plotter (2D-canvas
-/// fallback). Y range is auto-fit when `spec.y` is omitted.
+/// Canvas that renders a [`PlotSpec`] on a 2D canvas.
+/// Y range is auto-fit when `spec.y` is omitted.
 export default function GraphView({ spec }: { spec: PlotSpec }) {
   const canvas_ref = useRef<HTMLCanvasElement | null>(null);
   const plotter_ref = useRef<Plotter | null>(null);

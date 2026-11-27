@@ -23,7 +23,7 @@ fn tools_list_exposes_platform_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["fetch", "web_search", "definition", "create_card"]);
+    assert_eq!(names, ["fetch", "web_search", "create_card"]);
 }
 
 #[test]

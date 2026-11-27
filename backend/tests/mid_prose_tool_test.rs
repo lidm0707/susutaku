@@ -12,8 +12,8 @@ fn marker_after_prose_on_the_same_line_parses() {
 
 #[test]
 fn marker_case_is_irrelevant() {
-    let call = ToolCall::parse("done — tool: GIT STATUS").expect("git call");
-    assert!(matches!(call, ToolCall::Git { .. }));
+    let call = ToolCall::parse("done — tool: SHELL ls").expect("shell call");
+    assert_eq!(call, ToolCall::Shell("ls".to_owned()));
 }
 
 #[test]

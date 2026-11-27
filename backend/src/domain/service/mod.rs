@@ -5,6 +5,7 @@
 pub mod agent_config;
 pub mod card;
 pub mod comment;
+pub mod permission;
 pub mod project;
 pub mod prompt;
 pub mod resource;
@@ -15,8 +16,9 @@ pub mod workspace;
 pub use agent_config::AgentConfigService;
 pub use card::CardService;
 pub use comment::CommentService;
+pub use permission::PermissionGate;
 pub use project::ProjectService;
 pub use resource::ResourceService;
 pub use skill::SkillService;
-pub use tool_call::{LspOp, ToolCall};
+pub use tool_call::ToolCall;
 pub use workspace::WorkspaceService;

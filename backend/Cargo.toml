@@ -33,10 +33,7 @@ modelless = { workspace = true }
 sqlx = { version = "0.8", features = ["runtime-tokio", "tls-rustls", "postgres", "chrono"] }
 argon2 = "0.5"
 sha2 = "0.10"
-math = { workspace = true }
-codex-usage-rs = { workspace = true }
 manager-rs = { workspace = true }
-work = { workspace = true }
 prompt-sys = { workspace = true }
 utoipa = { version = "5", features = ["axum_extras"] }
 async-trait = "0.1"

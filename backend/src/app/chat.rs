@@ -4,21 +4,21 @@
 use std::sync::Arc;
 
 use crate::domain::{
-    ArtifactKind, BoardOp, BoardRequest, BoundRepo, ChatCmd, ChatOutcome, GenReply, GitOp,
-    INTERRUPTED_NOTE, LspOp, Prompt, ResourceService, SearchMode, SearchResult, SkillService,
-    TOOL_DENIED, TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall, ToolEvent,
-    ToolKind, ToolSet, ToolUse,
+    ArtifactKind, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, INTERRUPTED_NOTE,
+    PermissionGate, Prompt, ResourceService, SearchMode, SearchResult, SkillService, TOOL_DENIED,
+    TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall, ToolEvent, ToolKind, ToolSet,
+    ToolUse,
 };
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::ModelEngines;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentGit, AgentRun, BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch,
-    ProjectGit, Runner, Searcher, ThreadEnvs,
+    AgentConfigRepo, AgentRun, BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch, Runner,
+    Searcher, ThreadEnvs,
 };
 use susutaku_mlx::stats::GenStats;
 use susutaku_mlx::tok::TokKind;
-use task_rs::ThinkLevel;
 use task_rs::resource::UpsertResource;
+use task_rs::{Decision, Permissions, ThinkLevel};
 
 const MEMORY_RECALL_TOP_K: usize = 5;
 const MEMORY_CONTEXT_HEADER: &str = "Earlier relevant conversation:\n";
@@ -89,17 +89,12 @@ pub struct ChatUseCase {
     /// Card-resource store; when present (with a card id on the turn),
     /// artifacts produced by tools are attached to the target card.
     resources: Option<Arc<ResourceService>>,
-    /// Per-agent git host; `None` degrades git ops to the shared work tree.
-    agent_git: Option<Arc<dyn AgentGit>>,
     /// Runs commands inside a named agent's own sandbox; `None` disables
     /// the AGENT_RUN tool.
     agent_run: Option<Arc<dyn AgentRun>>,
     /// Per-thread sandbox environments; `None` keeps every thread on the
     /// shared work tree.
     thread_envs: Option<Arc<dyn ThreadEnvs>>,
-    /// Resolves the repo bound to the chat's project; `None` disables
-    /// url-less GIT CLONE.
-    project_git: Option<Arc<dyn ProjectGit>>,
     /// Per-agent skill sheets embedded into the prompt; `None` embeds none.
     skills: Option<Arc<SkillService>>,
     /// Live tool-progress sink for streamed turns; `None` emits nothing.
@@ -131,10 +126,8 @@ impl ChatUseCase {
             board,
             agents,
             resources: None,
-            agent_git: None,
             agent_run: None,
             thread_envs: None,
-            project_git: None,
             skills: None,
             tools_tx: None,
             engines: None,
@@ -181,20 +174,13 @@ impl ChatUseCase {
         self
     }
 
-    /// Routes git toolcalls of named agents to their own work tree (via the
-    /// manager); chats without an agent keep using the shared work tree.
-    pub fn with_agent_git(mut self, agent_git: Arc<dyn AgentGit>) -> Self {
-        self.agent_git = Some(agent_git);
-        self
-    }
-
     /// Lets AGENT_RUN drive a named agent's own sandbox via the manager.
     pub fn with_agent_run(mut self, agent_run: Arc<dyn AgentRun>) -> Self {
         self.agent_run = Some(agent_run);
         self
     }
 
-    /// Routes a coding thread's shell/coding/lsp tools into its own sandbox.
+    /// Routes a coding thread's shell/coding tools into its own sandbox.
     pub fn with_thread_envs(mut self, thread_envs: Arc<dyn ThreadEnvs>) -> Self {
         self.thread_envs = Some(thread_envs);
         self
@@ -210,13 +196,6 @@ impl ChatUseCase {
             return runner;
         }
         Arc::clone(&self.runner)
-    }
-
-    /// Lets a url-less GIT CLONE resolve the repo bound to the chat's
-    /// project (thread → project → repo setting).
-    pub fn with_project_git(mut self, project_git: Arc<dyn ProjectGit>) -> Self {
-        self.project_git = Some(project_git);
-        self
     }
 
     /// Embeds the skill sheets attached to the named agent into every prompt.
@@ -248,19 +227,24 @@ impl ChatUseCase {
         }
     }
 
-    /// Resolves the named agent's tool allow-list; unknown/unnamed agents get
-    /// the full set. Store errors degrade to the full set (fail open).
-    async fn agent_tools(&self, agent: Option<&str>) -> ToolSet {
+    /// The named agent's tools and permission policy. The tool list keeps
+    /// its old meaning (empty = every tool available); WHETHER a call may
+    /// run is decided by the policy. Unnamed chats and store errors get the
+    /// default policy — read-only tools run, everything else needs approval
+    /// (fail closed).
+    async fn agent_policy(&self, agent: Option<&str>) -> (ToolSet, Permissions) {
         let Some(name) = agent.map(str::trim).filter(|n| !n.is_empty()) else {
-            return ToolSet::all();
+            return (ToolSet::all(), Permissions::default());
         };
         match self.agents.by_name(name).await {
-            Ok(Some(cfg)) => ToolSet::from_names(&cfg.allowed_tools).unwrap_or_else(|_| {
-                // stale/unknown tool names in the stored list must not mute
-                // the agent entirely — deny nothing, fail open
-                ToolSet::all()
-            }),
-            _ => ToolSet::all(),
+            Ok(Some(cfg)) => {
+                // stale/unknown names in the stored tool list must not mute
+                // the agent; the policy still gates every call
+                let tools =
+                    ToolSet::from_names(&cfg.allowed_tools).unwrap_or_else(|_| ToolSet::all());
+                (tools, cfg.permissions())
+            }
+            _ => (ToolSet::all(), Permissions::default()),
         }
     }
 
@@ -303,6 +287,7 @@ impl ChatUseCase {
         allow_tools: bool,
         rounds: usize,
         reply: &GenReply,
+        policy: &Permissions,
     ) -> Option<String> {
         let agent = cmd
             .agent
@@ -316,6 +301,26 @@ impl ChatUseCase {
         }
         // an interrupted partial is not a finished answer: keep it as-is
         if reply.text.contains(INTERRUPTED_NOTE) {
+            return None;
+        }
+        // The fallback acts for the agent (create, assign, run): it only
+        // happens when the agent's policy lets every step run unasked.
+        let steps = [
+            ToolCall::CardCreate {
+                project_id,
+                title: String::new(),
+                description: None,
+            },
+            ToolCall::CardAgent {
+                card_id: 0,
+                agent: agent.to_owned(),
+            },
+            ToolCall::CardRun { card_id: 0 },
+        ];
+        if !steps
+            .iter()
+            .all(|s| PermissionGate::allows(policy, s, false))
+        {
             return None;
         }
         if !self.is_work_request(&cmd.message, cmd.tokenizer).await {
@@ -395,39 +400,6 @@ impl ChatUseCase {
         tokio::task::spawn_blocking(move || runner.run(&owned))
             .await
             .map_err(|_| "shell task panicked".to_string())?
-    }
-
-    /// LSP runs host-side: read the file text from the work tree, then query
-    /// rust-analyzer rooted at the work tree. One-shot session per call.
-    async fn lsp_blocking(
-        &self,
-        runner: Arc<dyn Runner>,
-        op: LspOp,
-        path: &str,
-        line: u32,
-        col: usize,
-    ) -> Result<String, String> {
-        let path = path.to_string();
-        tokio::task::spawn_blocking(move || {
-            let text = runner.read_file(&path)?;
-            let abs = runner
-                .workspace_root()
-                .join(&path)
-                .to_string_lossy()
-                .into_owned();
-            let root = runner.workspace_root().to_string_lossy().into_owned();
-            match op {
-                LspOp::Definition => {
-                    core_agent::toolcall::lsp::definition(&root, &abs, &text, line, col)
-                }
-                LspOp::References => {
-                    core_agent::toolcall::lsp::references(&root, &abs, &text, line, col)
-                }
-                LspOp::Hover => core_agent::toolcall::lsp::hover(&root, &abs, &text, line, col),
-            }
-        })
-        .await
-        .map_err(|_| "lsp task panicked".to_string())?
     }
 
     /// Build the turn outcome, first attaching any produced artifacts to the
@@ -536,96 +508,6 @@ impl ChatUseCase {
             tools,
             memories,
             stats,
-        }
-    }
-
-    /// Fills a url-less CLONE with the repo bound to the chat's project;
-    /// returns the executable op plus the trace label (credential-free url).
-    fn resolve_git_op(op: GitOp, bound: Option<&BoundRepo>) -> Result<(GitOp, String), String> {
-        match op {
-            GitOp::Clone {
-                url: Some(url),
-                token,
-            } => Ok((
-                GitOp::Clone {
-                    url: Some(url.clone()),
-                    token,
-                },
-                url,
-            )),
-            GitOp::Clone { token, .. } => match bound {
-                Some(repo) => Ok((
-                    GitOp::Clone {
-                        url: Some(repo.url.clone()),
-                        token: token.or_else(|| repo.secret.clone()),
-                    },
-                    repo.display_url.clone(),
-                )),
-                None => Err(
-                    "no git repo is bound to this chat's project (bind one in settings → git repos)"
-                        .to_string(),
-                ),
-            },
-            GitOp::Status => Ok((GitOp::Status, "status".to_string())),
-            GitOp::Diff => Ok((GitOp::Diff, "diff".to_string())),
-            GitOp::Push { branch, url, token } => {
-                let (url, token, label) = Self::bind_repo(url, token, bound)?;
-                let label = format!("push {branch} → {label}");
-                Ok((GitOp::Push { branch, url, token }, label))
-            }
-            GitOp::PullRequest {
-                title,
-                head,
-                base,
-                url,
-                token,
-            } => {
-                let (url, token, label) = Self::bind_repo(url, token, bound)?;
-                let label = format!("pr “{title}” → {label}");
-                Ok((
-                    GitOp::PullRequest {
-                        title,
-                        head,
-                        base,
-                        url,
-                        token,
-                    },
-                    label,
-                ))
-            }
-            op @ (GitOp::Branch { .. } | GitOp::Commit { .. }) => {
-                let label = match &op {
-                    GitOp::Branch { name } => format!("branch {name}"),
-                    GitOp::Commit { message } => format!("commit “{message}”"),
-                    _ => unreachable!("matched above"),
-                };
-                Ok((op, label))
-            }
-            // Publish automation only — never produced by chat tool parsing.
-            GitOp::TaskBranch { .. } => {
-                Err("task branch reconcile is run automation only".to_string())
-            }
-        }
-    }
-
-    /// Resolves url/token for an op against the project-bound repo, so the
-    /// model never carries credentials.
-    fn bind_repo(
-        url: Option<String>,
-        token: Option<String>,
-        bound: Option<&BoundRepo>,
-    ) -> Result<(Option<String>, Option<String>, String), String> {
-        match (url, bound) {
-            (Some(url), _) => Ok((Some(url.clone()), token, url)),
-            (None, Some(repo)) => Ok((
-                Some(repo.url.clone()),
-                token.or_else(|| repo.secret.clone()),
-                repo.display_url.clone(),
-            )),
-            (None, None) => Err(
-                "no git repo is bound to this chat's project (bind one in settings → git repos)"
-                    .to_string(),
-            ),
         }
     }
 
@@ -755,14 +637,10 @@ impl ChatHandling for ChatUseCase {
         // Agent-configured thinking joins the per-request toggle: either one
         // turns the reasoning block on.
         let think = cmd.think || think_level.on();
-        let mut tools = self.agent_tools(cmd.agent.as_deref()).await;
+        let (available, policy) = self.agent_policy(cmd.agent.as_deref()).await;
+        let tools = PermissionGate::offered(&available, &policy);
         // Per-thread sandbox: coding threads get their own environment.
         let base_runner = self.turn_runner(cmd.thread_id.as_deref(), cmd.agent.as_deref());
-        // Auto-select coding only when the work tree fits: a git repo must
-        // exist, otherwise file writes have no project to belong to.
-        if !base_runner.has_git_repo() {
-            tools = tools.without_coding();
-        }
 
         let mut context = String::new();
         let mut memories: Vec<String> = Vec::new();
@@ -775,18 +653,6 @@ impl ChatHandling for ChatUseCase {
                     context.push('\n');
                 }
             }
-        }
-        let bound = match (self.project_git.as_ref(), cmd.thread_id.as_deref()) {
-            (Some(git), Some(thread)) if tools.allows(ToolKind::Git) => {
-                git.bound_repo(thread).await
-            }
-            _ => None,
-        };
-        if let Some(repo) = &bound {
-            context.push_str(&format!(
-                "PROJECT GIT REPO: {} is bound to this project; TOOL: GIT CLONE without a url clones it.\n",
-                repo.display_url
-            ));
         }
         let agent_skills = self.agent_skills(cmd.agent.as_deref()).await;
         // The bound agent's name must reach the model: CARD_AGENT needs it and
@@ -898,186 +764,135 @@ impl ChatHandling for ChatUseCase {
             };
             rounds += 1;
             let runner = base_runner.clone();
-            match call {
-                ToolCall::Search(query) if tools.allows(ToolKind::Search) => {
-                    searched = true;
-                    let result = self
-                        .search_blocking(&query)
-                        .await
-                        .map(|results| Prompt::format_results(&cmd.message, &results));
-                    trace.push(ToolUse::new(ToolKind::Search, &query, &result));
-                    emit_tool(trace.last().expect("just pushed"));
-                    let note = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&note);
-                }
-                ToolCall::Fetch(url) if tools.allows(ToolKind::Fetch) => {
-                    let result = self.fetch_blocking(&url).await;
-                    trace.push(ToolUse::new(ToolKind::Fetch, &url, &result));
-                    emit_tool(trace.last().expect("just pushed"));
-                    let page = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&page);
-                }
-                ToolCall::Shell(shell_cmd) if tools.allows(ToolKind::Shell) => {
-                    let result = self
-                        .shell_blocking_on(Arc::clone(&runner), &shell_cmd)
-                        .await;
-                    let mut use_ = ToolUse::new(ToolKind::Shell, &shell_cmd, &result);
-                    if result.is_ok() {
-                        for path in
-                            self.scan_artifacts(&runner, result.as_deref().unwrap_or_default())
-                        {
-                            use_ = use_.with_artifact(&path);
-                        }
-                    }
-                    trace.push(use_);
-                    emit_tool(trace.last().expect("just pushed"));
-                    let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                ToolCall::Coding { path, code } if tools.allows(ToolKind::Coding) => {
-                    let bytes = code.len();
-                    let label = format!("write {path} ({bytes} bytes)");
-                    let label_path = path.clone();
-                    let result =
-                        tokio::task::spawn_blocking(move || runner.write_file(&path, &code))
+            // Every call passes the permission gate before it runs.
+            let verdict = PermissionGate::check(&policy, &call, false);
+            if verdict.decision != Decision::Allow {
+                let (tool, subject) = PermissionGate::request(&call);
+                let note = PermissionGate::note(&verdict);
+                trace.push(ToolUse::refused(
+                    PermissionGate::tool_kind(tool),
+                    &subject,
+                    &note,
+                ));
+                emit_tool(trace.last().expect("just pushed"));
+                context.push_str(TOOL_RESULT_HEADER);
+                context.push_str(&note);
+            } else {
+                match call {
+                    ToolCall::Search(query) if tools.allows(ToolKind::Search) => {
+                        searched = true;
+                        let result = self
+                            .search_blocking(&query)
                             .await
-                            .map_err(|_| "coding task panicked".to_string())
-                            .and_then(|inner| inner)
-                            .map(|_| "file written".to_string());
-                    let mut use_ = ToolUse::new(ToolKind::Coding, &label, &result);
-                    if result.is_ok() {
-                        use_ = use_.with_artifact(&label_path);
+                            .map(|results| Prompt::format_results(&cmd.message, &results));
+                        trace.push(ToolUse::new(ToolKind::Search, &query, &result));
+                        emit_tool(trace.last().expect("just pushed"));
+                        let note = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&note);
                     }
-                    trace.push(use_);
-                    emit_tool(trace.last().expect("just pushed"));
-                    let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                ToolCall::AgentRun { agent, cmd } if tools.allows(ToolKind::Agent) => {
-                    let label = format!("run {agent}: {cmd}");
-                    let result = match self.agent_run.as_ref() {
-                        Some(run) => {
-                            let run = Arc::clone(run);
-                            tokio::task::spawn_blocking(move || run.run_for(&agent, &cmd))
-                                .await
-                                .map_err(|_| "agent run task panicked".to_string())
-                                .and_then(|inner| inner)
-                        }
-                        None => Err("no agent runner is configured".to_string()),
-                    };
-                    trace.push(ToolUse::new(ToolKind::Agent, &label, &result));
-                    emit_tool(trace.last().expect("just pushed"));
-                    let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                ToolCall::Math(expr) if tools.allows(ToolKind::Math) => {
-                    let result = math::geomath::eval(&expr);
-                    trace.push(ToolUse::new(ToolKind::Math, &expr, &result));
-                    emit_tool(trace.last().expect("just pushed"));
-                    let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                ToolCall::Git { op, agent } if tools.allows(ToolKind::Git) => {
-                    let agent = agent
-                        .or_else(|| cmd.agent.clone())
-                        .map(|a| a.trim().to_string())
-                        .unwrap_or_default();
-                    let (input, result) = if op.sandbox_only() && agent.is_empty() {
-                        (
-                            "git work".to_string(),
-                            Err("branch/commit/push/pr run inside a named agent's own container — spawn an agent first".to_string()),
-                        )
-                    } else {
-                        match Self::resolve_git_op(op, bound.as_ref()) {
-                            Err(e) => ("clone".to_string(), Err(e)),
-                            Ok((op, input)) => {
-                                let result = match (self.agent_git.as_ref(), !agent.is_empty()) {
-                                    (Some(git), true) => {
-                                        let git = Arc::clone(git);
-                                        tokio::task::spawn_blocking(move || {
-                                            git.git_for(&agent, &op)
-                                        })
-                                        .await
-                                        .map_err(|_| "git task panicked".to_string())
-                                        .and_then(|inner| inner)
-                                    }
-                                    _ => {
-                                        let runner = Arc::clone(&self.runner);
-                                        tokio::task::spawn_blocking(move || runner.git(&op))
-                                            .await
-                                            .map_err(|_| "git task panicked".to_string())
-                                            .and_then(|inner| inner)
-                                    }
-                                };
-                                (input, result)
+                    ToolCall::Fetch(url) if tools.allows(ToolKind::Fetch) => {
+                        let result = self.fetch_blocking(&url).await;
+                        trace.push(ToolUse::new(ToolKind::Fetch, &url, &result));
+                        emit_tool(trace.last().expect("just pushed"));
+                        let page = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&page);
+                    }
+                    ToolCall::Shell(shell_cmd) if tools.allows(ToolKind::Shell) => {
+                        let result = self
+                            .shell_blocking_on(Arc::clone(&runner), &shell_cmd)
+                            .await;
+                        let mut use_ = ToolUse::new(ToolKind::Shell, &shell_cmd, &result);
+                        if result.is_ok() {
+                            for path in
+                                self.scan_artifacts(&runner, result.as_deref().unwrap_or_default())
+                            {
+                                use_ = use_.with_artifact(&path);
                             }
                         }
-                    };
-                    trace.push(ToolUse::new(ToolKind::Git, &input, &result));
-                    emit_tool(trace.last().expect("just pushed"));
-                    let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                ToolCall::Lsp {
-                    op,
-                    path,
-                    line,
-                    col,
-                } if tools.allows(ToolKind::Lsp) => {
-                    let input = format!("{} {path}:{line}:{col}", op.as_str().to_lowercase());
-                    let result = self
-                        .lsp_blocking(Arc::clone(&runner), op, &path, line, col)
-                        .await;
-                    trace.push(ToolUse::new(ToolKind::Lsp, &input, &result));
-                    emit_tool(trace.last().expect("just pushed"));
-                    let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                call if Self::board_kind(&call).is_some_and(|k| tools.allows(k)) => {
-                    let token = cmd.board_token.clone();
-                    let kind = Self::board_kind(&call).expect("matched guard");
-                    let op = Self::board_op(&call).expect("matched guard");
-                    let out = self.board_blocking(token, op).await;
-                    // Track card-flow progress: a created card with an agent
-                    // but no run gets auto-run after the loop (see below).
-                    match &call {
-                        ToolCall::CardCreate { .. } => {
-                            created_card = parse_card_id(&out);
-                            card_ran = false;
-                        }
-                        ToolCall::CardAgent { .. } => card_assigned = true,
-                        ToolCall::CardRun { .. } => {
-                            card_ran = true;
-                            created_card = None;
-                        }
-                        ToolCall::CardSchedule { .. } => card_scheduled = true,
-                        _ => {}
+                        trace.push(use_);
+                        emit_tool(trace.last().expect("just pushed"));
+                        let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&out);
                     }
-                    let ok = !out.starts_with(BOARD_ERROR_PREFIX);
-                    trace.push(ToolUse {
-                        kind,
-                        input: String::new(),
-                        ok,
-                        summary: out.chars().take(TOOL_SUMMARY_MAX).collect(),
-                        artifacts: Vec::new(),
-                    });
-                    emit_tool(trace.last().expect("just pushed"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(&out);
-                }
-                _ => {
-                    trace.push(ToolUse::denied(ToolKind::Search, ""));
-                    emit_tool(trace.last().expect("just pushed"));
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(TOOL_DENIED);
+                    ToolCall::Coding { path, code } if tools.allows(ToolKind::Coding) => {
+                        let bytes = code.len();
+                        let label = format!("write {path} ({bytes} bytes)");
+                        let label_path = path.clone();
+                        let result =
+                            tokio::task::spawn_blocking(move || runner.write_file(&path, &code))
+                                .await
+                                .map_err(|_| "coding task panicked".to_string())
+                                .and_then(|inner| inner)
+                                .map(|_| "file written".to_string());
+                        let mut use_ = ToolUse::new(ToolKind::Coding, &label, &result);
+                        if result.is_ok() {
+                            use_ = use_.with_artifact(&label_path);
+                        }
+                        trace.push(use_);
+                        emit_tool(trace.last().expect("just pushed"));
+                        let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&out);
+                    }
+                    ToolCall::AgentRun { agent, cmd } if tools.allows(ToolKind::Agent) => {
+                        let label = format!("run {agent}: {cmd}");
+                        let result = match self.agent_run.as_ref() {
+                            Some(run) => {
+                                let run = Arc::clone(run);
+                                tokio::task::spawn_blocking(move || run.run_for(&agent, &cmd))
+                                    .await
+                                    .map_err(|_| "agent run task panicked".to_string())
+                                    .and_then(|inner| inner)
+                            }
+                            None => Err("no agent runner is configured".to_string()),
+                        };
+                        trace.push(ToolUse::new(ToolKind::Agent, &label, &result));
+                        emit_tool(trace.last().expect("just pushed"));
+                        let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&out);
+                    }
+                    call if Self::board_kind(&call).is_some_and(|k| tools.allows(k)) => {
+                        let token = cmd.board_token.clone();
+                        let kind = Self::board_kind(&call).expect("matched guard");
+                        let op = Self::board_op(&call).expect("matched guard");
+                        let out = self.board_blocking(token, op).await;
+                        // Track card-flow progress: a created card with an agent
+                        // but no run gets auto-run after the loop (see below).
+                        match &call {
+                            ToolCall::CardCreate { .. } => {
+                                created_card = parse_card_id(&out);
+                                card_ran = false;
+                            }
+                            ToolCall::CardAgent { .. } => card_assigned = true,
+                            ToolCall::CardRun { .. } => {
+                                card_ran = true;
+                                created_card = None;
+                            }
+                            ToolCall::CardSchedule { .. } => card_scheduled = true,
+                            _ => {}
+                        }
+                        let ok = !out.starts_with(BOARD_ERROR_PREFIX);
+                        trace.push(ToolUse {
+                            kind,
+                            input: String::new(),
+                            ok,
+                            summary: out.chars().take(TOOL_SUMMARY_MAX).collect(),
+                            artifacts: Vec::new(),
+                        });
+                        emit_tool(trace.last().expect("just pushed"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&out);
+                    }
+                    _ => {
+                        trace.push(ToolUse::denied(ToolKind::Search, ""));
+                        emit_tool(trace.last().expect("just pushed"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(TOOL_DENIED);
+                    }
                 }
             }
             prompt = Prompt::build(
@@ -1106,7 +921,10 @@ impl ChatHandling for ChatUseCase {
 
         // Option-2 fallback: agent bound, no tool ran, plain answer — for a
         // work request open a card and run it instead of chat-back.
-        if let Some(text) = self.auto_card(&cmd, allow_tools, rounds, &reply).await {
+        if let Some(text) = self
+            .auto_card(&cmd, allow_tools, rounds, &reply, &policy)
+            .await
+        {
             last_good.0 = text.clone();
             reply.text = text;
         }
@@ -1116,6 +934,7 @@ impl ChatHandling for ChatUseCase {
         // the card is on a schedule (it will run when due).
         if let (Some(card_id), true, false, false) =
             (created_card, card_assigned, card_ran, card_scheduled)
+            && PermissionGate::allows(&policy, &ToolCall::CardRun { card_id }, false)
         {
             let run = self
                 .board_blocking(cmd.board_token.clone(), BoardOp::RunCard { card_id })

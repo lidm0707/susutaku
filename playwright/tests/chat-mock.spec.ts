@@ -47,7 +47,16 @@ async function seedChatAgent(request: APIRequestContext): Promise<string> {
   const name = `${AGENT_NAME_PREFIX}-${Date.now()}`;
   const res = await request.post(`${API}/api/agents`, {
     headers,
-    data: { name, model: MOCK_MODEL, persona: "", prompt: "", output: "" },
+    // Agents are deny-by-default (Claude Code-style): the do-task flow needs
+    // the board tools to run without an approval prompt.
+    data: {
+      name,
+      model: MOCK_MODEL,
+      persona: "",
+      prompt: "",
+      output: "",
+      permissions: { mode: "default", allow: ["Board", "Card", "Routine", "Search"], ask: [], deny: [] },
+    },
   });
   expect(res.ok()).toBeTruthy();
   return name;
@@ -76,7 +85,7 @@ async function selectAgent(page: import("@playwright/test").Page, name: string) 
 
 async function openChatModal(page: import("@playwright/test").Page) {
   await page.goto("/task");
-  await page.click("button[aria-label='open chat']");
+  await page.click("button[aria-label='toggle chat']");
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toBeVisible();
   return dialog;

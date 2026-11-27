@@ -4615,101 +4615,20 @@ button {
 
 /* codex usage block: window cards + sample sparkline */
 
-.codex-usage {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
 
-.codex-usage-windows {
-  display: flex;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
 
-.codex-usage-window {
-  flex: 1;
-  min-width: 10rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-  padding: 0.5rem 0.65rem;
-  border: 1px solid #26262e;
-  border-radius: 6px;
-}
 
-.codex-usage-window-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  margin: 0;
-}
 
-.codex-usage-window-label {
-  font-size: 0.72rem;
-  color: #888;
-}
 
-.codex-usage-window-pct {
-  font-size: 1.15rem;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
 
-.codex-usage-bar {
-  height: 5px;
-}
 
-.codex-usage-window-reset {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  margin: 0;
-  font-size: 0.72rem;
-  color: #888;
-  min-height: 1em;
-}
 
-.codex-usage-history {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
 
-.codex-usage-spark {
-  display: flex;
-  align-items: flex-end;
-  gap: 3px;
-  height: 36px;
-  padding: 2px;
-  border: 1px solid #26262e;
-  border-radius: 6px;
-}
 
-.codex-usage-spark-bar {
-  flex: 1;
-  min-width: 3px;
-  border-radius: 1px;
-  opacity: 0.85;
-}
 
-.codex-usage-spark-bar.mint {
-  background: #7bd88f;
-}
 
-.codex-usage-spark-bar.lemon {
-  background: #e3b341;
-}
 
-.codex-usage-spark-bar.pink {
-  background: #ff7b7b;
-}
 
-.codex-usage-history-note {
-  margin: 0;
-  font-size: 0.7rem;
-  color: #555;
-}
 
 /* chat: animated run indicator + multi-agent labels */
 
@@ -5051,6 +4970,7 @@ select.agent-multi {
 }
 .chat-composer-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.35rem;
   flex: 1;
@@ -5247,6 +5167,11 @@ select.agent-multi {
 .agent-tool-toggle:has(input:checked) {
   border-color: #888;
   color: #eee;
+}
+.agent-perm-rules {
+  margin-top: 0.4rem;
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
 }
 .agent-tool-hint {
   font-size: 0.75rem;
@@ -5478,7 +5403,7 @@ select.agent-multi {
   color: #e6e6ea;
 }
 
-/* graph (wgpu plotter) */
+/* graph plotter */
 .graph-canvas {
   display: block;
   width: 100%;

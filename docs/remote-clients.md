@@ -114,22 +114,16 @@ sequenceDiagram
 
 - `spawn` is idempotent — an already-running agent keeps its work tree.
   Spawns can also carry a task (`spawn_task`): the slot key becomes
-  `agent|task`, the tree is seeded (optionally by cloning a repo), and when
-  the repo has commits a `task/<task>-<agent>` branch is checked out so
-  task work lands isolated.
+  `agent#task`, so two tasks of one agent never share a work tree; an
+  optional image overrides the agent's default sandbox image.
 - The sandbox runs from the agent's cached image
   (`localhost/susutaku-agent-cache:<agent>` — each run is committed back
   into it), else the default coding image.
 - Stale non-empty work trees (crashed run, backend restart) are reclaimed on
   the next spawn of the same agent name.
-- `finish` captures the task patch first (`git-rs::task_patch`: commits
-  pending work, diffs against the spawn-time base commit — or the empty
-  tree on an unborn HEAD), optionally **pushes the branch before teardown**
-  (`finish_with_push`; push failure does not fail the finish), then tears
-  down the sandbox and its work tree and removes the slot. `state` carries
-  the cwd + full transcript, ready to be persisted (e.g. into the task
-  card's `agent_state`); `patch` + `commit` preserve the work as an
-  artifact after the tree is gone.
+- `finish` tears down the sandbox and its work tree and removes the slot.
+  `state` carries the cwd + full transcript, ready to be persisted (e.g.
+  into the task card's `agent_state` or a card comment).
 
 ## 5. Commands
 
@@ -182,12 +176,12 @@ check, no cap, no queue. Planned:
 - Free-RAM floor checked at spawn (same probe as the installer, in Rust:
   `sysctl hw.memsize` on macOS, `/proc/meminfo` on Linux).
 - Spawns that arrive while at capacity go into a bounded wait queue
-  (`queue-rs::BoundedQueue`) and start FIFO as running agents finish.
+  (a bounded FIFO queue) and start FIFO as running agents finish.
 
 ```mermaid
 flowchart TD
     R[spawn agent request] --> F{agents at MAX_AGENTS?}
-    F -->|yes| Q[wait queue FIFO<br/>queue-rs BoundedQueue]
+    F -->|yes| Q[wait queue FIFO<br/>bounded queue]
     Q -->|slot frees on finish| G
     F -->|no| G{free RAM >= floor?}
     G -->|no| Rj[reject: not enough resources]
@@ -240,8 +234,7 @@ Run-with-timeout is **implemented on all platforms**: every sandbox command
 runs under a host-side deadline (`SandboxLimits::timeout`, default 30 s) in
 the podman runner — on timeout the container process is killed and a stray
 container is force-removed (`podman rm -f`), so the command fails instead
-of blocking forever. `manager-rs` git toolcalls pass their own longer limit
-and run with network enabled.
+of blocking forever. Card runs use `run_with_network` for dependency fetches.
 
 Still missing / planned:
 

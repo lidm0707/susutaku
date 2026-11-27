@@ -1,29 +1,6 @@
 /// Screen capture + annotation support.
 ///
-/// Line drawing is GPU-rendered by the `wgpu-rs` wasm module
-/// (`ScreenAnnotator`). Build it with:
-///   wasm-pack build crates/wgpu-rs --target web --out-dir web_ui/src/wasm/wgpu_rs
-/// The UI falls back to a 2D-canvas renderer when the module is absent.
-
-export const WASM_MODULE_URL = new URL("../wasm/wgpu_rs/wgpu_rs.js", import.meta.url).href;
-export const WASM_BINARY_URL = new URL("../wasm/wgpu_rs/wgpu_rs_bg.wasm", import.meta.url).href;
-
-/// Import the wasm-bindgen glue and run its default `init()` with an explicit
-/// binary URL (the glue's own relative fetch breaks once Vite renames chunks).
-/// Returns null when either part fails to load.
-export async function load_wasm_module(): Promise<Record<string, unknown> | null> {
-  try {
-    const mod = await import(/* @vite-ignore */ WASM_MODULE_URL);
-    const init = (mod.default ?? mod.init) as
-      | ((arg: { module_or_path: string }) => Promise<unknown>)
-      | undefined;
-    if (typeof init !== "function") return null;
-    await init({ module_or_path: WASM_BINARY_URL });
-    return mod as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
+/// Line drawing uses a 2D-canvas renderer.
 
 export interface ScreenAnnotator {
   add_line(x1: number, y1: number, x2: number, y2: number): void;
@@ -36,18 +13,6 @@ export interface ScreenAnnotator {
   line_count(): number;
   render(): void;
   to_png(): Promise<Blob>;
-}
-
-export interface AnnotatorCtor {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  new(): any;
-  new(source: HTMLCanvasElement, target: HTMLCanvasElement): Promise<ScreenAnnotator>;
-}
-
-export async function load_annotator_ctor(): Promise<AnnotatorCtor | null> {
-  const mod = await load_wasm_module();
-  if (!mod) return null;
-  return (mod.ScreenAnnotator ?? (mod as { default?: { ScreenAnnotator?: AnnotatorCtor } }).default?.ScreenAnnotator) as AnnotatorCtor | undefined ?? null;
 }
 
 export function make_fallback_annotator(
@@ -137,14 +102,6 @@ export async function make_annotator(
   source: HTMLCanvasElement,
   target: HTMLCanvasElement
 ): Promise<ScreenAnnotator> {
-  const Ctor = await load_annotator_ctor();
-  if (Ctor) {
-    try {
-      return await (Ctor as unknown as { new: (s: HTMLCanvasElement, t: HTMLCanvasElement) => Promise<ScreenAnnotator> }).new(source, target);
-    } catch {
-      // GPU adapter/device unavailable
-    }
-  }
   return make_fallback_annotator(source, target);
 }
 

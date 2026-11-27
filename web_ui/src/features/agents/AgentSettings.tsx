@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Save,
+  ShieldCheck,
   Sparkles,
   Terminal,
   Trash2,
@@ -37,6 +38,7 @@ import {
   update_agent,
   update_skill,
   type Agent,
+  type AgentPermissions,
   type ChatReply,
   type ModelInfo,
   type RenderedPrompt,
@@ -67,9 +69,6 @@ const TOOL_NAMES = [
   "card",
   "routine",
   "coding",
-  "math",
-  "git",
-  "lsp",
 ] as const;
 
 const EMPTY = {
@@ -83,7 +82,27 @@ const EMPTY = {
   thinking: "off",
   ctx_limit: 128000 as number,
   ctx_policy: "compact",
+  perm_mode: "default",
+  perm_allow: "",
+  perm_ask: "",
+  perm_deny: "",
 };
+
+const PERMISSION_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
+const PERMISSION_MODE_LABELS: Record<(typeof PERMISSION_MODES)[number], string> = {
+  default: "default — read-only tools run, the rest need approval",
+  acceptEdits: "accept edits — file writes run too",
+  plan: "plan — read-only tools only",
+  bypassPermissions: "bypass — run everything not denied (owner only)",
+};
+
+/// One rule per line in the form; empty lines dropped.
+function rule_lines(text: string): string[] {
+  return text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+}
 
 const THINKING_LEVELS = ["off", "low", "medium", "high"] as const;
 
@@ -274,6 +293,10 @@ export default function AgentSettings() {
       thinking: a.thinking || "off",
       ctx_limit: a.ctx_limit ?? 128000,
       ctx_policy: a.ctx_policy || "compact",
+      perm_mode: a.permissions?.mode || "default",
+      perm_allow: (a.permissions?.allow ?? []).join("\n"),
+      perm_ask: (a.permissions?.ask ?? []).join("\n"),
+      perm_deny: (a.permissions?.deny ?? []).join("\n"),
     });
     if (typeof a.id === "number") load_agent_skills(a.id);
     else setAgentSkills([]);
@@ -355,6 +378,12 @@ export default function AgentSettings() {
       thinking: fields.thinking,
       ctx_limit: fields.ctx_limit,
       ctx_policy: fields.ctx_policy,
+      permissions: {
+        mode: fields.perm_mode as AgentPermissions["mode"],
+        allow: rule_lines(fields.perm_allow),
+        ask: rule_lines(fields.perm_ask),
+        deny: rule_lines(fields.perm_deny),
+      },
     };
     setError("");
     try {
@@ -583,6 +612,36 @@ export default function AgentSettings() {
                 ))}
               </div>
               <p className="agent-tool-hint">none checked = all tools allowed</p>
+            </Field>
+            <Field label="permissions" icon={<ShieldCheck size={12} />}>
+              <div className="select-wrap">
+                <Select
+                  aria-label="permission mode"
+                  value={fields.perm_mode}
+                  onChange={(e) => set("perm_mode", e.target.value)}
+                >
+                  {PERMISSION_MODES.map((m) => (
+                    <option key={m} value={m}>
+                      {PERMISSION_MODE_LABELS[m]}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              {(["allow", "ask", "deny"] as const).map((kind) => (
+                <TextArea
+                  key={kind}
+                  aria-label={`${kind} rules`}
+                  className="agent-perm-rules"
+                  value={fields[`perm_${kind}`]}
+                  onChange={(e) => set(`perm_${kind}`, e.target.value)}
+                  rows={2}
+                  spellCheck={false}
+                  placeholder={`${kind}: one rule per line, e.g. Shell(cargo test*) · Fetch(domain:github.com)`}
+                />
+              ))}
+              <p className="agent-tool-hint">
+                deny wins, then ask, then allow; unmatched calls follow the mode. Scheduled runs never bypass.
+              </p>
             </Field>
             <Field label="images" icon={<Sparkles size={12} />}>
               <div className="agent-tool-list">

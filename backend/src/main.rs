@@ -6,11 +6,9 @@ use backend::api;
 use backend::app::ChatUseCase;
 use backend::app::board::BoardService;
 use backend::infra::client::node::ClientNode;
-use backend::infra::codex::auth::codex_home;
-use backend::infra::manager_git::ManagerGit;
 use backend::infra::model_client::RemoteModel;
 use backend::infra::podman::AgentSandbox;
-use backend::infra::postgres::{codex_usage, connect};
+use backend::infra::postgres::connect;
 use backend::infra::qdant::chat_memory;
 use backend::infra::search::{DuckDuckGo, PageFetcher};
 use backend::infra::settings::local;
@@ -125,22 +123,16 @@ async fn main() {
             agents,
         )
         .with_resources(resources)
-        .with_agent_git(Arc::new(ManagerGit::new(manager.clone())))
         .with_agent_run(Arc::new(backend::infra::manager_run::ManagerRun::new(
             manager.clone(),
         )))
         .with_thread_envs(Arc::new(backend::infra::thread_env::ThreadEnvManager::new()))
-        .with_project_git(Arc::new(
-            backend::infra::project_git::SettingsProjectGit::new(task_store.clone()),
-        ))
         .with_skills(skills)
         .with_engines(Arc::new(backend::infra::zai::router::ZaiRouter::new(
             Arc::new(backend::infra::zai::settings::SettingsState::load()),
         ))),
     );
 
-    let usage_store = Arc::new(codex_usage::connect().await);
-    codex_usage::spawn_scheduler(usage_store.clone(), codex_home());
     spawn_health_log(manager.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], PORT));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
@@ -153,7 +145,6 @@ async fn main() {
             codex_workspace,
             sandbox.clone(),
             task_store,
-            usage_store,
             manager,
             model.clone(),
         ),

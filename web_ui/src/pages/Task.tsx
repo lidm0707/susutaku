@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, FileText, Flag, Hash, Image, Info, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, Sparkles, Tag, Terminal, Trash2, Upload, User, X, XCircle, Zap } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, FileText, Flag, Hash, Image, Info, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, Sparkles, Tag, Terminal, Trash2, User, X, XCircle, Zap } from "lucide-react";
 import {
   clear_token,
   connect_events,
@@ -38,7 +38,6 @@ import {
   type ChecklistItem,
   type Comment,
   type UserInfo,
-  type StoredOutcome,
   type ActiveRun,
   type ChatStreamEvent,
   type RunEvent,
@@ -76,7 +75,6 @@ const ESTIMATE_MAX = 99;
 const TOOL_TRACE_MAX = 10;
 /// Manager slot key separator: a card run's slot is `<agent>#<card id>`.
 const SLOT_SEP = "#";
-const PUSH_FAILED_PREFIX = "push failed";
 
 type DueState = "overdue" | "soon" | null;
 
@@ -725,21 +723,15 @@ export default function Task() {
     }
   }
 
-  /// Finish the card's agent task slot (`<agent>#<card id>`) and push its
-  /// branch to the project's bound repo.
-  async function finish_push(card: Card) {
+  /// Finish the card's agent task slot (`<agent>#<card id>`): the slot is torn
+  /// down and its terminal output lands on the card as a comment.
+  async function finish_slot(card: Card) {
     if (!card.agent_name) return;
     setFinishingId(card.id);
     try {
       const slot = `${card.agent_name}${SLOT_SEP}${card.id}`;
-      const outcome: StoredOutcome = await finish_manager_agent(slot, {
-        push: true,
-        project_id: card.project_id ?? undefined,
-      });
-      const pushed = outcome.push
-        ? ` — ${outcome.push.startsWith(PUSH_FAILED_PREFIX) ? outcome.push : "pushed"}`
-        : "";
-      toast(`card ${card.id} finished — output on card${pushed}`);
+      await finish_manager_agent(slot);
+      toast(`card ${card.id} finished — output on card`);
       await refresh();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -877,11 +869,11 @@ export default function Task() {
                     </button>
                     {card.agent_name && (
                       <button
-                        onClick={() => finish_push(card)}
-                        title="finish + push the task branch"
+                        onClick={() => finish_slot(card)}
+                        title="finish the agent task"
                         disabled={finishingId != null}
                       >
-                        {finishingId === card.id ? <Loader2 size={13} className="spin" /> : <Upload size={13} />}
+                        {finishingId === card.id ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />}
                       </button>
                     )}
                     <button
@@ -972,11 +964,11 @@ export default function Task() {
                   </button>
                   {card.agent_name && (
                     <button
-                      onClick={() => finish_push(card)}
-                      title="finish + push the task branch"
+                      onClick={() => finish_slot(card)}
+                      title="finish the agent task"
                       disabled={finishingId != null}
                     >
-                      {finishingId === card.id ? <Loader2 size={13} className="spin" /> : <Upload size={13} />}
+                      {finishingId === card.id ? <Loader2 size={13} className="spin" /> : <CheckCircle2 size={13} />}
                     </button>
                   )}
                   <button
@@ -1276,14 +1268,14 @@ export default function Task() {
                 <button
                   type="button"
                   className="task-run-inline"
-                  onClick={() => finish_push(detail)}
+                  onClick={() => finish_slot(detail)}
                   disabled={finishingId != null}
                 >
                   {finishingId === detail.id ? (
                     <Loader2 size={13} className="spin" />
                   ) : (
-                    <Upload size={13} />
-                  )}{' '}finish + push
+                    <CheckCircle2 size={13} />
+                  )}{' '}finish
                 </button>
               )}
             </div>

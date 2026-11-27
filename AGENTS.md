@@ -13,9 +13,9 @@ susutaku/
 │        infra/postgres/       ← ALL task SQL (sqlx query_as!): one file per table
 │                                   (mod=Store+migrations, card, run, comment, activity,
 │                                    user, workspace, agent, skill, chat, agent_token,
-│                                    routine, attachment, codex_usage)
+│                                    routine, attachment)
 ├── crates/
-│   ├── core-agent/            ← agent state, podman sandbox (podman/{sandbox,runner,image,git_in_sandbox}.rs),
+│   ├── core-agent/            ← agent state, podman sandbox (podman/{sandbox,runner,image}.rs),
 │   │                            sandbox contract (sandbox_abstract_layer.rs), toolcalls, web search
 │   ├── manager-rs/            ← manager process: per-agent/per-task slots, work trees, run/logs API
 │   ├── local_model/           ← standalone model server (MLX on Metal, hub, HTTP API)
@@ -26,31 +26,12 @@ susutaku/
 │   ├── task-rs/             ← task board MODEL only (pure data, zero SQL)
 │   │                            workspace → project → card; rows, DTOs, StoreError,
 │   │                            TaskStatus transitions; SQL lives in backend/infra/postgres
-│   ├── piplines/              ← pipeline graph/stage engine (in workspace; no longer wired to the backend)
 │   ├── prompt-sys/            ← prompt builder + sections
 │   ├── proto-rs/              ← hub/client protocol (codec, client, server)
-│   ├── queue-rs/              ← bounded/unbounded queues
-│   ├── pdf-rs/                ← PDF parsing
-│   ├── work/                  ← services on top (cron worker, model service, pdf2csv)
-│   ├── design_render/         ← bin: paints every UI page → bench/design/ PNG + boxes.json
 │   ├── agent_3th_cli/         ← claude_cli · codex_cli (CLI integrations)
 │   ├── cloud_model_api/       ← zai_api · ai_interface_layer (cloud model HTTP APIs)
-│   ├── git-rs/                ← git control over a work tree via git2 (commit, patch, dirty state; host-side only)
-│   ├── lsp-rs/                ← LSP client/codec + tools
-│   ├── knowledge_graph/       ← entity/triple/graph (knowledge graph + entity embedder)
 │   ├── latenspace/            ← latent context store (token-budgeted context entries)
-│   ├── token_gate_adapter/    ← TGA: tokenizer backend + speculative draft tables (HF tokenizers / katgpt BPE)
 │   ├── modelless/             ← engine-free language kit (English verb corpus + katgpt BPE)
-│   ├── research-rs/           ← research/distill utilities
-│   ├── prompt_bench/          ← bin: prompt benchmarking
-│   ├── codex-usage-rs/        ← codex usage analytics (rollouts, scheduler, snapshots, store)
-│   ├── wgpu-rs/               ← GPU/wgpu cdylib+rlib backend
-│   ├── solana_wallet/         ← browser wallet keypair + RPC helpers (wasm-ready, gloo)
-│   ├── math/                  ← pure-Rust math: geomath, linalg, stats, complex, vec
-│   ├── physic/ bio/ chemi/    ← domain simulation crates
-│   ├── quatum/                ← qubit state vectors + gates
-│   ├── plan/                  ← plan/task model (Plan, Task, Priority, Status)
-│   ├── text_ide/              ← text buffer, cursor, search, undo/redo editor
 ├── web_ui/                    ← React TS UI (vite): pages/, components/, ui/, api/
 ├── playwright/                ← e2e suite (tests/, fixtures, mock-model server)
 │                                chat/board/review/auth/ux specs; artifacts → screenshots/ + check_pipe/
@@ -68,11 +49,10 @@ susutaku/
 ├── assets/                    ← static assets
 ├── log/                       ← runtime logs
 ├── .sqlx/                     ← sqlx query metadata (offline compile)
-├── bench/                     ← benchmark/design summaries (coverage, design renders)
+├── bench/                     ← benchmark summaries (coverage, model perf)
 ├── docs/                      ← workflow docs (attachments, playwright, docker,
-│                                review flow, work tree, podman sandbox, git sandbox)
+│                                podman sandbox, remote clients, thread envs)
 ├── attachments/               ← uploaded file storage
-├── piplines/ input/ output/   ← pipeline assets
 ```
 
 ## Layout
@@ -80,13 +60,12 @@ susutaku/
 - `backend/` — HTTP backend (agent API, sandbox adapter, auth, settings)
 - `crates/core-agent` — agent state, sandbox. The platform contract lives in
   `sandbox_abstract_layer.rs`; the shipping backend is the **rootless podman
-  sandbox** (`podman/`: sandbox, runner, limits, image mgmt, git-in-sandbox).
-  Toolcalls (SHELL/GIT/LSP/coding/…) live in `toolcall/`, web search included.
+  sandbox** (`podman/`: sandbox, runner, limits, image mgmt).
+  Toolcalls (fetch, web search, card create, MCP server) live in `toolcall/`.
 - `crates/hf_loader` — model dir scanning + loadability filter (policy: `crates/local_model/AGENTS.md`)
 - `crates/mlx-rs` — MLX inference backend
 - `crates/local_model` — standalone model server (MLX on Metal, hub, HTTP API).
   Owns the model size/quantization policy — see `crates/local_model/AGENTS.md`.
-- `crates/pdf-rs` — PDF parsing
 - `crates/task-rs` — task board MODEL, pure data + ops, zero SQL; hierarchy
   workspace → project → task (card); one entity per piece of work — a Board
   Card IS a Task. Cards carry agent state (`agent_name`, `agent_state` JSON),
@@ -100,24 +79,11 @@ susutaku/
 - `crates/gguf-rs` — GGUF model file parsing
 - `crates/agent_3th_cli/` — third-party CLI integrations (`claude_cli`, `codex_cli`)
 - `crates/cloud_model_api/` — cloud model HTTP APIs (`zai_api`, `ai_interface_layer`)
-- `crates/work` — applications/services built on the crates above
-- `crates/math`, `physic`, `bio`, `chemi`, `quatum`, `plan`, `text_ide` —
-  domain/engine-free libraries (math, simulations, qubit gates, plan model, text editor kit)
-- `crates/git-rs` — git work-tree control via git2 (commit-all, patch text, dirty state); host-side only
-- `crates/lsp-rs` — LSP client, codec, tool bindings
-- `crates/knowledge_graph` — entity/triple/graph model with entity embedder
 - `crates/latenspace` — latent context: token-budgeted `Context` entries
-- `crates/token_gate_adapter` — token gate adapter: unified encode/decode trait over HF `tokenizers` and katgpt BPE, plus speculative draft tables
 - `crates/modelless` — engine-free language kit: English verb corpus + katgpt BPE engine
-- `crates/research-rs` — research/distill utilities
-- `crates/prompt_bench` — prompt benchmarking binary
-- `crates/codex-usage-rs` — codex usage analytics: rollout parsing, scheduler, snapshots, store
-- `crates/wgpu-rs` — wgpu GPU backend (cdylib + rlib)
-- `crates/solana_wallet` — browser wallet keypair (ed25519-dalek) + RPC helpers,
-  wasm-ready via gloo; localStorage persistence
 - `attachments/` — file attachment storage (see `docs/attachments.md`);
   per-card attachment links live in the `card_attachments` table
-- `piplines/`, `input/`, `output/`, `web_ui/` — pipeline and UI assets (`web_ui` includes a Task board page backed by `crates/task-rs` + Postgres)
+- `web_ui/` — UI assets (`web_ui` includes a Task board page backed by `crates/task-rs` + Postgres)
 
 ## Backend in Docker (standalone)
 
@@ -137,7 +103,7 @@ susutaku/
   never runs inside the backend container.
 - `DATABASE_URL` must point at the postgres service (not `localhost:5434`).
 - Agent sandbox network defaults to `--network=none`: agent commands have no
-  internet unless a run explicitly enables it (e.g. in-sandbox git push/pr);
+  internet unless a run explicitly enables it (e.g. card runs fetching dependencies);
   `claude`/`codex` CLIs must be baked into the image to be usable.
 
 # Podman sandbox
@@ -199,12 +165,33 @@ susutaku/
   A task (card) belongs to exactly one project; deleting a workspace cascades
   to its projects and tasks.
 - Agent run terminal output: posted to the run's card as a comment (slot key
-  `agent#<card_id>` resolves the card) — see `docs/review-flow.md`. On the
-  Review page, opening a PR auto-finishes the agent: work tree torn down,
-  output stored as a card comment (PR is the end state).
-- Card runs: `backend/src/app/card_run.rs` — run the card's assigned agent
-  (model inference + its tools); there is no pipeline stage engine in the
-  backend anymore (`crates/piplines` remains but is unwired).
+  `agent#<card_id>` resolves the card); finishing the slot tears its work
+  tree down.
+- Card runs: `backend/src/app/card_run.rs` — run the card's assigned agent.
+  Text mode (model inference) by default; sandbox mode (SHELL/AGENT_RUN/
+  coding toolcalls in a manager task slot) when the card has a pinned
+  sandbox `image`. There is no git integration: no repo binding, push or PR.
+
+## Agent permissions (Claude Code-style)
+
+- Policy per agent: `agent_settings.permissions` JSON `{mode, allow, ask, deny}`;
+  model + matching in `crates/task-rs/src/permission.rs` (pure). Rules look like
+  `Shell(cargo test*)`, `Fetch(domain:github.com)`, `Coding(src/**)`,
+  `Card(CARD_RUN)`, `Agent(builder)`.
+- Order: **deny wins**, then ask, then allow; unmatched → mode default.
+  Modes: `default` (read-only tools run, rest ask), `acceptEdits`, `plan`
+  (read-only only), `bypassPermissions` (owner-only; never for unattended runs).
+  Shell rules are matched per chained segment; command substitution never
+  matches an allow rule.
+- ONE gate: `backend/src/domain/service/permission.rs` (`PermissionGate`) —
+  every chat and card-run tool call (and chat's auto card create/run) passes it.
+  Hard denies no rule can lift: fetch to internal/private/metadata hosts
+  (`core-agent` `net_guard`, also enforced at connect time) and coding paths
+  escaping the work tree.
+- `ask` has no approval UI yet (phase 2): the call is not run and the model is
+  told it needs approval. Agents created before the policy existed were
+  backfilled with allow rules matching their old access; new agents default
+  to `default` mode.
 
 ## User auth (argon2)
 

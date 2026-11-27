@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use backend::app::ChatUseCase;
 use backend::domain::{
-    BoardOp, BoardRequest, BoardResult, ChatCmd, GenReply, GitOp, SearchMode, SearchResult,
+    BoardOp, BoardRequest, BoardResult, ChatCmd, GenReply, SearchMode, SearchResult,
 };
 use backend::port::inbound::ChatHandling;
 use backend::port::outbound::{BoardOps, Fetcher, Inference, ModelSwitch, Runner, Searcher};
@@ -17,6 +17,31 @@ const MARK_AGENT_ASSIGNED: &str = "agent nightly assigned";
 const MARK_TOOL_OFFER: &str = "TOOL:";
 const MARK_CLASSIFY: &str = "YES/NO classifier";
 const MARK_CRON_SET: &str = "routine set";
+
+/// The bound `nightly` agent: its policy lets the board tools run unasked.
+const NIGHTLY_POLICY: &str =
+    r#"{"mode":"default","allow":["Board","Card","Routine","Search","Fetch"]}"#;
+
+fn nightly_agents() -> backend::port::outbound::MockAgentConfigRepo {
+    let mut agents = backend::port::outbound::MockAgentConfigRepo::new();
+    agents.expect_by_name().returning(|name| {
+        Ok(Some(task_rs::AgentConfigRow {
+            id: 1,
+            name: name.to_string(),
+            model: String::new(),
+            persona: String::new(),
+            prompt: String::new(),
+            output: String::new(),
+            allowed_tools: Vec::new(),
+            receive_images: true,
+            thinking: "off".into(),
+            ctx_limit: 128000,
+            ctx_policy: "warn".into(),
+            permissions: Some(NIGHTLY_POLICY.into()),
+        }))
+    });
+    agents
+}
 
 struct NoSearch;
 impl Searcher for NoSearch {
@@ -40,17 +65,8 @@ impl Runner for NoShell {
     fn write_file(&self, _path: &str, _content: &str) -> Result<(), String> {
         Err("no work tree in test".to_string())
     }
-    fn read_file(&self, _path: &str) -> Result<String, String> {
-        Err("no work tree in test".to_string())
-    }
     fn workspace_root(&self) -> std::path::PathBuf {
         std::path::PathBuf::new()
-    }
-    fn has_git_repo(&self) -> bool {
-        false
-    }
-    fn git(&self, _op: &GitOp) -> Result<String, String> {
-        Err("no work tree in test".to_string())
     }
 }
 
@@ -172,7 +188,7 @@ async fn agent_creates_card_then_assigns_agent() {
         Arc::new(NoModels),
         None,
         Arc::clone(&board) as Arc<dyn BoardOps>,
-        Arc::new(backend::port::outbound::MockAgentConfigRepo::new()),
+        Arc::new(nightly_agents()),
     );
 
     let outcome = use_case
@@ -183,7 +199,7 @@ async fn agent_creates_card_then_assigns_agent() {
             tokenizer: TokKind::Normal,
             think: false,
             board_token: Some("tok".to_string()),
-            agent: None,
+            agent: Some("nightly".to_string()),
             image: None,
             thread_id: None,
             card_id: None,
@@ -214,9 +230,7 @@ async fn agent_creates_card_then_assigns_agent() {
 }
 
 fn auto_card_use_case(board: Arc<dyn BoardOps>) -> ChatUseCase {
-    let mut agents = backend::port::outbound::MockAgentConfigRepo::new();
-    // bound agent is unknown to the repo — tools fail open to the full set
-    agents.expect_by_name().returning(|_| Ok(None));
+    let agents = nightly_agents();
     ChatUseCase::new(
         Arc::new(NoSearch),
         Arc::new(NoFetch),
@@ -312,8 +326,7 @@ async fn scheduled_card_is_not_auto_run() {
     }
 
     let board = Arc::new(RecordingBoard(Mutex::new(Vec::new())));
-    let mut agents = backend::port::outbound::MockAgentConfigRepo::new();
-    agents.expect_by_name().returning(|_| Ok(None));
+    let agents = nightly_agents();
     let use_case = ChatUseCase::new(
         Arc::new(NoSearch),
         Arc::new(NoFetch),
@@ -366,5 +379,42 @@ async fn plain_question_keeps_the_normal_answer() {
     assert!(
         board.0.lock().expect("lock").is_empty(),
         "no board ops for a question"
+    );
+}
+
+#[tokio::test]
+async fn unknown_agent_gets_the_default_policy_and_cannot_create_cards() {
+    let board = Arc::new(RecordingBoard(Mutex::new(Vec::new())));
+    let mut agents = backend::port::outbound::MockAgentConfigRepo::new();
+    agents.expect_by_name().returning(|_| Ok(None));
+    let use_case = ChatUseCase::new(
+        Arc::new(NoSearch),
+        Arc::new(NoFetch),
+        Arc::new(NoShell),
+        Arc::new(BoardFlowEngine),
+        Arc::new(NoModels),
+        None,
+        Arc::clone(&board) as Arc<dyn BoardOps>,
+        Arc::new(agents),
+    );
+    let outcome = use_case
+        .execute(auto_cmd("search donald trump and create that card"))
+        .await
+        .expect("chat must complete");
+    let ops = board.0.lock().expect("lock");
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, BoardOp::CreateCard { .. })),
+        "card creation needs approval under the default policy: {ops:?}"
+    );
+    let refused = outcome
+        .tools
+        .iter()
+        .find(|t| !t.ok)
+        .expect("refused call traced");
+    assert!(
+        refused.summary.contains("needs approval"),
+        "{}",
+        refused.summary
     );
 }

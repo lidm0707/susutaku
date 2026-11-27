@@ -2,11 +2,10 @@
 //! output format) is prepended to the card's title/description and submitted
 //! to the model; the run ledger is merged into the card's agent state.
 //!
-//! Work-tree mode: when the card has an agent, a project with a bound git
-//! repo and a [`WorkTree`] is wired in, the run executes against a real
-//! manager task slot (model edits files via toolcalls), then publishes the
-//! branch and opens a GitHub PR; the terminal output lands on the card as a
-//! comment.
+//! Sandbox mode: when the card has an agent, a pinned sandbox image and a
+//! [`WorkTree`] is wired in, the run executes in a real manager task slot
+//! (the model runs shell commands and writes files via toolcalls); the
+//! terminal output lands on the card as a comment.
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -14,16 +13,13 @@ use std::sync::{Arc, RwLock};
 
 use crate::domain::CancelFlag;
 
-use manager_rs::manager::{Manager, RemoteRepo, TaskOutcome};
+use manager_rs::manager::{Manager, TaskOutcome};
 use task_rs::store::{CardRow, RunRecordNew, StoreError};
-use task_rs::{AgentConfigRow, SkillRow, TaskStatus};
+use task_rs::{AgentConfigRow, Decision, Permissions, SkillRow, TaskStatus};
 
-use crate::domain::{CardMove, GitOp, ToolCall};
-use crate::infra::manager_git::ManagerGit;
-use crate::infra::zai::settings::SettingsState;
+use crate::domain::{CardMove, PermissionGate, ToolCall};
 use crate::port::outbound::{Inference, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
-use manager_rs::git_state::NO_CHANGES;
 
 use super::task::TaskApp;
 
@@ -43,8 +39,8 @@ pub const PROMPT_SKILLS: &str = "\n\nproject skills:\n";
 pub const TEXT_SEP: &str = "\n\n";
 /// Per-skill body cap so a long skill sheet cannot eat the prompt budget.
 pub const MAX_SKILL_CHARS: usize = 6000;
-/// Coding runs need far more turns than chat (clone, explore, edit several
-/// files, verify, commit) — chat's TOOL_ROUNDS_MAX starves them.
+/// Sandbox runs need far more turns than chat (explore, edit several files,
+/// verify) — chat's TOOL_ROUNDS_MAX starves them.
 pub const CARD_TOOL_ROUNDS: usize = 24;
 
 /// Fed back to the model when it offers a tool that does not parse, so the
@@ -72,21 +68,11 @@ pub const TOOL_OUTPUT_MAX: usize = 2000;
 pub const OUTPUT_COMMENT_MAX: usize = 8000;
 pub const SLOT_KEY_SEP: char = manager_rs::manager::TASK_KEY_SEP;
 pub const NOTE_SPAWN_ERR: &str = "work tree spawn failed: ";
-pub const NOTE_PUBLISH_ERR: &str = "publish failed: ";
 pub const NOTE_WRITE_ERR: &str = "file write failed: ";
 pub const NOTE_JOIN: &str = "manager task panicked";
 pub const DENIED_NOTE: &str =
-    "tool denied in a card run: use SHELL, AGENT_RUN, GIT or the coding write_file block";
-pub const NOTE_BRANCH_DENIED: &str = "branch switch denied in a card run: all work stays on the checked-out task branch — the run pushes exactly that branch and opens the PR";
-/// `{branch}` placeholder: names the run's task branch so the model never
-/// invents its own (e.g. `test-push-branch`) and never commits to main.
-pub const BRANCH_RULE: &str = "BRANCH: the task branch `{branch}` is already checked out. Do ALL work on it: never create or switch branches (GIT BRANCH is denied), never commit to main. The run commits, pushes exactly `{branch}` and opens the PR `{pr_base}` <- `{branch}`.\n";
-pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree of the project's git repo (a task branch is checked out). Edit real files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- TOOL: GIT STATUS | DIFF | BRANCH <name> | COMMIT <message> | PUSH <branch> | PR <title>\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nBUDGET: at most 2 exploration rounds (ls/cat/grep). After that you MUST write code — use the coding block to create or edit at least one file EVERY round until the feature is complete. Reading is NOT progress. The run is graded on files changed. When done, reply with a final text summary (no tool line); the run publishes the branch and opens a PR automatically.\n";
-pub const PUBLISH_BRANCH: &str = "\n\nbranch: ";
-pub const PUBLISH_PUSH: &str = "\npush: ";
-pub const PUBLISH_PR: &str = "\npr: ";
-pub const PUBLISH_PR_FAILED: &str = "\npr: failed: ";
-pub const NOTE_NOTHING_PUBLISHED: &str = "run produced no commits — nothing to publish; the agent made no file changes, refine the task description or re-run";
+    "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block";
+pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do the task with real commands and files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nWhen done, reply with a final text summary (no tool line); it is posted to the card together with the terminal output.\n";
 pub const NOTE_EVIDENCE: &str = "\n\nlast reply:\n";
 pub const NOTE_TRANSCRIPT: &str = "\n\nlast steps:\n";
 pub const TRANSCRIPT_TAIL_MAX: usize = 2000;
@@ -128,7 +114,7 @@ async fn log_event(app: &TaskApp, card_id: i64, kind: &str, text: &str) {
 }
 /// Bare verb lines accepted as tool calls when the model skipped the exact
 /// `TOOL: ` prefix (work runs only; chat keeps strict parsing).
-pub const LENIENT_TOOLS: [&str; 4] = ["SHELL", "AGENT_RUN", "GIT", "LSP"];
+pub const LENIENT_TOOLS: [&str; 2] = ["SHELL", "AGENT_RUN"];
 pub const LENIENT_PREFIX: &str = "TOOL: ";
 pub const REMINDER_LABEL: &str = "assistant";
 pub const MALFORMED_LABEL: &str = "malformed";
@@ -137,10 +123,6 @@ pub const MALFORMED_LABEL: &str = "malformed";
 /// line, and each extra nudge is cheaper than a wasted failed run.
 pub const REMINDERS_MAX: usize = 2;
 pub const WORK_REMINDER: &str = "Your reply contained no tool call and no code, so nothing was done. You MUST reply with a line starting exactly `TOOL: ` (e.g. `TOOL: SHELL <cmd>`), or a coding block, to act on the work tree. Plain explanations are NOT accepted before the work is done.";
-pub const PR_BASE: &str = "main";
-pub const TASK_BRANCH_PREFIX: &str = "task/";
-pub const BRANCH_SEP: char = '-';
-pub const COMMIT_PREFIX: &str = "agent task: ";
 pub const PATH_ESCAPE: &str = "path escape rejected: ";
 
 /// Optional work-tree dependency: wraps the manager so card runs execute in
@@ -159,7 +141,6 @@ impl WorkTree {
         agent: &str,
         slot: &str,
         task: &str,
-        repo: RemoteRepo,
         image: Option<String>,
     ) -> Result<PathBuf, String> {
         let (m, agent, slot, task) = (
@@ -169,14 +150,12 @@ impl WorkTree {
             task.to_owned(),
         );
         tokio::task::spawn_blocking(move || {
-            // A card run must start from the bound repo's HEAD with a task
-            // branch; a reused stale tree (seeded before the repo was bound,
-            // or after a failed clone) has no branch and can never publish.
+            // A leftover slot from an earlier run of this card starts fresh.
             if m.snapshot().iter().any(|a| a.agent == slot) {
                 let _ = m.finish(&slot);
             }
             // The manager composes the slot key as agent#task itself.
-            m.spawn_task_with_repo(&agent, &task, &repo, image.as_deref())
+            m.spawn_task(&agent, &task, image.as_deref())
         })
         .await
         .map_err(|_| NOTE_JOIN.to_owned())?
@@ -189,29 +168,6 @@ impl WorkTree {
             .map_err(|_| NOTE_JOIN)?
     }
 
-    pub async fn git(&self, slot: &str, tool: proto_rs::GitTool) -> Result<String, String> {
-        let (m, slot) = (self.manager.clone(), slot.to_owned());
-        tokio::task::spawn_blocking(move || m.git_tool(&slot, &tool))
-            .await
-            .map_err(|_| NOTE_JOIN.to_owned())?
-    }
-
-    pub async fn task_has_commits(&self, slot: &str) -> Result<bool, String> {
-        let (m, slot) = (self.manager.clone(), slot.to_owned());
-        tokio::task::spawn_blocking(move || m.task_has_commits(&slot))
-            .await
-            .map_err(|_| NOTE_JOIN.to_owned())?
-    }
-
-    /// The slot's task branch as recorded at spawn — the single source of
-    /// truth for publish; falls back to the derived name for legacy slots.
-    pub async fn slot_branch(&self, slot: &str) -> Result<Option<String>, String> {
-        let (m, slot) = (self.manager.clone(), slot.to_owned());
-        tokio::task::spawn_blocking(move || m.slot_task_branch(&slot))
-            .await
-            .map_err(|_| NOTE_JOIN.to_owned())?
-    }
-
     pub async fn finish(&self, slot: &str) -> Result<TaskOutcome, String> {
         let (m, slot) = (self.manager.clone(), slot.to_owned());
         tokio::task::spawn_blocking(move || m.finish(&slot))
@@ -220,46 +176,43 @@ impl WorkTree {
     }
 }
 
-/// Repo a work-tree run is bound to, plus the manager slot identity:
-/// slot key `agent#<card_id>`, task string `<card_id>` (branch `task/<id>-<agent>`).
+/// Manager slot identity of a sandbox run: slot key `agent#<card_id>`,
+/// task string `<card_id>`, and the card-pinned sandbox image.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoundRepo {
+pub struct SandboxRun {
     pub slot: String,
     pub agent: String,
     pub task: String,
-    pub url: String,
-    pub token: String,
-    /// Card-pinned sandbox image; None = agent default.
-    pub image: Option<String>,
+    pub image: String,
 }
 
 enum RunMode {
     Text,
-    Work(BoundRepo),
+    Work(SandboxRun),
 }
 
-/// Work-tree mode iff a work tree is wired, the card has an agent and a
-/// project with a bound git repo; otherwise legacy text inference.
+/// Sandbox mode iff a work tree is wired, the card has an agent and a
+/// pinned sandbox image; otherwise text inference.
 fn select_mode(wt: Option<&WorkTree>, card: &CardRow) -> RunMode {
-    let (Some(_), Some(agent), Some(project_id)) =
-        (wt, card.agent_name.as_deref(), card.project_id)
-    else {
+    let (Some(_), Some(agent), Some(image)) = (
+        wt,
+        card.agent_name.as_deref(),
+        card.image
+            .as_deref()
+            .map(str::trim)
+            .filter(|i| !i.is_empty()),
+    ) else {
         return RunMode::Text;
     };
-    match SettingsState::load().git_repo(project_id) {
-        Some(repo) => RunMode::Work(BoundRepo {
-            slot: slot_key(agent, card.id),
-            agent: agent.to_owned(),
-            task: card.id.to_string(),
-            url: repo.url,
-            token: repo.secret.unwrap_or_default(),
-            image: card.image.clone(),
-        }),
-        None => RunMode::Text,
-    }
+    RunMode::Work(SandboxRun {
+        slot: slot_key(agent, card.id),
+        agent: agent.to_owned(),
+        task: card.id.to_string(),
+        image: image.to_owned(),
+    })
 }
 
-/// Manager slot key: one container + one task branch per (agent, card).
+/// Manager slot key: one container per (agent, card).
 pub fn slot_key(agent: &str, card_id: i64) -> String {
     format!("{agent}{SLOT_KEY_SEP}{card_id}")
 }
@@ -361,14 +314,14 @@ pub async fn run_card(
     };
     let record = match select_mode(wt, &card) {
         RunMode::Text => execute(app, engine.as_ref(), engines, &card, &ctx).await,
-        RunMode::Work(bound) => {
+        RunMode::Work(run) => {
             execute_work(
                 app,
                 engine.as_ref(),
                 engines,
                 &card,
                 wt.expect("mode selected with work tree"),
-                bound,
+                run,
                 &ctx,
             )
             .await
@@ -535,15 +488,9 @@ pub fn work_prompt(
     card: &CardRow,
     transcript: &str,
     skills: &[SkillRow],
-    branch: &str,
 ) -> String {
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
-    prompt.push_str(
-        &BRANCH_RULE
-            .replace("{branch}", branch)
-            .replace("{pr_base}", PR_BASE),
-    );
     prompt.push_str(TOOL_HINT);
     prompt.push_str(transcript);
     prompt
@@ -730,7 +677,7 @@ async fn execute_work(
     engines: Option<&dyn ModelEngines>,
     card: &CardRow,
     wt: &WorkTree,
-    bound: BoundRepo,
+    run: SandboxRun,
     ctx: &RunCtx<'_>,
 ) -> RunRecord {
     let agent = card.agent_name.clone().unwrap_or_default();
@@ -741,28 +688,12 @@ async fn execute_work(
         return fail(&agent, NOTE_NO_AGENT);
     };
     let skills = agent_skills(app, &cfg).await;
-    let repo = RemoteRepo {
-        url: bound.url.clone(),
-        token: (!bound.token.is_empty()).then(|| bound.token.clone()),
-    };
+    let policy = cfg.permissions();
     let work_tree = match wt
-        .spawn_task(
-            &bound.agent,
-            &bound.slot,
-            &bound.task,
-            repo,
-            bound.image.clone(),
-        )
+        .spawn_task(&run.agent, &run.slot, &run.task, Some(run.image.clone()))
         .await
     {
         Ok(tree) => tree,
-        Err(e) => return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}")),
-    };
-    // One branch name for the whole run: prompt, push and PR all use the
-    // slot's spawn-time task branch (fallback derives the same name).
-    let branch = match wt.slot_branch(&bound.slot).await {
-        Ok(Some(b)) => b,
-        Ok(None) => task_branch(&bound.agent, &bound.task),
         Err(e) => return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}")),
     };
     let mut transcript = ToolPruner::with_counter(
@@ -780,7 +711,7 @@ async fn execute_work(
             ran_out = false;
             break;
         }
-        let prompt = work_prompt(&cfg, card, &transcript.render(), &skills, &branch);
+        let prompt = work_prompt(&cfg, card, &transcript.render(), &skills);
         let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
             .await
         {
@@ -808,7 +739,7 @@ async fn execute_work(
         match step {
             WorkStep::Tool(call) => {
                 let label = call_label(&call);
-                let out = exec_tool(wt, &bound, &work_tree, call).await;
+                let out = exec_tool(wt, &run, &work_tree, &policy, call).await;
                 append_tool(&mut transcript, &label, &out);
                 log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
                 log_event(app, card.id, RUN_EVENT_OUT, &out).await;
@@ -823,156 +754,28 @@ async fn execute_work(
         }
     }
     let cancelled = ctx.cancel.is_cancelled();
-    let rounds_note = if cancelled {
-        NOTE_RUN_CANCELLED.to_owned()
-    } else if ran_out {
-        NOTE_ROUNDS_OUT.to_owned()
-    } else {
-        String::new()
-    };
-    let publish = if cancelled {
-        Publish::Nothing
-    } else {
-        publish_work(wt, &bound, &branch, &card.title).await
-    };
-    teardown(app, card.id, wt, &bound.slot, &agent).await;
-    match publish {
-        // No commits is a failed run, not a passed one: the card moves to the
-        // failed column so the board never shows a done card without a PR.
-        // The evidence (last reply + tool trace tail) rides along in the
-        // output so the run log shows WHY nothing changed.
-        Publish::Nothing => fail(
+    teardown(app, card.id, wt, &run.slot, &agent).await;
+    if cancelled {
+        return fail(&agent, NOTE_RUN_CANCELLED);
+    }
+    if ran_out {
+        // Out of rounds means the agent never declared itself done: a failed
+        // run, with the transcript tail as evidence of where it got stuck.
+        return fail(
             &agent,
             &format!(
-                "{NOTE_NOTHING_PUBLISHED}{rounds_note}{}{}{NOTE_TRANSCRIPT}{}",
-                NOTE_EVIDENCE,
+                "{NOTE_ROUNDS_OUT}{NOTE_EVIDENCE}{}{NOTE_TRANSCRIPT}{}",
                 truncate(&final_text, TRANSCRIPT_TAIL_MAX),
                 tail(&transcript.render(), TRANSCRIPT_TAIL_MAX)
             ),
-        ),
-        Publish::Failed(e) => fail(&agent, &format!("{NOTE_PUBLISH_ERR}{e}")),
-        Publish::Done(branch, push, pr) => RunRecord {
-            agent,
-            status: RunStatus::Ok,
-            output: Some(format!(
-                "{final_text}{}{rounds_note}",
-                publish_note(&branch, &push, &pr)
-            )),
-            finished_at: now_iso(),
-        },
+        );
     }
-}
-
-/// Outcome of publishing a run's work.
-enum Publish {
-    /// No file changes — nothing to commit, push or open a PR for.
-    Nothing,
-    /// Branch name, push output, PR output (or the PR failure reason).
-    Done(String, String, String),
-    /// A hard failure (diff/commit/push step) — the run failed.
-    Failed(String),
-}
-
-/// Commit the pending work, push the task branch, open the PR against
-/// [`PR_BASE`]. Ships both committed AND uncommitted work: dirty edits are
-/// committed here so an agent that edited but never ran GIT COMMIT still
-/// lands a PR. The branch is [`WorkTree::slot_branch`] — recorded at spawn —
-/// and is first reconciled to HEAD, so commits the agent stranded on another
-/// branch (e.g. a self-invented `test-push-branch`) land on the task branch
-/// before push and PR. A PR failure does not fail the run: the branch is
-/// already on the remote and review can happen there.
-async fn publish_work(wt: &WorkTree, bound: &BoundRepo, branch: &str, title: &str) -> Publish {
-    let diff = match ManagerGit::to_proto(&GitOp::Diff) {
-        Ok(tool) => wt.git(&bound.slot, tool).await,
-        Err(e) => return Publish::Failed(e),
-    };
-    let dirty = match diff {
-        Ok(d) => diff_is_dirty(&d),
-        Err(e) => return Publish::Failed(e),
-    };
-    if dirty {
-        // The commit script is a no-op when nothing is staged, so this is
-        // safe even on a racy tree.
-        let commit = ManagerGit::to_proto(&GitOp::Commit {
-            message: format!("{COMMIT_PREFIX}{title}"),
-        });
-        if let Err(e) = match commit {
-            Ok(tool) => wt.git(&bound.slot, tool).await,
-            Err(e) => return Publish::Failed(e),
-        } {
-            return Publish::Failed(format!("commit: {e}"));
-        }
+    RunRecord {
+        agent,
+        status: RunStatus::Ok,
+        output: Some(final_text),
+        finished_at: now_iso(),
     }
-    // Gate AFTER the commit: push needs at least one commit past the spawn
-    // HEAD, else the remote branch would point at main and every PR would
-    // die with "No commits between main and <branch>".
-    let has = match wt.task_has_commits(&bound.slot).await {
-        Ok(v) => v,
-        Err(e) => return Publish::Failed(e),
-    };
-    if !has {
-        return Publish::Nothing;
-    }
-    let reconcile = proto_rs::GitTool::TaskBranch {
-        name: branch.to_owned(),
-    };
-    if let Err(e) = wt.git(&bound.slot, reconcile).await {
-        return Publish::Failed(format!("task branch: {e}"));
-    }
-    let push = ManagerGit::to_proto(&GitOp::Push {
-        branch: branch.to_owned(),
-        url: Some(bound.url.clone()),
-        token: (!bound.token.is_empty()).then(|| bound.token.clone()),
-    });
-    let push_out = match push {
-        Ok(tool) => wt.git(&bound.slot, tool).await,
-        Err(e) => return Publish::Failed(format!("push: {e}")),
-    };
-    let push = match push_out {
-        Ok(out) => out,
-        Err(e) => return Publish::Failed(format!("push: {e}")),
-    };
-    let pr = match ManagerGit::to_proto(&GitOp::PullRequest {
-        title: branch.to_owned(),
-        head: branch.to_owned(),
-        base: PR_BASE.to_owned(),
-        url: Some(bound.url.clone()),
-        token: (!bound.token.is_empty()).then(|| bound.token.clone()),
-    }) {
-        Ok(tool) => wt.git(&bound.slot, tool).await,
-        Err(e) => return Publish::Done(branch.to_owned(), push, format!("failed: {e}")),
-    };
-    match pr {
-        Ok(out) => Publish::Done(branch.to_owned(), push, out),
-        Err(e) => Publish::Done(branch.to_owned(), push, format!("failed: {e}")),
-    }
-}
-
-/// The manager's task branch name: task/<task>-<agent>, sanitized.
-pub fn task_branch(agent: &str, task: &str) -> String {
-    let clean = |s: &str| -> String {
-        s.chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '-' || c == '_' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
-    format!(
-        "{TASK_BRANCH_PREFIX}{}{BRANCH_SEP}{}",
-        clean(task),
-        clean(agent)
-    )
-}
-
-fn publish_note(branch: &str, push: &str, pr: &str) -> String {
-    format!(
-        "{PUBLISH_BRANCH}{branch}{PUBLISH_PUSH}{push}{PUBLISH_PR}{}",
-        pr.trim()
-    )
 }
 
 /// Snapshot run progress into the card state so the UI can show what the
@@ -1015,8 +818,7 @@ async fn write_progress(app: &TaskApp, card_id: i64, progress: serde_json::Value
 }
 
 /// Posts the run's terminal output (result + transcript tail) to the card as
-/// a comment, then tears the slot down. Runs on every work-tree exit path,
-/// publish success or not.
+/// a comment, then tears the slot down. Runs on every sandbox exit path.
 async fn teardown(app: &TaskApp, card_id: i64, wt: &WorkTree, slot: &str, agent: &str) {
     match wt.finish(slot).await {
         Ok(out) => {
@@ -1063,7 +865,6 @@ fn call_label(call: &ToolCall) -> String {
     match call {
         ToolCall::Shell(cmd) => format!("SHELL {cmd}"),
         ToolCall::AgentRun { cmd, .. } => format!("AGENT_RUN {cmd}"),
-        ToolCall::Git { op, .. } => format!("GIT {op:?}"),
         ToolCall::Coding { path, .. } => format!("CODING {path}"),
         other => format!("{other:?}"),
     }
@@ -1107,13 +908,6 @@ pub fn tail(s: &str, max: usize) -> String {
         return s.to_owned();
     }
     chars[chars.len() - max..].iter().collect()
-}
-
-/// Whether a GIT DIFF output carries real work: the tool renders an empty
-/// patch as the [`NO_CHANGES`] placeholder, which is clean, not content.
-pub fn diff_is_dirty(diff_out: &str) -> bool {
-    let t = diff_out.trim();
-    !t.is_empty() && t != NO_CHANGES
 }
 
 /// Recovery for models that drop the `TOOL: ` prefix: the first line that
@@ -1181,20 +975,28 @@ fn fenced_shell_line(reply: &str) -> Option<String> {
     None
 }
 
-async fn exec_tool(wt: &WorkTree, bound: &BoundRepo, work_tree: &Path, call: ToolCall) -> String {
+/// Runs one model tool call in the slot — after the permission gate. Card
+/// runs are unattended: bypass mode never applies and an "ask" verdict
+/// means the call is not run.
+async fn exec_tool(
+    wt: &WorkTree,
+    run: &SandboxRun,
+    work_tree: &Path,
+    policy: &Permissions,
+    call: ToolCall,
+) -> String {
+    // AGENT_RUN in a card run is an alias of the in-tree shell: judge it as
+    // the shell command it actually runs.
+    let call = match call {
+        ToolCall::AgentRun { cmd, .. } => ToolCall::Shell(cmd),
+        other => other,
+    };
+    let verdict = PermissionGate::check(policy, &call, true);
+    if verdict.decision != Decision::Allow {
+        return PermissionGate::note(&verdict);
+    }
     match call {
-        ToolCall::Shell(cmd) => tool_out(wt.run(&bound.slot, &cmd).await),
-        ToolCall::AgentRun { cmd, .. } => tool_out(wt.run(&bound.slot, &cmd).await),
-        // Branch moves are publish-automation territory: a model-invented
-        // branch strands commits off the task branch and dead-ends the PR.
-        ToolCall::Git {
-            op: GitOp::Branch { .. },
-            ..
-        } => NOTE_BRANCH_DENIED.to_owned(),
-        ToolCall::Git { op, .. } => match ManagerGit::to_proto(&bind_op(op, bound)) {
-            Ok(tool) => tool_out(wt.git(&bound.slot, tool).await),
-            Err(e) => e,
-        },
+        ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd).await),
         ToolCall::Coding { path, code } => match resolve_in_tree(work_tree, &path) {
             Ok(target) => match write_new_file(&target, &code).await {
                 Ok(()) => "file written".to_owned(),
@@ -1231,41 +1033,4 @@ pub fn resolve_in_tree(root: &Path, rel: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(target)
-}
-
-/// Fills url-less clone/push/pr ops with the bound repo, like chat does.
-pub fn bind_op(op: GitOp, bound: &BoundRepo) -> GitOp {
-    let token = |t: Option<String>| {
-        t.filter(|s| !s.is_empty())
-            .or_else(|| (!bound.token.is_empty()).then(|| bound.token.clone()))
-    };
-    match op {
-        GitOp::Clone { url, token: t } => GitOp::Clone {
-            url: Some(url.unwrap_or_else(|| bound.url.clone())),
-            token: token(t),
-        },
-        GitOp::Push {
-            branch,
-            url,
-            token: t,
-        } => GitOp::Push {
-            branch,
-            url: Some(url.unwrap_or_else(|| bound.url.clone())),
-            token: token(t),
-        },
-        GitOp::PullRequest {
-            title,
-            head,
-            base,
-            url,
-            token: t,
-        } => GitOp::PullRequest {
-            title,
-            head,
-            base,
-            url: Some(url.unwrap_or_else(|| bound.url.clone())),
-            token: token(t),
-        },
-        other => other,
-    }
 }

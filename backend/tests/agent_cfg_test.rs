@@ -26,6 +26,7 @@ async fn agent_crud() {
         thinking: "off".into(),
         ctx_limit: 32000,
         ctx_policy: "compact".into(),
+        permissions: Some(r#"{"mode":"default","allow":["Search"]}"#.into()),
     };
     let id = store.create_agent(&cfg).await.expect("create agent");
     assert!(matches!(
@@ -48,6 +49,7 @@ async fn agent_crud() {
     assert_eq!(by_name.id, id);
     assert_eq!(by_name.ctx_limit, 32000);
     assert_eq!(by_name.ctx_policy, "compact");
+    assert_eq!(by_name.permissions().allow.len(), 1);
 
     store
         .update_agent(AgentConfigUpdate {
@@ -62,6 +64,7 @@ async fn agent_crud() {
             thinking: "high",
             ctx_limit: 64000,
             ctx_policy: "new_thread",
+            permissions: r#"{"mode":"plan"}"#,
         })
         .await
         .expect("update agent");
@@ -74,6 +77,7 @@ async fn agent_crud() {
     assert_eq!(cleared.think_level(), task_rs::ThinkLevel::High);
     assert_eq!(cleared.ctx_limit, 64000);
     assert_eq!(cleared.ctx_policy, "new_thread");
+    assert_eq!(cleared.permissions().mode, task_rs::PermissionMode::Plan);
     assert!(matches!(
         store
             .update_agent(AgentConfigUpdate {
@@ -88,6 +92,7 @@ async fn agent_crud() {
                 thinking: "off",
                 ctx_limit: 128000,
                 ctx_policy: "compact",
+                permissions: "",
             })
             .await,
         Err(StoreError::NoSuchAgent)

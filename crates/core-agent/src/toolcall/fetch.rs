@@ -12,7 +12,10 @@ pub fn fetch(url: &str) -> Result<String, String> {
     if !url.starts_with(HTTP_PREFIX) && !url.starts_with(HTTPS_PREFIX) {
         return Err("only http(s) urls are supported".to_string());
     }
-    let body = crate::toolcall::http()
+    if url_host(url).is_none_or(|h| crate::toolcall::net_guard::host_blocked(&h)) {
+        return Err(crate::toolcall::net_guard::BLOCKED_MESSAGE.to_string());
+    }
+    let body = crate::toolcall::public_http()
         .get(url)
         .set("User-Agent", USER_AGENT)
         .call()
@@ -20,6 +23,19 @@ pub fn fetch(url: &str) -> Result<String, String> {
         .into_string()
         .map_err(|e| e.to_string())?;
     Ok(to_text(&body))
+}
+
+/// Host of an http(s) URL: lower-case, no userinfo, port or brackets.
+pub fn url_host(url: &str) -> Option<String> {
+    let rest = url.trim().split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = match host_port.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host_port.split(':').next().unwrap_or_default(),
+    };
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
 }
 
 /// Reduce HTML to plain text: drop script/style, strip tags, unescape, collapse.

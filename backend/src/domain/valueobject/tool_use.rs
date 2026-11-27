@@ -111,6 +111,17 @@ impl ToolUse {
     }
 
     /// A call the tool allow-list refused.
+    /// A call the permission gate did not let run; `note` says why.
+    pub fn refused(kind: ToolKind, input: &str, note: &str) -> Self {
+        Self {
+            kind,
+            input: input.chars().take(TOOL_SUMMARY_MAX).collect(),
+            ok: false,
+            summary: note.chars().take(TOOL_SUMMARY_MAX).collect(),
+            artifacts: Vec::new(),
+        }
+    }
+
     pub fn denied(kind: ToolKind, input: &str) -> Self {
         Self {
             kind,
