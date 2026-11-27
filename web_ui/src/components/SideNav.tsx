@@ -14,6 +14,7 @@ import {
   MessageSquareText,
   Paperclip,
   Gauge,
+  ShieldAlert,
 } from "lucide-react";
 import { use_workspaces } from "./WorkspaceContext.tsx";
 import {
@@ -36,6 +37,7 @@ import { SandboxMonitorOverlay, type SandboxMonitorTarget } from "./SandboxMonit
 import { toast } from "../ui/Toast.js";
 import { use_projects } from "./ProjectContext.tsx";
 import QuotaBoard from "./QuotaBoard.tsx";
+import ApprovalsInbox, { use_inbox } from "./ApprovalsInbox.tsx";
 
 const ITEMS = [
   { to: "/task", title: "task", Icon: KanbanSquare },
@@ -105,6 +107,8 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
   const [logs_agent, set_logs_agent] = useState<string | null>(null);
   const [activity_open, set_activity_open] = useState(false);
   const [quota_open, set_quota_open] = useState(false);
+  const [inbox_open, set_inbox_open] = useState(false);
+  const [inbox, refresh_inbox] = use_inbox();
   const [latest_activity, set_latest_activity] = useState(0);
   const [seen_activity, set_seen_activity] = useState(read_seen_activity_id);
   const has_new_activity = latest_activity > seen_activity;
@@ -190,6 +194,17 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
         </button>
         <button
           type="button"
+          className={`chat-dock-btn inbox-dock-btn ${inbox.length > 0 ? "waiting" : ""}`}
+          onClick={() => set_inbox_open(true)}
+          title={inbox.length > 0 ? `${inbox.length} waiting on you` : "nothing waiting on you"}
+          aria-label={`approvals inbox, ${inbox.length} waiting`}
+          aria-haspopup="dialog"
+        >
+          <ShieldAlert size={16} />
+          {inbox.length > 0 && <span className="inbox-count">{inbox.length}</span>}
+        </button>
+        <button
+          type="button"
           className={`chat-dock-btn ${chat_open ? "active" : ""}`}
           onClick={on_chat}
           title="chat"
@@ -247,6 +262,12 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
       <SandboxMonitorOverlay target={monitor} on_close={() => set_monitor(null)} />
 
       <ActivityModal open={activity_open} on_close={() => set_activity_open(false)} />
+      <ApprovalsInbox
+        open={inbox_open}
+        on_close={() => set_inbox_open(false)}
+        items={inbox}
+        refresh={refresh_inbox}
+      />
     </nav>
   );
 }

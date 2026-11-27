@@ -165,6 +165,9 @@ test.describe("chat against the mock model (backend in container)", () => {
     await expect(prompt.getByRole("button", { name: /Always allow/ })).toContainText(
       `Shell(echo ${TOOL_OUTPUT})`,
     );
+    // the dock's "waiting on you" badge counts the parked call
+    await expect(page.locator(".inbox-count")).toHaveText("1", { timeout: CHAT_TIMEOUT_MS });
+    await expect(prompt).toContainText("No rule allows Shell");
     await prompt.getByRole("button", { name: "Deny" }).click();
     await expect(prompt).toBeHidden();
 

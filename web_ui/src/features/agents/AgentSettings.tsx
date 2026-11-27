@@ -39,6 +39,9 @@ import {
   update_skill,
   type Agent,
   type AgentPermissions,
+  type PermissionVerdict,
+  type RuleError,
+  check_permissions,
   type ChatReply,
   type ModelInfo,
   type RenderedPrompt,
@@ -103,6 +106,57 @@ const PERM_LIST_LABELS = {
   deny: "deny — never runs (wins over allow)",
 } as const;
 
+/// Starting points so a new agent never begins from blank boxes.
+const PERMISSION_PRESETS: {
+  name: string;
+  hint: string;
+  mode: AgentPermissions["mode"];
+  allow: string[];
+  ask: string[];
+  deny: string[];
+}[] = [
+  {
+    name: "read-only",
+    hint: "search and read the board; nothing else",
+    mode: "plan",
+    allow: ["Search", "Board"],
+    ask: [],
+    deny: [],
+  },
+  {
+    name: "researcher",
+    hint: "search, read pages, manage cards; no shell or file writes",
+    mode: "default",
+    allow: ["Search", "Board", "Fetch", "Card", "Routine"],
+    ask: [],
+    deny: ["Shell", "Coding"],
+  },
+  {
+    name: "coder",
+    hint: "edit files, build/test, install deps; asks before pushing",
+    mode: "acceptEdits",
+    allow: ["Search", "Board", "Shell(cargo *)", "Shell(npm *)", "Shell(git status*)", "Shell(git diff*)", "Network"],
+    ask: ["Shell(git push*)"],
+    deny: ["Shell(rm -rf *)", "Coding(*.env)"],
+  },
+];
+
+/// Tools the "test a command" box can try.
+const PROBE_TOOLS = ["Shell", "Fetch", "Coding", "Search", "Board", "Card", "Routine", "Agent", "Network"] as const;
+const PROBE_PLACEHOLDER: Record<(typeof PROBE_TOOLS)[number], string> = {
+  Shell: "cargo test --all",
+  Fetch: "https://docs.rs/serde",
+  Coding: "src/main.rs",
+  Search: "rust async runtime",
+  Board: "BOARD_LIST",
+  Card: "CARD_RUN",
+  Routine: "CARD_ROUTINE",
+  Agent: "builder",
+  Network: "(no input)",
+};
+/// Wait this long after typing before validating the rules.
+const PERM_CHECK_DEBOUNCE_MS = 300;
+
 /// One rule per line in the form; empty lines dropped.
 function rule_lines(text: string): string[] {
   return text
@@ -131,6 +185,48 @@ export default function AgentSettings() {
   const [zaiModels, setZaiModels] = useState<ZaiModel[]>([]);
   const [selected, setSelected] = useState<number | "new" | null>(null);
   const [fields, setFields] = useState<Fields>(EMPTY);
+  const [permErrors, setPermErrors] = useState<RuleError[]>([]);
+  const [probeTool, setProbeTool] = useState<(typeof PROBE_TOOLS)[number]>("Shell");
+  const [probeSubject, setProbeSubject] = useState("");
+  const [probeVerdict, setProbeVerdict] = useState<PermissionVerdict | null>(null);
+
+  function perm_doc(): AgentPermissions {
+    return {
+      mode: fields.perm_mode as AgentPermissions["mode"],
+      allow: rule_lines(fields.perm_allow),
+      ask: rule_lines(fields.perm_ask),
+      deny: rule_lines(fields.perm_deny),
+    };
+  }
+
+  // Live validation: the backend parses the rules (one source of truth) and
+  // reports every bad line, shown right under its box.
+  useEffect(() => {
+    setProbeVerdict(null);
+    const t = window.setTimeout(() => {
+      check_permissions(perm_doc())
+        .then((r) => setPermErrors(r.errors))
+        .catch(() => setPermErrors([]));
+    }, PERM_CHECK_DEBOUNCE_MS);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fields.perm_mode, fields.perm_allow, fields.perm_ask, fields.perm_deny]);
+
+  async function test_probe() {
+    const r = await check_permissions(perm_doc(), { tool: probeTool, subject: probeSubject }).catch(() => null);
+    setProbeVerdict(r?.verdict ?? null);
+    if (r) setPermErrors(r.errors);
+  }
+
+  function apply_preset(p: (typeof PERMISSION_PRESETS)[number]) {
+    setFields({
+      ...fields,
+      perm_mode: p.mode,
+      perm_allow: p.allow.join("\n"),
+      perm_ask: p.ask.join("\n"),
+      perm_deny: p.deny.join("\n"),
+    });
+  }
   const [, setError] = useState("");
   const [status, setStatus] = useState("");
   const [message, setMessage] = useState("");
@@ -385,12 +481,7 @@ export default function AgentSettings() {
       thinking: fields.thinking,
       ctx_limit: fields.ctx_limit,
       ctx_policy: fields.ctx_policy,
-      permissions: {
-        mode: fields.perm_mode as AgentPermissions["mode"],
-        allow: rule_lines(fields.perm_allow),
-        ask: rule_lines(fields.perm_ask),
-        deny: rule_lines(fields.perm_deny),
-      },
+      permissions: perm_doc(),
     };
     setError("");
     try {
@@ -621,6 +712,14 @@ export default function AgentSettings() {
               <p className="agent-tool-hint">none checked = all tools allowed</p>
             </Field>
             <Field label="permissions" icon={<ShieldCheck size={12} />}>
+              <div className="perm-presets" role="group" aria-label="permission presets">
+                <span>start from</span>
+                {PERMISSION_PRESETS.map((p) => (
+                  <button key={p.name} type="button" title={p.hint} onClick={() => apply_preset(p)}>
+                    {p.name}
+                  </button>
+                ))}
+              </div>
               <div className="select-wrap">
                 <Select
                   aria-label="permission mode"
@@ -645,9 +744,57 @@ export default function AgentSettings() {
                     rows={Math.max(PERM_RULE_ROWS, fields[`perm_${kind}`].split("\n").length)}
                     spellCheck={false}
                     placeholder="one rule per line, e.g. Shell(cargo test*) · Fetch(domain:github.com)"
+                    aria-invalid={permErrors.some((e) => e.list === kind)}
                   />
+                  {permErrors
+                    .filter((e) => e.list === kind)
+                    .map((e) => (
+                      <span key={e.index} className="perm-error" role="alert">
+                        {e.message}
+                      </span>
+                    ))}
                 </label>
               ))}
+              <div className="perm-probe" role="group" aria-label="check a call">
+                <span>check a call</span>
+                <Select
+                  aria-label="tool to test"
+                  value={probeTool}
+                  onChange={(e) => {
+                    setProbeTool(e.target.value as (typeof PROBE_TOOLS)[number]);
+                    setProbeVerdict(null);
+                  }}
+                >
+                  {PROBE_TOOLS.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </Select>
+                <TextInput
+                  aria-label="call to test"
+                  value={probeSubject}
+                  onChange={(e) => {
+                    setProbeSubject(e.target.value);
+                    setProbeVerdict(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void test_probe();
+                    }
+                  }}
+                  placeholder={PROBE_PLACEHOLDER[probeTool]}
+                />
+                <button type="button" onClick={() => void test_probe()} disabled={permErrors.length > 0}>
+                  check
+                </button>
+              </div>
+              {probeVerdict && (
+                <p className={`perm-verdict perm-${probeVerdict.decision}`} role="status">
+                  <strong>{probeVerdict.decision}</strong> — {probeVerdict.why}
+                </p>
+              )}
               <p className="agent-tool-hint">
                 deny wins, then ask, then allow; unmatched calls follow the mode. Scheduled runs never bypass.
                 Add <code>Network</code> to allow to give sandbox card runs internet access (off otherwise).

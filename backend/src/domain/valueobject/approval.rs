@@ -12,6 +12,9 @@ pub struct PendingCall {
     pub subject: String,
     /// The rule or mode that asked (`mode:default`, `Shell(git *)`).
     pub reason: String,
+    /// The same, in plain words for the person answering.
+    #[serde(default)]
+    pub why: String,
     /// Rule text "Always allow" saves; `None` = only "Allow once" is safe.
     pub suggested_rule: Option<String>,
     /// Agent whose policy asked; the rule is saved on it.

@@ -398,6 +398,8 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/attachments/file", get(serve_attachment))
         .route("/api/agents", get(list_agents).post(create_agent))
         .route("/api/approvals", get(list_approvals))
+        .route("/api/approvals/inbox", get(approvals_inbox))
+        .route("/api/permissions/check", post(check_permissions))
         .route("/api/approvals/{id}", post(answer_approval))
         .route("/api/tasks/{id}/approval", post(answer_card_approval))
         .route(
@@ -3077,6 +3079,114 @@ struct ApprovalAnswerRequest {
     /// Rule to save for "always"; defaults to the suggested rule.
     #[serde(default)]
     rule: Option<String>,
+}
+
+/// One entry of the approvals inbox: a live chat call or a parked card run.
+#[derive(Serialize, utoipa::ToSchema)]
+struct InboxItem {
+    /// `chat` (answer via /api/approvals/{id}) or `card` (via
+    /// /api/tasks/{card_id}/approval).
+    kind: &'static str,
+    /// Chat approval id; empty for cards.
+    id: String,
+    card_id: Option<i64>,
+    /// Card title, or "chat with <agent>".
+    title: String,
+    #[schema(value_type = Object)]
+    call: crate::domain::PendingCall,
+}
+
+const INBOX_KIND_CHAT: &str = "chat";
+const INBOX_KIND_CARD: &str = "card";
+
+/// Everything waiting on a human: live chat approvals first (they time
+/// out), then cards parked in review.
+async fn approvals_inbox(
+    State(state): State<TaskStore>,
+    user: AuthUser,
+) -> Result<Json<Vec<InboxItem>>, ApiError> {
+    require_edit(&user)?;
+    let mut items: Vec<InboxItem> = crate::app::approval::global()
+        .list()
+        .into_iter()
+        .map(|ev| InboxItem {
+            kind: INBOX_KIND_CHAT,
+            title: format!(
+                "chat with {}",
+                ev.call.agent.as_deref().unwrap_or("an agent")
+            ),
+            id: ev.id,
+            card_id: None,
+            call: ev.call,
+        })
+        .collect();
+    let cards = state.app.cards.list(None).await.map_err(task_err)?;
+    items.extend(cards.into_iter().filter_map(|card| {
+        let call = crate::app::card_run::pending_approval(&card)?;
+        Some(InboxItem {
+            kind: INBOX_KIND_CARD,
+            id: String::new(),
+            card_id: Some(card.id),
+            title: card.title,
+            call,
+        })
+    }));
+    Ok(Json(items))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct PermissionProbe {
+    tool: String,
+    subject: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct PermissionCheckRequest {
+    #[schema(value_type = Object)]
+    permissions: task_rs::PermissionsDoc,
+    #[serde(default)]
+    probe: Option<PermissionProbe>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct PermissionVerdictDto {
+    decision: &'static str,
+    reason: String,
+    why: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct PermissionCheckReply {
+    /// Every bad line (empty = valid).
+    #[schema(value_type = Vec<Object>)]
+    errors: Vec<task_rs::permission::RuleError>,
+    /// What the policy would do with the probe (valid policies only).
+    verdict: Option<PermissionVerdictDto>,
+}
+
+/// Validate a policy draft and optionally try one call against it — the
+/// agent form's inline errors and "test a command" box. Nothing is saved.
+async fn check_permissions(
+    _user: AuthUser,
+    Json(req): Json<PermissionCheckRequest>,
+) -> Result<Json<PermissionCheckReply>, ApiError> {
+    let errors = task_rs::permission::validate_doc(&req.permissions);
+    let verdict = match (&req.probe, errors.is_empty()) {
+        (Some(probe), true) => {
+            let tool = task_rs::PermTool::parse(&probe.tool)
+                .ok_or_else(|| ApiError::bad_request(format!("unknown tool {:?}", probe.tool)))?;
+            let policy =
+                task_rs::Permissions::from_doc(&req.permissions).map_err(ApiError::bad_request)?;
+            let v = crate::domain::PermissionGate::check_raw(&policy, tool, &probe.subject, false);
+            Some(PermissionVerdictDto {
+                decision: v.decision.as_str(),
+                why: crate::domain::PermissionGate::why(&v, tool),
+                reason: v.reason,
+            })
+        }
+        _ => None,
+    };
+    Ok(Json(PermissionCheckReply { errors, verdict }))
 }
 
 /// Tool calls waiting for a human answer in live chat turns.

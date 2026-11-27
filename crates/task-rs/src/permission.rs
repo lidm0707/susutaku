@@ -555,3 +555,98 @@ impl Rule {
         verdict.decision == Decision::Allow && verdict.reason == self.text()
     }
 }
+
+/// One invalid entry in a policy document, for inline form errors.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleError {
+    /// `mode`, `allow`, `ask` or `deny`.
+    pub list: String,
+    /// Line index within the list (0 for `mode`).
+    pub index: usize,
+    pub message: String,
+}
+
+pub const LIST_MODE: &str = "mode";
+pub const LIST_ALLOW: &str = "allow";
+pub const LIST_ASK: &str = "ask";
+pub const LIST_DENY: &str = "deny";
+
+/// Every problem in `doc` at once (unlike [`Permissions::from_doc`], which
+/// stops at the first), so the editor can mark each bad line.
+pub fn validate_doc(doc: &PermissionsDoc) -> Vec<RuleError> {
+    let mut errors = Vec::new();
+    if !doc.mode.trim().is_empty() && PermissionMode::parse(&doc.mode).is_none() {
+        errors.push(RuleError {
+            list: LIST_MODE.to_owned(),
+            index: 0,
+            message: format!(
+                "unknown mode {:?} (use {})",
+                doc.mode,
+                PermissionMode::ALL.map(|m| m.as_str()).join("|")
+            ),
+        });
+    }
+    for (list, rules) in [
+        (LIST_ALLOW, &doc.allow),
+        (LIST_ASK, &doc.ask),
+        (LIST_DENY, &doc.deny),
+    ] {
+        for (index, text) in rules.iter().enumerate() {
+            if let Err(message) = Rule::parse(text) {
+                errors.push(RuleError {
+                    list: list.to_owned(),
+                    index,
+                    message,
+                });
+            }
+        }
+    }
+    errors
+}
+
+/// Reason prefixes set outside the policy (by the backend gate / a human).
+const HARD_PREFIX: &str = "hard:";
+const HARD_INTERNAL: &str = "hard:internal-address";
+const HARD_SCHEME: &str = "hard:non-http-url";
+const HARD_PATH: &str = "hard:path-escape";
+const USER_DENIED: &str = "user:denied";
+const USER_TIMEOUT: &str = "user:timeout";
+const USER_ALLOWED: &str = "user:allowed";
+const MODE_PREFIX: &str = "mode:";
+
+/// The verdict in plain words, for people: why a call runs, asks or is
+/// blocked. `reason` is a [`Verdict::reason`] (rule text, `mode:<mode>`, or
+/// a `hard:` / `user:` marker).
+pub fn explain(decision: Decision, reason: &str, tool: PermTool) -> String {
+    let t = tool.as_str();
+    match reason {
+        HARD_INTERNAL => {
+            "Agents may never reach internal, private or cloud-metadata addresses.".to_owned()
+        }
+        HARD_SCHEME => "Only http(s) URLs can be fetched.".to_owned(),
+        HARD_PATH => "Files can only be written inside the agent's work tree.".to_owned(),
+        USER_DENIED => "You denied this call.".to_owned(),
+        USER_TIMEOUT => "Nobody answered in time, so it did not run.".to_owned(),
+        USER_ALLOWED => "You approved this call.".to_owned(),
+        r if r.starts_with(HARD_PREFIX) => "Blocked by a built-in safety rule.".to_owned(),
+        r => match (
+            r.strip_prefix(MODE_PREFIX).and_then(PermissionMode::parse),
+            decision,
+        ) {
+            (Some(PermissionMode::Plan), Decision::Deny) => {
+                format!("Plan mode: this agent may only read, so {t} is blocked.")
+            }
+            (Some(_), Decision::Ask) if tool == PermTool::Network => {
+                "Sandbox internet needs an explicit `Network` allow rule.".to_owned()
+            }
+            (Some(_), Decision::Ask) => {
+                format!("No rule allows {t} for this agent yet, so it asks first.")
+            }
+            (Some(_), Decision::Allow) => format!("{t} is read-only, so it runs without asking."),
+            (Some(_), Decision::Deny) => format!("{t} is not allowed for this agent."),
+            (None, Decision::Ask) => format!("It matches the ask rule {r}, which always asks."),
+            (None, Decision::Allow) => format!("Allowed by the rule {r}."),
+            (None, Decision::Deny) => format!("Blocked by the deny rule {r}."),
+        },
+    }
+}

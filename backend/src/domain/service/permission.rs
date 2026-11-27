@@ -4,7 +4,7 @@
 //! (`task_rs::Permissions`: deny wins, then ask, then allow, then the mode).
 
 use core_agent::toolcall::net_guard;
-use task_rs::permission::{suggest_rule, url_host};
+use task_rs::permission::{explain, suggest_rule, url_host};
 use task_rs::{Decision, PermRequest, PermTool, Permissions, Verdict};
 
 use crate::domain::{ApprovalAnswer, PendingCall, ToolCall, ToolKind, ToolSet};
@@ -45,7 +45,18 @@ impl PermissionGate {
     /// bypass mode never applies.
     pub fn check(policy: &Permissions, call: &ToolCall, unattended: bool) -> Verdict {
         let (tool, subject) = Self::request(call);
-        if let Some(reason) = Self::hard_deny(tool, &subject) {
+        Self::check_raw(policy, tool, &subject, unattended)
+    }
+
+    /// Same as [`check`](Self::check) for a bare tool + subject — the policy
+    /// editor's "test a command" box uses it.
+    pub fn check_raw(
+        policy: &Permissions,
+        tool: PermTool,
+        subject: &str,
+        unattended: bool,
+    ) -> Verdict {
+        if let Some(reason) = Self::hard_deny(tool, subject) {
             return Verdict {
                 decision: Decision::Deny,
                 reason: reason.to_owned(),
@@ -53,9 +64,14 @@ impl PermissionGate {
         }
         policy.decide(&PermRequest {
             tool,
-            subject: &subject,
+            subject,
             unattended,
         })
+    }
+
+    /// The verdict in plain words.
+    pub fn why(verdict: &Verdict, tool: PermTool) -> String {
+        explain(verdict.decision, &verdict.reason, tool)
     }
 
     /// Shorthand: may this call run without asking?
@@ -80,6 +96,7 @@ impl PermissionGate {
         PendingCall {
             tool: tool.as_str().to_owned(),
             suggested_rule: suggest_rule(tool, &subject).map(|r| r.text()),
+            why: explain(verdict.decision, &verdict.reason, tool),
             subject,
             reason: verdict.reason.clone(),
             agent: agent

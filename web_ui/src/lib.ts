@@ -688,6 +688,8 @@ export interface PendingCall {
   subject: string;
   /// The rule or mode that asked, e.g. "mode:default".
   reason: string;
+  /// The same in plain words.
+  why?: string;
   /// Rule "Always allow" saves; null = only allow once is safe.
   suggested_rule: string | null;
   agent: string | null;
@@ -710,6 +712,50 @@ export async function list_approvals(): Promise<{ id: string; call: PendingCall 
   if (!res.ok) return [];
   const rows = (await res.json()) as (PendingCall & { id: string })[];
   return rows.map(({ id, ...call }) => ({ id, call }));
+}
+
+/// One thing waiting on the user: a live chat call or a parked card run.
+export interface InboxItem {
+  kind: "chat" | "card";
+  /// chat approval id ("" for cards)
+  id: string;
+  card_id: number | null;
+  title: string;
+  call: PendingCall;
+}
+
+/// Everything waiting on the user (editor+). Silent: polled by the dock.
+export async function fetch_inbox(): Promise<InboxItem[]> {
+  return (await api("/api/approvals/inbox", {}, true)).json();
+}
+
+export interface RuleError {
+  list: "mode" | "allow" | "ask" | "deny";
+  index: number;
+  message: string;
+}
+
+export interface PermissionVerdict {
+  decision: "allow" | "ask" | "deny";
+  reason: string;
+  why: string;
+}
+
+/// Validate a policy draft and optionally try one call against it.
+export async function check_permissions(
+  permissions: AgentPermissions,
+  probe?: { tool: string; subject: string },
+): Promise<{ errors: RuleError[]; verdict: PermissionVerdict | null }> {
+  const res = await api(
+    "/api/permissions/check",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ permissions, probe }),
+    },
+    true,
+  );
+  return res.json();
 }
 
 /// Answer a live chat approval (the waiting turn resumes).
@@ -819,6 +865,7 @@ function parse_sse_frame(frame: string): ChatStreamEvent | null {
           tool: d.tool ?? "",
           subject: d.subject ?? "",
           reason: d.reason ?? "",
+          why: d.why ?? "",
           suggested_rule: d.suggested_rule ?? null,
           agent: d.agent ?? null,
         },

@@ -198,6 +198,7 @@ async fn allow_once_runs_the_asked_call() {
             tool: "Shell".into(),
             subject: "ls".into(),
             reason: "mode:default".into(),
+            why: "No rule allows Shell for this agent yet, so it asks first.".into(),
             suggested_rule: Some("Shell(ls)".into()),
             agent: Some(AGENT.into()),
         }]
@@ -244,6 +245,7 @@ fn pending(rule: Option<&str>) -> PendingCall {
         tool: "Shell".into(),
         subject: "cargo test --all".into(),
         reason: "mode:default".into(),
+        why: String::new(),
         suggested_rule: rule.map(str::to_owned),
         agent: Some(AGENT.into()),
     }

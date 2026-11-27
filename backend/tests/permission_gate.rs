@@ -138,3 +138,28 @@ fn offered_tools_drop_fully_denied_and_plan_blocked_kinds() {
     let offered = PermissionGate::offered(&only_search, &Permissions::default());
     assert!(!offered.allows(ToolKind::Fetch));
 }
+
+#[test]
+fn check_raw_and_why_explain_a_bare_probe() {
+    use task_rs::PermTool;
+    let p = policy("default", &["Shell(cargo *)"], &["Shell(rm *)"]);
+    let v = PermissionGate::check_raw(&p, PermTool::Shell, "cargo test", false);
+    assert_eq!(v.decision, Decision::Allow);
+    assert_eq!(
+        PermissionGate::why(&v, PermTool::Shell),
+        "Allowed by the rule Shell(cargo *)."
+    );
+    let v = PermissionGate::check_raw(&p, PermTool::Fetch, "http://localhost/", false);
+    assert_eq!(v.decision, Decision::Deny);
+    assert!(PermissionGate::why(&v, PermTool::Fetch).contains("internal"));
+    let pending = PermissionGate::pending(
+        &ToolCall::Shell("ls".into()),
+        &PermissionGate::check(&p, &ToolCall::Shell("ls".into()), false),
+        Some("dev"),
+    );
+    assert!(
+        pending.why.contains("No rule allows Shell"),
+        "{}",
+        pending.why
+    );
+}

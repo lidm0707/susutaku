@@ -5942,3 +5942,112 @@ select.agent-multi {
   font-size: 0.75rem;
   color: #f2b8b8;
 }
+
+/* approvals inbox: dock button + count, panel list */
+.dock-out .chat-dock-btn.inbox-dock-btn {
+  position: relative;
+}
+.dock-out .chat-dock-btn.inbox-dock-btn.waiting {
+  color: #f0c060;
+  border-color: #a07a2a;
+}
+.inbox-count {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: #d9a336;
+  color: #1a1408;
+  font-size: 0.65rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}
+.inbox-empty {
+  color: #888;
+  font-size: 0.85rem;
+}
+.inbox-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.inbox-source {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.8rem;
+  color: #aaa;
+}
+.approval-why {
+  margin: 0 0 0.25rem;
+  font-size: 0.8rem;
+  color: #d8d8de;
+}
+/* warning color: a card waiting on the user must stand out */
+.run-badge.run-needs_approval {
+  color: #f0c060;
+  border-color: #a07a2a;
+  background: #2a2312;
+}
+
+/* policy editor: presets, inline rule errors, test-a-call box */
+.perm-presets,
+.perm-probe {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0.25rem 0 0.5rem;
+  font-size: 0.75rem;
+  color: #888;
+}
+.perm-presets button,
+.perm-probe button {
+  font-size: 0.75rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid #444;
+  background: transparent;
+  color: #ccc;
+  cursor: pointer;
+}
+.perm-presets button:hover,
+.perm-probe button:hover:not(:disabled) {
+  border-color: #888;
+  color: #eee;
+}
+.perm-probe {
+  margin-top: 0.6rem;
+}
+.perm-probe input {
+  flex: 1;
+  min-width: 10rem;
+}
+.perm-error {
+  font-size: 0.72rem;
+  text-transform: none;
+  letter-spacing: normal;
+  color: #f2b8b8;
+}
+.perm-verdict {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  color: #ccc;
+}
+.perm-verdict.perm-allow strong {
+  color: #8ce68c;
+}
+.perm-verdict.perm-ask strong {
+  color: #f0c060;
+}
+.perm-verdict.perm-deny strong {
+  color: #f2b8b8;
+}

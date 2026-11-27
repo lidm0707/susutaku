@@ -243,3 +243,34 @@ fn network_needs_an_explicit_allow_rule() {
     assert!(Rule::parse("Network(domain:crates.io)").is_err());
     assert_eq!(Rule::parse("network").unwrap().text(), "Network");
 }
+
+#[test]
+fn validate_doc_reports_every_bad_line() {
+    use task_rs::permission::validate_doc;
+    let errors = validate_doc(&PermissionsDoc {
+        mode: "yolo".into(),
+        allow: vec!["Board".into(), "Teleport".into()],
+        ask: vec![],
+        deny: vec!["Network(domain:x.com)".into()],
+    });
+    let at: Vec<(String, usize)> = errors.iter().map(|e| (e.list.clone(), e.index)).collect();
+    assert_eq!(
+        at,
+        [("mode".into(), 0), ("allow".into(), 1), ("deny".into(), 0)]
+    );
+}
+
+#[test]
+fn explanations_are_plain_language() {
+    use task_rs::permission::explain;
+    assert!(
+        explain(Decision::Ask, "mode:default", PermTool::Shell).contains("No rule allows Shell")
+    );
+    assert!(
+        explain(Decision::Ask, "Shell(git *)", PermTool::Shell).contains("ask rule Shell(git *)")
+    );
+    assert!(explain(Decision::Deny, "Shell(rm *)", PermTool::Shell).contains("deny rule"));
+    assert!(explain(Decision::Deny, "mode:plan", PermTool::Coding).contains("Plan mode"));
+    assert!(explain(Decision::Deny, "hard:internal-address", PermTool::Fetch).contains("internal"));
+    assert!(explain(Decision::Ask, "mode:default", PermTool::Network).contains("Network"));
+}
