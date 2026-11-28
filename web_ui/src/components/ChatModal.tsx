@@ -9,6 +9,7 @@ import {
   chat_zai,
   answer_approval,
   list_approvals,
+  parse_model_ref,
   chat_zai_stream,
   create_chat_thread,
   compact_chat_thread,
@@ -965,53 +966,31 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
     on_event?: (ev: ChatStreamEvent) => void,
     run_id?: string
   ): Promise<ChatReply> {
+    // `provider:model` agents: z.ai streams below; every other provider runs
+    // the full harness loop (tools, permissions, approvals) via /api/chat,
+    // where the backend resolves the agent's model through the registry.
+    const ref = parse_model_ref(a.model);
+    if (ref && ref.provider !== "zai") return harness_chat(a, text, thread_id, on_event);
     let codex = codexModels;
-    if (!codex.length) {
+    if (!ref && !codex.length) {
       codex = await fetch_codex_models().catch(() => []);
       setCodexModels(codex);
     }
-    if (codex.some((m) => m.id === a.model))
+    if (!ref && codex.some((m) => m.id === a.model))
       return chat_codex(text, a.model, thread_id ?? undefined, card_mentions(text)[0]);
-    const local = models.find((m) => m.name === a.model);
+    const local = ref ? undefined : models.find((m) => m.name === a.model);
     if (local) {
       if (!local.selected) await select_model(a.model);
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      // the board tools run with the caller's token (editor guard)
-      const token = get_token();
-      if (token) headers.Authorization = `Bearer ${token}`;
-      // A plain (non-streamed) turn can still stop on an "ask": poll the
-      // pending approvals for this agent and surface them on the bubble.
-      const seen = new Set<string>();
-      const poll = window.setInterval(async () => {
-        for (const p of await list_approvals().catch(() => [])) {
-          if (p.call.agent !== a.name || seen.has(p.id)) continue;
-          seen.add(p.id);
-          on_event?.({ type: "approval", id: p.id, call: p.call });
-        }
-      }, APPROVAL_POLL_MS);
-      const res = await fetch(`${API_BASE}/api/chat`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          message: text,
-          max_tokens: MAX_TOKENS,
-          search: searchMode,
-          agent: a.name,
-          thread_id: thread_id ?? undefined,
-          // first #card:N mention receives tool artifacts as card resources
-          card_id: card_mentions(text)[0],
-          project_id: project_id ?? undefined,
-        }),
-      }).finally(() => window.clearInterval(poll));
-      return res.json();
+      return harness_chat(a, text, thread_id, on_event);
     }
     // agents flagged receive_images=false get text only — the backend rejects
     // images for them with 403
     const img = a.receive_images === false ? undefined : image;
+    const zai_model = ref ? ref.model : a.model;
     if (on_event) {
       return chat_zai_stream(
         text,
-        a.model,
+        zai_model,
         agent_sections(a),
         a.name,
         thread_id ?? undefined,
@@ -1021,7 +1000,46 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
         project_id ?? undefined
       );
     }
-    return chat_zai(text, a.model, agent_sections(a), a.name, thread_id ?? undefined, img, project_id ?? undefined);
+    return chat_zai(text, zai_model, agent_sections(a), a.name, thread_id ?? undefined, img, project_id ?? undefined);
+  }
+
+  /// One turn through the backend harness loop (local / Claude / Codex
+  /// providers, legacy local names): tools, permission gate, approvals.
+  async function harness_chat(
+    a: Agent,
+    text: string,
+    thread_id: number | null,
+    on_event?: (ev: ChatStreamEvent) => void
+  ): Promise<ChatReply> {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    // the board tools run with the caller's token (editor guard)
+    const token = get_token();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    // A plain (non-streamed) turn can still stop on an "ask": poll the
+    // pending approvals for this agent and surface them on the bubble.
+    const seen = new Set<string>();
+    const poll = window.setInterval(async () => {
+      for (const p of await list_approvals().catch(() => [])) {
+        if (p.call.agent !== a.name || seen.has(p.id)) continue;
+        seen.add(p.id);
+        on_event?.({ type: "approval", id: p.id, call: p.call });
+      }
+    }, APPROVAL_POLL_MS);
+    const res = await fetch(`${API_BASE}/api/chat`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        message: text,
+        max_tokens: MAX_TOKENS,
+        search: searchMode,
+        agent: a.name,
+        thread_id: thread_id ?? undefined,
+        // first #card:N mention receives tool artifacts as card resources
+        card_id: card_mentions(text)[0],
+        project_id: project_id ?? undefined,
+      }),
+    }).finally(() => window.clearInterval(poll));
+    return res.json();
   }
 
   async function send(e?: React.FormEvent | React.KeyboardEvent) {

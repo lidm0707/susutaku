@@ -2,6 +2,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+/// Model selection flag of the claude CLI.
+const MODEL_FLAG: &str = "--model";
 const CLAUDE_BIN: &str = "claude";
 const CLAUDE_HOME_ENV: &str = "CLAUDE_CONFIG_DIR";
 
@@ -32,11 +34,20 @@ impl From<std::io::Error> for ExecError {
     }
 }
 
-/// Spawn `claude -p` with streaming JSON events under the sandbox `CLAUDE_CONFIG_DIR`.
-pub fn exec_json(prompt: &str, claude_home: &Path) -> Result<Child, ExecError> {
-    Command::new(CLAUDE_BIN)
-        .args(["-p", prompt, "--output-format", "stream-json", "--verbose"])
-        .env(CLAUDE_HOME_ENV, claude_home)
+/// Spawn `claude -p` with streaming JSON events under the sandbox
+/// `CLAUDE_CONFIG_DIR`. `model` (`sonnet`, `opus`, `haiku` or a full id)
+/// is passed as `--model`; `None` keeps the CLI default.
+pub fn exec_json(
+    prompt: &str,
+    claude_home: &Path,
+    model: Option<&str>,
+) -> Result<Child, ExecError> {
+    let mut cmd = Command::new(CLAUDE_BIN);
+    cmd.args(["-p", prompt, "--output-format", "stream-json", "--verbose"]);
+    if let Some(m) = model.map(str::trim).filter(|m| !m.is_empty()) {
+        cmd.args([MODEL_FLAG, m]);
+    }
+    cmd.env(CLAUDE_HOME_ENV, claude_home)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()

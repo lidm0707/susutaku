@@ -37,6 +37,7 @@ function mockChat(request: APIRequestContext, body: object) {
 async function seedChatAgent(
   request: APIRequestContext,
   allow: string[] = BOARD_ALLOW,
+  model: string = MOCK_MODEL,
 ): Promise<string> {
   const token = await loginToken();
   const headers = { Authorization: `Bearer ${token}` };
@@ -54,7 +55,7 @@ async function seedChatAgent(
     headers,
     data: {
       name,
-      model: MOCK_MODEL,
+      model,
       persona: "",
       prompt: "",
       output: "",
@@ -123,6 +124,21 @@ test.describe("chat against the mock model (backend in container)", () => {
     const reply = page.locator(".bubble.assistant p", {
       hasText: `echo: ${TASK_CONTEXT}`,
     });
+    await expect(reply).toBeVisible({ timeout: CHAT_TIMEOUT_MS });
+  });
+
+  test("a provider:model agent (local:e2e-mock) chats through the provider registry", async ({
+    page,
+    login,
+    request,
+  }) => {
+    const agentName = await seedChatAgent(request, BOARD_ALLOW, `local:${MOCK_MODEL}`);
+    const dialog = await openChatModal(page);
+    await selectAgent(page, agentName);
+    await dialog.locator('select[title="web search mode"]').selectOption("off");
+    await dialog.getByPlaceholder(/message the agent/i).fill("hello registry");
+    await dialog.locator('form button[type="submit"]').click();
+    const reply = page.locator(".bubble.assistant p", { hasText: `echo: ${TASK_CONTEXT}` });
     await expect(reply).toBeVisible({ timeout: CHAT_TIMEOUT_MS });
   });
 

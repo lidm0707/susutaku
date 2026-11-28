@@ -111,6 +111,7 @@ async fn search_failure_does_not_abort_chat() {
             think: false,
             board_token: None,
             agent: None,
+            model: None,
             image: None,
             thread_id: None,
             card_id: None,

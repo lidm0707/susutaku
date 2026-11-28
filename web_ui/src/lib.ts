@@ -594,6 +594,35 @@ export async function save_zai_settings(api_key: string, model: string): Promise
   return res.json();
 }
 
+/// Model providers. An agent's `model` is `provider:model`.
+export type ProviderId = "local" | "zai" | "claude" | "codex";
+export const PROVIDER_IDS: readonly ProviderId[] = ["local", "zai", "claude", "codex"];
+
+export interface ProviderInfo {
+  id: ProviderId;
+  label: string;
+  /// "local" | "api" (key) | "oauth" (login)
+  auth: string;
+  /// configured and reachable / logged in
+  ready: boolean;
+  status: string;
+  models: { value: string; name: string }[];
+}
+
+export async function fetch_providers(): Promise<ProviderInfo[]> {
+  return (await api("/api/providers", {}, true)).json();
+}
+
+/// `provider:model` → parts; null for a bare legacy name. Only the first
+/// ':' separates (model ids such as `llama3:8b` keep theirs).
+export function parse_model_ref(value: string): { provider: ProviderId; model: string } | null {
+  const i = value.indexOf(":");
+  if (i < 0) return null;
+  const provider = value.slice(0, i) as ProviderId;
+  const model = value.slice(i + 1).trim();
+  return PROVIDER_IDS.includes(provider) && model ? { provider, model } : null;
+}
+
 /// Local provider: any OpenAI-compatible server (llama.cpp, LM Studio, …).
 export interface LocalModelSettings {
   endpoint: string;

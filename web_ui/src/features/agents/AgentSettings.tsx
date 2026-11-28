@@ -25,10 +25,12 @@ import {
   fetch_agent_skills,
   fetch_agents,
   fetch_codex_models,
+  fetch_providers,
+  parse_model_ref,
+  type ProviderInfo,
   fetch_models,
   fetch_skills,
   fetch_system_prompt,
-  fetch_zai_settings,
   pretty_name,
   remove_agent,
   remove_skill,
@@ -46,7 +48,6 @@ import {
   type ModelInfo,
   type RenderedPrompt,
   type Skill,
-  type ZaiModel,
 } from "../../lib.js";
 import { Button, Field, Select, TextArea, TextInput } from "../../ui/controls.js";
 import { Modal, PromptModal, SlideOver } from "../../ui/Overlay.js";
@@ -182,7 +183,7 @@ export default function AgentSettings() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [codexModels, setCodexModels] = useState<{ id: string; label: string }[]>([]);
-  const [zaiModels, setZaiModels] = useState<ZaiModel[]>([]);
+  const [providers, setProviders] = useState<ProviderInfo[]>([]);
   const [selected, setSelected] = useState<number | "new" | null>(null);
   const [fields, setFields] = useState<Fields>(EMPTY);
   const [permErrors, setPermErrors] = useState<RuleError[]>([]);
@@ -272,9 +273,9 @@ export default function AgentSettings() {
         setCodexModels([...new Map(list.map((m) => [m.id, m])).values()])
       )
       .catch(() => setCodexModels([]));
-    fetch_zai_settings()
-      .then((s) => setZaiModels(s.models))
-      .catch(() => setZaiModels([]));
+    fetch_providers()
+      .then(setProviders)
+      .catch(() => setProviders([]));
     fetch_system_prompt()
       .then(setSysPrompt)
       .catch(() => setSysPrompt(""));
@@ -353,8 +354,19 @@ export default function AgentSettings() {
     setReply(null);
     setBusy(true);
     try {
-      const local = models.find((m) => m.name === fields.model);
-      if (codexModels.some((m) => m.id === fields.model)) {
+      const ref = parse_model_ref(fields.model);
+      const local = ref ? undefined : models.find((m) => m.name === fields.model);
+      if (ref?.provider === "zai") {
+        setReply(await chat_zai(message, ref.model, prompt_sections()));
+      } else if (ref) {
+        // local / Claude / Codex: one harness turn on exactly this model
+        const res = await fetch(`${API_BASE}/api/chat`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ message, model: fields.model }),
+        });
+        setReply(await res.json());
+      } else if (codexModels.some((m) => m.id === fields.model)) {
         setReply(await chat_codex(message, fields.model));
       } else if (local) {
         if (!local.selected) await select_model(fields.model);
@@ -374,10 +386,7 @@ export default function AgentSettings() {
     }
   }
 
-  const model_selected =
-    codexModels.some((m) => m.id === fields.model) ||
-    zaiModels.some((m) => m.model === fields.model) ||
-    models.some((m) => m.name === fields.model);
+  const model_selected = providers.some((p) => p.models.some((m) => m.value === fields.model));
 
   function pick(a: Agent) {
     setError("");
@@ -611,30 +620,24 @@ export default function AgentSettings() {
                     onChange={(e) => pick_model(e.target.value)}
                   >
                     {!model_selected && fields.model !== "" && (
-                      <option value={fields.model}>{pretty_name(fields.model)}</option>
+                      <option value={fields.model}>
+                        {parse_model_ref(fields.model) ? fields.model : `${fields.model} (legacy — pick a provider)`}
+                      </option>
                     )}
-                    <optgroup label="codex (gpt)">
-                      {codexModels.length === 0 && (
-                        <option value="" disabled>log in to codex cli to load models</option>
-                      )}
-                      {codexModels.map((m) => (
-                        <option key={m.id} value={m.id}>{m.label || m.id}</option>
-                      ))}
-                    </optgroup>
-                    {zaiModels.length > 0 && (
-                      <optgroup label="external (api)">
-                        {zaiModels.map((m) => (
-                          <option key={m.model} value={m.model}>{m.model}</option>
+                    {providers.map((p) => (
+                      <optgroup key={p.id} label={p.ready ? p.label : `${p.label} — ${p.status}`}>
+                        {p.models.length === 0 && (
+                          <option value="" disabled>
+                            {p.status}
+                          </option>
+                        )}
+                        {p.models.map((m) => (
+                          <option key={m.value} value={m.value}>
+                            {m.name}
+                          </option>
                         ))}
                       </optgroup>
-                    )}
-                    {models.length > 0 && (
-                      <optgroup label="local (llama.cpp / LM Studio)">
-                        {models.map((m) => (
-                          <option key={m.name} value={m.name}>{pretty_name(m.name)}</option>
-                        ))}
-                      </optgroup>
-                    )}
+                    ))}
                     <option value={CUSTOM}>custom…</option>
                   </Select>
                   <ChevronDown size={13} className="select-arrow" />
@@ -643,7 +646,7 @@ export default function AgentSettings() {
                   <TextInput
                     value={fields.model}
                     onChange={(e) => set("model", e.target.value)}
-                    placeholder="custom model name"
+                    placeholder="provider:model, e.g. local:qwen3-8b · claude:sonnet"
                   />
                 )}
               </Field>

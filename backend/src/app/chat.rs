@@ -147,7 +147,13 @@ impl ChatUseCase {
     /// reach the same cloud model the card run would use — without this they
     /// land on the shared engine (the e2e mock in the deploy stack) and the
     /// agent answers in canned mock lines.
-    async fn agent_engine(&self, agent: Option<&str>) -> Arc<dyn Inference> {
+    async fn agent_engine(&self, agent: Option<&str>, model: Option<&str>) -> Arc<dyn Inference> {
+        if let (Some(engines), Some(m)) = (self.engines.as_ref(), model.map(str::trim))
+            && !m.is_empty()
+            && let Some(engine) = engines.engine_for(m)
+        {
+            return engine;
+        }
         let routed = match (self.engines.as_ref(), agent) {
             (Some(engines), Some(name)) => {
                 let cfg = self.agents.by_name(name.trim()).await.ok().flatten();
@@ -722,7 +728,9 @@ impl ChatHandling for ChatUseCase {
             cmd.board_token.is_some(),
             &tools,
         );
-        let engine = self.agent_engine(cmd.agent.as_deref()).await;
+        let engine = self
+            .agent_engine(cmd.agent.as_deref(), cmd.model.as_deref())
+            .await;
         let mut reply = self
             .infer(&engine, prompt, cmd.image.clone(), cmd.max_tokens, think)
             .await?;

@@ -145,6 +145,7 @@ fn cmd() -> ChatCmd {
         think: false,
         board_token: None,
         agent: Some(AGENT.into()),
+        model: None,
         image: None,
         thread_id: None,
         card_id: None,

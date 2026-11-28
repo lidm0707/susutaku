@@ -81,12 +81,15 @@ async fn main() {
     let sandbox = Arc::new(AgentSandbox::restore().expect("agent sandbox init"));
     let codex_workspace = sandbox.root();
     let manager = Manager::new();
+    // One registry turns an agent's `provider:model` into an engine.
+    let providers = Arc::new(backend::infra::providers::ProviderRegistry::new(
+        model.clone(),
+        codex_workspace.clone(),
+    ));
     let board = Arc::new(BoardService::new(
         task_store.clone(),
         Some(model.clone()),
-        Some(Arc::new(backend::infra::zai::router::ZaiRouter::new(
-            Arc::new(backend::infra::zai::settings::SettingsState::load()),
-        ))),
+        Some(providers.clone()),
         Some(Arc::new(backend::app::card_run::WorkTree::new(
             manager.clone(),
         ))),
@@ -121,9 +124,7 @@ async fn main() {
         .with_approvals(Arc::new(backend::app::approval::StreamApprovals::polled(
             backend::app::approval::global(),
         )))
-        .with_engines(Arc::new(backend::infra::zai::router::ZaiRouter::new(
-            Arc::new(backend::infra::zai::settings::SettingsState::load()),
-        ))),
+        .with_engines(providers.clone()),
     );
 
     spawn_health_log(manager.clone());
@@ -140,6 +141,7 @@ async fn main() {
             task_store,
             manager,
             model.clone(),
+            providers,
         ),
     )
     .with_graceful_shutdown(async {

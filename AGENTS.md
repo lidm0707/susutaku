@@ -55,11 +55,16 @@ susutaku/
   `sandbox_abstract_layer.rs`; the shipping backend is the **rootless podman
   sandbox** (`podman/`: sandbox, runner, limits, image mgmt).
   Toolcalls (fetch, web search, card create, MCP server) live in `toolcall/`.
-- **No model runs inside susutaku.** Models come from providers: cloud APIs
-  (z.ai), OAuth CLIs (Claude, Codex) and the **Local provider** — any
-  OpenAI-compatible server (llama.cpp `llama-server` :8080, LM Studio :1234,
-  Ollama :11434) at a base URL with an optional bearer key
-  (`backend/src/infra/model_client.rs`, Settings → providers → local).
+- **No model runs inside susutaku.** An agent's `model` is `provider:model`
+  (`local:qwen3-8b`, `zai:glm-4.6`, `claude:sonnet`, `codex:gpt-5-codex`).
+  ONE registry (`backend/src/infra/providers.rs`, `ProviderRegistry`) turns a
+  ref into an engine for chat, card runs and routines, and lists providers +
+  status + models (`GET /api/providers`). Local = any OpenAI-compatible server
+  (llama.cpp :8080, LM Studio :1234, Ollama :11434) with an optional bearer
+  key (`infra/model_client.rs`); z.ai = API key; Claude / Codex = OAuth CLIs
+  (Codex runs inside the podman sandbox). Bare legacy names still resolve
+  (z.ai model → z.ai, else the shared local engine). `/api/chat` accepts a
+  per-turn `model` override.
 - `crates/task-rs` — task board MODEL, pure data + ops, zero SQL; hierarchy
   workspace → project → task (card); one entity per piece of work — a Board
   Card IS a Task. Cards carry agent state (`agent_name`, `agent_state` JSON),

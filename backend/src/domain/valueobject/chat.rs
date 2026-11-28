@@ -43,6 +43,9 @@ pub struct ChatCmd {
     /// Chat agent name; when set, the agent's configured tool allow-list
     /// (`agent_settings.allowed_tools`) restricts which tools it may use.
     pub agent: Option<String>,
+    /// Model override for this turn as `provider:model` (wins over the
+    /// agent's configured model).
+    pub model: Option<String>,
     /// Optional attached image (data URL); sent on the first model call only.
     pub image: Option<String>,
     /// Memory scope: chat thread id. Memories are recalled/stored per thread;

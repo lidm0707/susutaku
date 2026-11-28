@@ -202,15 +202,23 @@ fn chat(
     })
 }
 
-impl Inference for RemoteModel {
-    fn submit(&self, prompt: String, max_tokens: usize, _think: bool) -> Result<ReplyRx, String> {
+impl RemoteModel {
+    /// One generation on an explicit model (an agent's `local:<model>`),
+    /// independent of the server-wide default selection.
+    pub fn submit_as(&self, model: &str, prompt: String, max_tokens: usize) -> ReplyRx {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let (base, key) = (self.base_url(), self.key());
-        let model = self.selected().unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+        let (base, key, model) = (self.base_url(), self.key(), model.to_owned());
         tokio::task::spawn_blocking(move || {
             let _ = tx.send(chat(base, key, model, prompt, max_tokens));
         });
-        Ok(rx)
+        rx
+    }
+}
+
+impl Inference for RemoteModel {
+    fn submit(&self, prompt: String, max_tokens: usize, _think: bool) -> Result<ReplyRx, String> {
+        let model = self.selected().unwrap_or_else(|| DEFAULT_MODEL.to_owned());
+        Ok(self.submit_as(&model, prompt, max_tokens))
     }
 }
 

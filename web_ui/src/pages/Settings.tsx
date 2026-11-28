@@ -41,6 +41,8 @@ import {
   type ClientEnv,
   type ModelInfo,
   fetch_local_settings,
+  fetch_providers,
+  type ProviderInfo,
   save_local_settings,
   fetch_zai_quota,
   zai_say_hi,
@@ -217,14 +219,15 @@ function ClientEnvTab() {
 type ProviderTab = "zai" | "codex" | "claude" | "local";
 
 const PROVIDER_ITEMS: (SideItem & { id: ProviderTab })[] = [
-  { id: "zai", name: "external", desc: "cloud api (openai-compatible)", icon: <Zap size={16} /> },
-  { id: "codex", name: "codex cli", desc: "oauth bridge", icon: <Code2 size={16} /> },
-  { id: "claude", name: "claude", desc: "claude.ai oauth", icon: <Code2 size={16} /> },
   { id: "local", name: "local", desc: "llama.cpp · LM Studio", icon: <HardDrive size={16} /> },
+  { id: "zai", name: "z.ai", desc: "cloud api key", icon: <Zap size={16} /> },
+  { id: "claude", name: "claude", desc: "claude.ai oauth", icon: <Code2 size={16} /> },
+  { id: "codex", name: "codex", desc: "chatgpt oauth", icon: <Code2 size={16} /> },
 ];
 
 function ProvidersTab() {
-  const [provider, setProvider] = useState<ProviderTab>("zai");
+  const [provider, setProvider] = useState<ProviderTab>("local");
+  const [status, setStatus] = useState<ProviderInfo[]>([]);
   const [tz, set_tz] = useState<string>(localStorage.getItem(TZ_KEY) || TZ_LOCAL);
 
   useEffect(() => {
@@ -236,10 +239,19 @@ function ProvidersTab() {
         }
       })
       .catch(() => {});
-  }, []);
+    fetch_providers()
+      .then(setStatus)
+      .catch(() => setStatus([]));
+  }, [provider]);
+
+  // live status under each provider: ready / logged in / unreachable
+  const items = PROVIDER_ITEMS.map((it) => {
+    const s = status.find((p) => p.id === it.id);
+    return s ? { ...it, desc: `${s.ready ? "● " : "○ "}${s.status}` } : it;
+  });
 
   return (
-    <SplitLayout items={PROVIDER_ITEMS} active={provider} on_pick={(id) => setProvider(id as ProviderTab)} label="ai providers">
+    <SplitLayout items={items} active={provider} on_pick={(id) => setProvider(id as ProviderTab)} label="ai providers">
       {provider === "zai" && <ZaiProvider tz={tz} />}
       {provider === "codex" && <CodexProvider />}
       {provider === "claude" && <ClaudeProvider />}

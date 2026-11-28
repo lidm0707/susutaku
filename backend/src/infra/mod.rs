@@ -10,6 +10,7 @@ pub mod manager_run;
 pub mod model_client;
 pub mod podman;
 pub mod postgres;
+pub mod providers;
 pub mod provider_quota;
 pub mod qdant;
 pub mod search;

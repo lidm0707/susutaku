@@ -134,6 +134,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
     task_store: std::sync::Arc<crate::infra::postgres::Store>,
     settings: Arc<SettingsState>,
     manager: Arc<manager_rs::manager::Manager>,
+    providers: Arc<dyn ModelEngines>,
 ) -> Arc<ZaiChatDeps> {
     let task_store_for_resources = task_store.clone();
     let engine = models.inference();
@@ -147,9 +148,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         board: Arc::new(BoardService::new(
             task_store.clone(),
             engine,
-            Some(Arc::new(crate::infra::zai::router::ZaiRouter::new(
-                settings.clone(),
-            ))),
+            Some(providers),
             Some(Arc::new(crate::app::card_run::WorkTree::new(
                 manager.clone(),
             ))),
@@ -175,6 +174,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
     task_store: std::sync::Arc<crate::infra::postgres::Store>,
     manager: Arc<manager_rs::manager::Manager>,
     model_cfg: Arc<dyn ModelEndpoint>,
+    providers: Arc<crate::infra::providers::ProviderRegistry>,
 ) -> Router {
     let task_store_for_sched = task_store.clone();
     let core = Router::new()
@@ -189,6 +189,10 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .route("/api/models", get(models))
         .with_state(catalog);
     let core = core.merge(models_router);
+    let providers_router = Router::new()
+        .route("/api/providers", get(list_providers))
+        .with_state(providers.clone());
+    let core = core.merge(providers_router);
     let settings_state = Arc::new(SettingsState::load());
     let manager_router = Router::new()
         .route(
@@ -240,6 +244,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         task_store.clone(),
         settings_state.clone(),
         manager.clone(),
+        providers.clone(),
     );
     let settings = Router::new()
         .route(
@@ -303,9 +308,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
     let quota = Router::new()
         .route("/api/quota", get(quota_board))
         .with_state(settings_state.clone());
-    let engines = std::sync::Arc::new(crate::infra::zai::router::ZaiRouter::new(
-        settings_state.clone(),
-    ));
+    let engines: std::sync::Arc<dyn ModelEngines> = providers.clone();
     let sched = std::sync::Arc::new(crate::app::schedule_work::spawn(
         std::sync::Arc::new(crate::app::task::build(task_store_for_sched)),
         use_case.inference(),
@@ -1065,6 +1068,19 @@ async fn openapi_json() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
 
+/// Every model provider (local, z.ai, Claude, Codex) with its status and the
+/// `provider:model` values an agent can use.
+#[utoipa::path(get, path = "/api/providers", responses((status = 200, body = [crate::infra::providers::ProviderInfo])))]
+async fn list_providers(
+    State(providers): State<Arc<crate::infra::providers::ProviderRegistry>>,
+) -> Json<Vec<crate::infra::providers::ProviderInfo>> {
+    Json(
+        tokio::task::spawn_blocking(move || providers.list())
+            .await
+            .unwrap_or_default(),
+    )
+}
+
 #[utoipa::path(get, path = "/api/models", responses((status = 200, body = [ModelInfo])))]
 async fn models(
     State(catalog): State<Arc<dyn crate::infra::model_client::ModelCatalog>>,
@@ -1124,6 +1140,7 @@ async fn chat<T: ChatHandling>(
             think: req.think.unwrap_or(false),
             board_token,
             agent: req.agent.clone(),
+            model: req.model.clone(),
             image: None,
             thread_id: req.thread_id.map(|id| id.to_string()),
             card_id: req.card_id,
@@ -1834,6 +1851,7 @@ async fn chat_zai(
             think: false,
             board_token,
             agent: req.agent.clone(),
+            model: None,
             image: gated_image,
             thread_id: req.thread_id.map(|id| id.to_string()),
             card_id: req.card_id,
@@ -1966,6 +1984,7 @@ async fn chat_zai_stream(
         think: false,
         board_token,
         agent: req.agent.clone(),
+        model: None,
         image: gated_image,
         thread_id: req.thread_id.map(|id| id.to_string()),
         card_id: req.card_id,
@@ -2204,6 +2223,7 @@ async fn compact_chat_thread(
             think: false,
             board_token: None,
             agent: None,
+            model: None,
             image: None,
             thread_id: None,
             card_id: None,
@@ -2318,7 +2338,7 @@ async fn chat_claude(
 ) -> Result<Json<ChatReply>, ApiError> {
     const ZERO_TPS: f64 = 0.0;
     const MODEL: &str = "claude";
-    let reply = tokio::task::spawn_blocking(move || claude_chat::chat(&req.message))
+    let reply = tokio::task::spawn_blocking(move || claude_chat::chat(&req.message, None))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(ApiError::internal)?;
@@ -4602,6 +4622,9 @@ struct ChatRequest {
     /// Agent name from the chat modal; registers the exchange with the
     /// manager so the agent shows in machines with its transcript.
     agent: Option<String>,
+    /// Model override for this turn: `provider:model` (e.g. `claude:sonnet`).
+    #[serde(default)]
+    model: Option<String>,
     /// Chat thread id; scopes long-term memory recall/remember to the thread.
     thread_id: Option<i64>,
     /// Target task card: tool artifacts produced this turn (written files,

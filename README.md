@@ -22,8 +22,8 @@ routine / task card ──▶ agent (persona · tools · permission policy)
 
 - **Schedule work** — routines run on a cron schedule; task cards run their
   assigned agent once or on a timer.
-- **Bring your own model** — Settings → providers: z.ai (API key), Claude and
-  Codex (OAuth), or **Local**: any OpenAI-compatible server (`llama-server`
+- **Bring your own model** — each agent picks `provider:model`. Settings →
+  providers: z.ai (API key), Claude and Codex (OAuth), or **Local**: any OpenAI-compatible server (`llama-server`
   :8080, LM Studio :1234, Ollama :11434) with an optional API key. No model
   runs inside susutaku.
 - **Run safely** — every agent shell command runs in a rootless podman
@@ -39,6 +39,7 @@ routine / task card ──▶ agent (persona · tools · permission policy)
 | Path | Description |
 |---|---|
 | `backend/` | HTTP backend: agents, tasks, routines, chat, approvals, providers, settings |
+| `backend/src/infra/providers.rs` | Provider registry: `provider:model` → engine (local · z.ai · Claude · Codex), `GET /api/providers` |
 | `backend/src/infra/model_client.rs` | Local provider: OpenAI-compatible client (`/v1/models`, `/v1/chat/completions`) |
 | `crates/task-rs` | Pure model: board, routines, users, **permission rules** (no SQL) |
 | `crates/core-agent` | Agent state, rootless podman sandbox (`podman/`), web tools, MCP server |

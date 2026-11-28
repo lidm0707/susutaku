@@ -10,9 +10,10 @@ const ASSISTANT_EVENT: &str = "assistant";
 const RESULT_TEXT: &str = "result";
 
 /// Run one prompt through the claude CLI, return the final result text.
-pub fn chat(prompt: &str) -> Result<String, String> {
+/// `model`: CLI alias or id; `None` = the CLI default.
+pub fn chat(prompt: &str, model: Option<&str>) -> Result<String, String> {
     claude_cli::check_available().map_err(|e| format!("claude CLI unavailable: {e}"))?;
-    let mut child = claude_cli::exec_json(prompt, &claude_home())
+    let mut child = claude_cli::exec_json(prompt, &claude_home(), model)
         .map_err(|e| format!("claude spawn failed: {e}"))?;
     let mut text = String::new();
     let mut err = String::new();
