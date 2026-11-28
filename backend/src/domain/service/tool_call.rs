@@ -41,6 +41,13 @@ pub enum ToolCall {
         agent: String,
         cmd: String,
     },
+    /// A tool on a connected MCP server. `args` is the raw JSON object
+    /// text (validated when the call runs).
+    Mcp {
+        server: String,
+        tool: String,
+        args: String,
+    },
 }
 
 const TOOL_PREFIX: &str = "TOOL:";
@@ -66,6 +73,7 @@ const XML_BOARD_LIST: &str = "board_list";
 const XML_CARD_FIND: &str = "card_find";
 const XML_CARD_FIND_ALIAS: &str = "find_card";
 const XML_AGENT_RUN: &str = "agent_run";
+const XML_MCP: &str = "mcp";
 const TOOL_SEARCH: &str = "SEARCH";
 const TOOL_FETCH: &str = "FETCH";
 const TOOL_SHELL: &str = "SHELL";
@@ -78,6 +86,10 @@ const TOOL_CARD_IMAGE: &str = "CARD_IMAGE";
 const TOOL_BOARD_LIST: &str = "BOARD_LIST";
 const TOOL_CARD_FIND: &str = "CARD_FIND";
 const TOOL_AGENT_RUN: &str = "AGENT_RUN";
+const TOOL_MCP: &str = "MCP";
+/// `server.tool` separator in `TOOL: MCP server.tool {json}`.
+const MCP_SEP: char = '.';
+const EMPTY_ARGS: &str = "{}";
 const CRON_CLEAR: &str = "clear";
 
 impl ToolCall {
@@ -203,6 +215,7 @@ impl ToolCall {
                 query: arg.to_string(),
             }),
             TOOL_AGENT_RUN => Self::parse_agent_run(arg),
+            TOOL_MCP => Self::parse_mcp(arg),
             _ => None,
         }
     }
@@ -265,8 +278,32 @@ impl ToolCall {
             XML_AGENT_RUN => {
                 Self::parse_agent_run(&format!("{} {}", p("agent")?.trim(), p("command")?.trim()))
             }
+            XML_MCP => Self::parse_mcp(&format!(
+                "{}{MCP_SEP}{} {}",
+                p("server")?.trim(),
+                p("tool")?.trim(),
+                p("arguments").unwrap_or(EMPTY_ARGS)
+            )),
             _ => None,
         }
+    }
+
+    /// `MCP <server>.<tool> [json]` — arguments default to `{}`.
+    fn parse_mcp(arg: &str) -> Option<Self> {
+        let (name, args) = match arg.split_once(char::is_whitespace) {
+            Some((name, args)) => (name, args.trim()),
+            None => (arg, ""),
+        };
+        let (server, tool) = name.split_once(MCP_SEP)?;
+        let valid = |s: &str| !s.is_empty() && !s.contains(char::is_whitespace);
+        if !valid(server) || !valid(tool) {
+            return None;
+        }
+        Some(Self::Mcp {
+            server: server.to_string(),
+            tool: tool.to_string(),
+            args: if args.is_empty() { EMPTY_ARGS } else { args }.to_string(),
+        })
     }
 
     /// `AGENT_RUN <agent> <cmd...>` — the command may contain spaces.

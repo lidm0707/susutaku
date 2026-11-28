@@ -12,6 +12,7 @@ members = [
     "crates/prompt-sys",
     "crates/latenspace",
     "crates/modelless",
+    "crates/mcp-client",
 ]
 
 [workspace.package]
@@ -30,6 +31,7 @@ modelless = { path = "crates/modelless" }
 manager-rs = { path = "crates/manager-rs" }
 prompt-sys = { path = "crates/prompt-sys" }
 core-agent = { path = "crates/core-agent" }
+mcp-client = { path = "crates/mcp-client" }
 ureq = "2"
 serde_json = "1"
 katgpt-tokenizer = { git = "https://github.com/lidm0707/katgpt-rs", branch = "main" }

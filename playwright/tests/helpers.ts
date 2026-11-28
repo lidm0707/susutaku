@@ -86,3 +86,29 @@ export async function loginToken(
   }
   return (JSON.parse(body) as { token: string }).token;
 }
+
+/// Credentials of a user with the owner role (owner-only screens such as
+/// MCP connections): the seeded admin (rotating its first-login password if
+/// needed), else the e2e user when it was bootstrapped as the owner.
+export async function ownerCredentials(): Promise<{ username: string; password: string }> {
+  await seedUser();
+  const rotated = process.env.E2E_ADMIN_NEW_PASSWORD || "owner-owner-1";
+  const ctx = await pwRequest.newContext({ baseURL: API });
+  try {
+    for (const password of [...new Set([ADMIN_PASSWORD, rotated])]) {
+      const res = await ctx.post("/api/auth/login", { data: { username: ADMIN_USER, password } });
+      if (!res.ok()) continue;
+      const body = await res.json();
+      if (!body.must_change_password) return { username: ADMIN_USER, password };
+      await ctx.post("/api/auth/change-password", {
+        headers: { Authorization: `Bearer ${body.token}` },
+        data: { old_password: password, new_password: rotated },
+      });
+      ADMIN_PASSWORD = rotated;
+      return { username: ADMIN_USER, password: rotated };
+    }
+    return e2eCredentials();
+  } finally {
+    await ctx.dispose();
+  }
+}

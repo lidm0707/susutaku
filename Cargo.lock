@@ -284,6 +284,7 @@ dependencies = [
  "latenspace",
  "libc",
  "manager-rs",
+ "mcp-client",
  "mockall",
  "modelless",
  "prompt-sys",
@@ -2115,6 +2116,15 @@ checksum = "8ea1f30cedd69f0a2954655f7188c6a834246d2bcf1e315e2ac40c4b24dc9519"
 dependencies = [
  "cfg-if",
  "rayon",
+]
+
+[[package]]
+name = "mcp-client"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "ureq 2.12.1",
 ]
 
 [[package]]

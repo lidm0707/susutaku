@@ -26,6 +26,7 @@ susutaku/
 │   ├── cloud_model_api/       ← zai_api · ai_interface_layer (cloud model HTTP APIs)
 │   ├── latenspace/            ← latent context store (token-budgeted context entries)
 │   ├── modelless/             ← engine-free language kit (English verb corpus + katgpt BPE)
+│   ├── mcp-client/            ← MCP client (stdio + Streamable HTTP): list / call tools
 ├── web_ui/                    ← React TS UI (vite): pages/, components/, ui/, api/
 ├── playwright/                ← e2e suite (tests/, fixtures, mock-model server)
 │                                chat/board/review/auth/ux specs; artifacts → screenshots/ + check_pipe/
@@ -198,6 +199,14 @@ susutaku/
   and is refused unless that rule covers the approved call.
 - Agents created before the policy existed were backfilled with allow rules
   matching their old access; new agents default to `default` mode.
+
+## MCP connections
+
+- `crates/mcp-client` (stdio + Streamable HTTP) + `backend/src/infra/mcp.rs`
+  registry; servers in `setting.json` `mcp.servers`, owner-only API
+  `/api/mcp/servers*`. Agents (tool kind `mcp`) call
+  `TOOL: MCP server.tool {json}`, gated as `Mcp(server:tool)` (default ask).
+  Details: `docs/mcp-connections.md`.
 
 ## User auth (argon2)
 

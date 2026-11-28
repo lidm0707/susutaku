@@ -77,7 +77,7 @@ export interface Agent {
   persona: string;
   prompt: string;
   output: string;
-  /// Tool allow-list (search|fetch|shell|board|coding); empty/omitted = all tools.
+  /// Tool allow-list (search|fetch|shell|board|coding|mcp); empty/omitted = all tools.
   allowed_tools?: string[];
   /// false = the agent must never receive images (screenshots).
   receive_images?: boolean;
@@ -1626,4 +1626,53 @@ export async function detach_agent_skill(
   return api(`/api/agents/${agent_id}/skills/${skill_id}`, {
     method: "DELETE",
   });
+}
+
+// ── MCP connections (owner only) ──
+
+export type McpTransport =
+  | { transport: "stdio"; command: string; args: string[]; env: Record<string, string> }
+  | { transport: "http"; url: string; headers: Record<string, string> };
+
+export type McpServerConfig = { name: string; enabled: boolean } & McpTransport;
+
+export interface McpToolInfo {
+  name: string;
+  description?: string;
+}
+
+/// A configured server (secret header/env values come back masked) with
+/// its live status.
+export type McpServerView = McpServerConfig & {
+  connected: boolean;
+  error: string | null;
+  tools: McpToolInfo[];
+};
+
+/// What the API returns in place of a stored secret; sending it back keeps
+/// the stored value.
+export const MCP_SECRET_MASK = "••••••";
+
+export async function fetch_mcp_servers(): Promise<McpServerView[]> {
+  return (await api("/api/mcp/servers", {}, true)).json();
+}
+
+/// Save (add or replace by name) and connect; returns the full list.
+export async function save_mcp_server(server: McpServerConfig): Promise<McpServerView[]> {
+  return (
+    await api("/api/mcp/servers", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(server),
+    })
+  ).json();
+}
+
+export async function remove_mcp_server(name: string): Promise<McpServerView[]> {
+  return (await api(`/api/mcp/servers/${encodeURIComponent(name)}`, { method: "DELETE" })).json();
+}
+
+/// Reconnect and list tools.
+export async function test_mcp_server(name: string): Promise<McpServerView> {
+  return (await api(`/api/mcp/servers/${encodeURIComponent(name)}/test`, { method: "POST" })).json();
 }

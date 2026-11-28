@@ -869,6 +869,15 @@ impl ChatHandling for ChatUseCase {
                         context.push_str(TOOL_RESULT_HEADER);
                         context.push_str(&out);
                     }
+                    ToolCall::Mcp { server, tool, args } if tools.allows(ToolKind::Mcp) => {
+                        let label = format!("{server}.{tool} {args}");
+                        let result = mcp_call_blocking(server, tool, args).await;
+                        trace.push(ToolUse::new(ToolKind::Mcp, &label, &result));
+                        emit_tool(trace.last().expect("just pushed"));
+                        let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&out);
+                    }
                     call if Self::board_kind(&call).is_some_and(|k| tools.allows(k)) => {
                         let token = cmd.board_token.clone();
                         let kind = Self::board_kind(&call).expect("matched guard");
@@ -1008,4 +1017,19 @@ impl ModelSwitch for ChatUseCase {
     fn selected(&self) -> Option<String> {
         self.models.selected()
     }
+}
+
+/// Run one MCP tool call off the async runtime.
+pub(crate) async fn mcp_call_blocking(
+    server: String,
+    tool: String,
+    args: String,
+) -> Result<String, String> {
+    let Some(mcp) = crate::port::outbound::mcp_tools() else {
+        return Err("no MCP servers are connected".to_owned());
+    };
+    tokio::task::spawn_blocking(move || mcp.call(&server, &tool, &args))
+        .await
+        .map_err(|_| "MCP call task panicked".to_owned())
+        .and_then(|inner| inner)
 }

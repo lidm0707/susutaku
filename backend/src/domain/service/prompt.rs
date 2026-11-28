@@ -17,8 +17,9 @@ pub const TOOL_SHELL_INSTRUCTION: &str =
 pub const TOOL_CODING_INSTRUCTION: &str = "You HAVE a coding tool for writing project code. To create or overwrite a file in the project work tree, reply with ONLY this block (the only case where XML is allowed; all other tools use TOOL: lines):\n<invoke name=\"coding\"><parameter name=\"path\">relative/path/to/file.ext</parameter><parameter name=\"code\">the complete file content</parameter></invoke>\n";
 pub const PLOT_INSTRUCTION: &str = "When the user asks to plot, graph or visualize a function or equation, reply with a ```plot fenced block instead of ASCII art or matplotlib code. The block body is either JSON: {\"exprs\":[\"2/3*x - 1/3\"],\"x\":[-6,6],\"y\":[-4,4]} (y optional), or one expression per line (e.g. sin(x)). Use * for multiplication, ^ for power; the browser renders the graph for you — never draw graphs as text. Always solve for y first: an expression must not contain '=' (write 3 - x, never x+y=3).\n";
 pub const TOOL_AGENT_RUN_INSTRUCTION: &str = "You HAVE an agent-run tool for making a NAMED agent do real work in its own sandbox:\n- TOOL: AGENT_RUN <agent> <cmd> - run one shell command as that agent (spawns it on demand); the command output comes back to you\nUse this whenever the user asks an agent (by name) to actually DO something: write/edit files, build, test, clone, commit. Do not print commands for the user to run — run them yourself with this tool, one command per turn.\n";
-pub const TOOL_RULES: &str = "If a tool would help, reply with ONLY one tool line (like: TOOL: SEARCH apple mlx). The system runs it and gives you results. Never say you cannot access the web. Otherwise answer directly. NEVER use XML, JSON or function-call syntax for tools (no <invoke>, no <tool_call>) — only plain TOOL: lines are understood.\n\n";
+pub const TOOL_RULES: &str = "If a tool would help, reply with ONLY one tool line (like: TOOL: SEARCH apple mlx). The system runs it and gives you results. Never say you cannot access the web. Otherwise answer directly. NEVER use XML or function-call syntax for tools (no <invoke>, no <tool_call>) — only plain TOOL: lines are understood.\n\n";
 pub const BOARD_TOOL_INSTRUCTION: &str = "You ALSO have task board tools. A CARD is the unit of work: it carries its assigned agent, an optional image and an optional routine (recurring schedule); the backend scheduler runs routine cards on the host:\n- TOOL: CARD_FIND <query> - find cards whose title or description contain the query words; each hit prints its card id, project, agent, image and cron\n- TOOL: BOARD_LIST - list projects and cards with their ids\n- TOOL: CARD_CREATE <project_id> <title> [| <description>] - create a task card. The title is a SHORT summary (max ~6 words); after ` | ` put a description that captures the task/data the card is about (goal, steps, context). When the user asks to create/save a card — or writes out card content — you MUST create it with CARD_CREATE; NEVER paste card content into your reply as markdown instead of creating the card. project_id is a NUMERIC id: when you don't know it, call BOARD_LIST first — NEVER write a placeholder word like `project` as an id.\n- TOOL: CARD_AGENT <card_id> <agent_name> - assign the agent that runs the card. EVERY card MUST get an agent before it can run — always do this right after CARD_CREATE; an agentless card FAILS on every run. card_id is the NUMERIC id CARD_CREATE printed.\n- TOOL: CARD_IMAGE <card_id> <image> - set the card's sandbox image (container image used by the run); `CARD_IMAGE <card_id> clear` removes it. Only when the user asks for a specific image.\n- TOOL: CARD_ROUTINE <card_id> <cron> - give a card a routine: a 5-field UTC cron (e.g. 0 */5 * * * runs every 5 hours); the scheduler runs the card's agent when due. There is no standalone \"routine\" object — routines are card schedules.\n- TOOL: CARD_ROUTINE_CLEAR <card_id> - remove a card's routine (it stops recurring; the card and its agent stay).\n- TOOL: CARD_RUN <card_id> - run the card's assigned agent ONCE right now and get the result back. Use when the user says \"run it/do it now\"; it is NOT needed after setting a routine.\nAfter each setup step report back in one short line: what was created/found (card id), the assigned agent, the routine cron if any, and what happens next (runs now / runs on schedule).\nMODIFYING an existing card (user names a card, or asks to change/clear a routine or agent): do NOT create anything. First call BOARD_LIST to find the card id by its title, then call the relevant tool with that id.\nFor brand-new recurring work: CARD_CREATE the card, CARD_AGENT it, then CARD_ROUTINE it with the cron. Reply with ONLY one tool line per turn.\nWHEN THE USER ASKS YOU TO DO A TASK: first CARD_FIND with 2-4 topic words of the task. If a matching card exists, reuse its id; otherwise CARD_CREATE a new card whose description holds the plan (goal, steps, context). Then ALWAYS CARD_AGENT the card — the agent's own tools (shell, fetch, search, git, …) do the work, no pipeline needed. Only if the work must run on a schedule, also CARD_ROUTINE the card with a cron; to run it right now, CARD_RUN it. Reply with ONLY one tool line per turn.\nACT, DON'T ASK: when the user asks to add/build/change/create something, their message IS the task spec — start the flow above immediately (CARD_CREATE → CARD_AGENT → CARD_RUN now; default: no routine). NEVER reply by asking what the task is, which agent to use (use the chat's bound CHAT AGENT), or whether to schedule; fill gaps with reasonable assumptions from the user's own words.\n\n";
+pub const TOOL_MCP_HEADER: &str = "You HAVE tools from connected MCP servers. Call one with ONE line: TOOL: MCP <server>.<tool> <json arguments object> (e.g. TOOL: MCP gmail.search {\"query\": \"invoice\"}). Available:\n";
 pub const TOOL_RESULT_HEADER: &str = "\n\nTool results:\n";
 pub const TOOL_DENIED: &str = "tool denied: this agent is not permitted to use that tool";
 pub const SKILL_CONTEXT_OPEN: &str = "<context>\n";
@@ -36,16 +37,18 @@ enum Section {
     Coding,
     Board,
     Agent,
+    Mcp,
 }
 
 impl Section {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Web,
         Self::Shell,
         Self::Rules,
         Self::Coding,
         Self::Board,
         Self::Agent,
+        Self::Mcp,
     ];
 
     fn render(&self, tools: &ToolSet, offer_board: bool) -> Option<String> {
@@ -66,8 +69,22 @@ impl Section {
             Self::Agent if tools.allows(ToolKind::Agent) => {
                 Some(TOOL_AGENT_RUN_INSTRUCTION.to_owned())
             }
+            Self::Mcp if tools.allows(ToolKind::Mcp) => Self::mcp_section(),
             _ => None,
         }
+    }
+
+    /// Connected MCP tools, one line each; nothing when none are connected.
+    fn mcp_section() -> Option<String> {
+        let catalog = crate::port::outbound::mcp_tools()?.catalog();
+        if catalog.is_empty() {
+            return None;
+        }
+        let lines: String = catalog
+            .iter()
+            .map(|t| format!("- {}.{} {} — {}\n", t.server, t.name, t.params, t.description))
+            .collect();
+        Some(format!("{TOOL_MCP_HEADER}{lines}\n"))
     }
 
     fn fits(&self, tools: &ToolSet) -> bool {
@@ -116,6 +133,12 @@ impl Prompt {
         }
         body.push_str(message);
         crate::domain::valueobject::search_mode::SearchMode::wrap(&body)
+    }
+
+    /// The MCP tool offer for an agent: empty unless its tools allow `mcp`
+    /// and a server is connected.
+    pub fn mcp_offer(tools: &ToolSet) -> String {
+        Section::Mcp.render(tools, false).unwrap_or_default()
     }
 
     /// Formatted search results for prompt context.

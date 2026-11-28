@@ -30,6 +30,10 @@ routine / task card ──▶ agent (persona · tools · permission policy)
   sandbox (no internet unless the agent's policy allows `Network`). Every tool
   call passes a Claude Code-style permission gate: allow / ask / deny rules such
   as `Shell(cargo test*)` or `Fetch(domain:github.com)`, deny always wins.
+- **Connect tools (MCP)** — Settings → connections: add any MCP server
+  (stdio command such as `uvx blender-mcp`, or an HTTP URL with an OAuth
+  token). Agents call its tools as `Mcp(server:tool)` — asked first unless
+  allowed. See `docs/mcp-connections.md`.
 - **Supervise** — calls that need approval wait in the approvals inbox (dock
   shield + badge); scheduled runs park in review until you answer. Allow once,
   always allow (saves a rule that must cover the call), or deny.
@@ -41,6 +45,8 @@ routine / task card ──▶ agent (persona · tools · permission policy)
 | `backend/` | HTTP backend: agents, tasks, routines, chat, approvals, providers, settings |
 | `backend/src/infra/providers.rs` | Provider registry: `provider:model` → engine (local · z.ai · Claude · Codex), `GET /api/providers` |
 | `backend/src/infra/model_client.rs` | Local provider: OpenAI-compatible client (`/v1/models`, `/v1/chat/completions`) |
+| `crates/mcp-client` | MCP client: stdio + Streamable HTTP, list / call tools |
+| `backend/src/infra/mcp.rs` | MCP connections registry (owner-configured servers, tool cache) |
 | `crates/task-rs` | Pure model: board, routines, users, **permission rules** (no SQL) |
 | `crates/core-agent` | Agent state, rootless podman sandbox (`podman/`), web tools, MCP server |
 | `crates/manager-rs` | Per-agent / per-task sandbox slots: spawn, run, finish |

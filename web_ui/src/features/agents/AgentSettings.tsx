@@ -73,6 +73,7 @@ const TOOL_NAMES = [
   "card",
   "routine",
   "coding",
+  "mcp",
 ] as const;
 
 const EMPTY = {
@@ -143,7 +144,7 @@ const PERMISSION_PRESETS: {
 ];
 
 /// Tools the "test a command" box can try.
-const PROBE_TOOLS = ["Shell", "Fetch", "Coding", "Search", "Board", "Card", "Routine", "Agent", "Network"] as const;
+const PROBE_TOOLS = ["Shell", "Fetch", "Coding", "Search", "Board", "Card", "Routine", "Agent", "Network", "Mcp"] as const;
 const PROBE_PLACEHOLDER: Record<(typeof PROBE_TOOLS)[number], string> = {
   Shell: "cargo test --all",
   Fetch: "https://docs.rs/serde",
@@ -154,6 +155,7 @@ const PROBE_PLACEHOLDER: Record<(typeof PROBE_TOOLS)[number], string> = {
   Routine: "CARD_ROUTINE",
   Agent: "builder",
   Network: "(no input)",
+  Mcp: "gmail:send_email",
 };
 /// Wait this long after typing before validating the rules.
 const PERM_CHECK_DEBOUNCE_MS = 300;

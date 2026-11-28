@@ -143,6 +143,7 @@ impl PermissionGate {
             PermTool::Routine => ToolKind::Routine,
             PermTool::Coding => ToolKind::Coding,
             PermTool::Agent => ToolKind::Agent,
+            PermTool::Mcp => ToolKind::Mcp,
             // never a model tool call: it gates the sandbox, which runs shell
             PermTool::Network => ToolKind::Shell,
         }
@@ -158,6 +159,7 @@ impl PermissionGate {
             ToolKind::Routine => PermTool::Routine,
             ToolKind::Coding => PermTool::Coding,
             ToolKind::Agent => PermTool::Agent,
+            ToolKind::Mcp => PermTool::Mcp,
         }
     }
 
@@ -169,6 +171,7 @@ impl PermissionGate {
             ToolCall::Shell(cmd) => (PermTool::Shell, cmd.clone()),
             ToolCall::Coding { path, .. } => (PermTool::Coding, path.clone()),
             ToolCall::AgentRun { agent, .. } => (PermTool::Agent, agent.clone()),
+            ToolCall::Mcp { server, tool, .. } => (PermTool::Mcp, format!("{server}:{tool}")),
             ToolCall::BoardList => (PermTool::Board, OP_BOARD_LIST.to_owned()),
             ToolCall::CardFind { .. } => (PermTool::Board, OP_CARD_FIND.to_owned()),
             ToolCall::CardCreate { .. } => (PermTool::Card, OP_CARD_CREATE.to_owned()),

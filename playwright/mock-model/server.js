@@ -69,9 +69,21 @@ const STATS = {
   decode_secs: 0.02,
 };
 
+// MCP flow: when the prompt offers MCP tools and the user says "use mcp",
+// call the e2e server's tool once, then report what came back.
+const MCP_OFFER_MARKER = "tools from connected MCP servers";
+const MCP_TRIGGER = "use mcp";
+const MCP_REPLY = 'TOOL: MCP susu.web_search {"query": "e2e mcp"}';
+const MCP_OK_PREFIX = "MCP-OK:";
+
 const HTTP_OK = 200;
 
 function replyFor(prompt) {
+  if (prompt.includes(MCP_OFFER_MARKER) && prompt.toLowerCase().includes(MCP_TRIGGER)) {
+    if (!prompt.includes(TOOL_RESULT_MARKER)) return MCP_REPLY;
+    const after = prompt.split(TOOL_RESULT_MARKER).pop() || "";
+    return `${MCP_OK_PREFIX} ${after.trim().split("\n")[0].slice(0, 120)}`;
+  }
   if (prompt.includes(TOOL_OFFER_MARKER) && !prompt.includes(TOOL_RESULT_MARKER)) {
     return prompt.toLowerCase().includes(TASK_TRIGGER)
       ? "TOOL: BOARD_LIST"

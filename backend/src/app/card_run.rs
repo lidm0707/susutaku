@@ -17,7 +17,7 @@ use manager_rs::manager::{Manager, TaskOutcome};
 use task_rs::store::{CardRow, RunRecordNew, StoreError};
 use task_rs::{AgentConfigRow, Decision, Permissions, SkillRow, TaskStatus};
 
-use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall};
+use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::port::outbound::{Inference, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
 
@@ -415,6 +415,11 @@ async fn infer(
     skills: &[SkillRow],
     context: Option<&str>,
 ) -> RunRecord {
+    let offer = mcp_offer(cfg);
+    if !offer.is_empty() {
+        let base = with_context(task_prompt(cfg, card, skills), context);
+        return infer_with_mcp(app, engine, cfg, card, agent, base, offer).await;
+    }
     let prompt = with_context(task_prompt(cfg, card, skills), context);
     match submit_retry(app, card.id, engine, None, cfg, prompt, INFER_MAX_TOKENS).await {
         Ok(text) => RunRecord {
@@ -523,6 +528,7 @@ pub fn work_prompt(
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
     prompt.push_str(TOOL_HINT);
+    prompt.push_str(&mcp_offer(cfg));
     prompt.push_str(if network { NETWORK_ON } else { NETWORK_OFF });
     prompt.push_str(transcript);
     prompt
@@ -925,6 +931,7 @@ fn call_label(call: &ToolCall) -> String {
         ToolCall::Shell(cmd) => format!("SHELL {cmd}"),
         ToolCall::AgentRun { cmd, .. } => format!("AGENT_RUN {cmd}"),
         ToolCall::Coding { path, .. } => format!("CODING {path}"),
+        ToolCall::Mcp { server, tool, args } => format!("MCP {server}.{tool} {args}"),
         other => format!("{other:?}"),
     }
 }
@@ -1051,19 +1058,8 @@ async fn exec_tool(
         ToolCall::AgentRun { cmd, .. } => ToolCall::Shell(cmd),
         other => other,
     };
-    let verdict = PermissionGate::check(policy, &call, true);
-    match verdict.decision {
-        Decision::Allow => {}
-        Decision::Deny => return ToolStep::Output(PermissionGate::note(&verdict)),
-        Decision::Ask => {
-            let pending = PermissionGate::pending(&call, &verdict, Some(&run.agent));
-            let granted = grants
-                .iter()
-                .any(|g| g.tool == pending.tool && g.subject == pending.subject);
-            if !granted {
-                return ToolStep::NeedsApproval(pending);
-            }
-        }
+    if let Some(stop) = gate_unattended(policy, grants, &call, &run.agent) {
+        return stop;
     }
     ToolStep::Output(match call {
         ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd, run.network).await),
@@ -1074,8 +1070,34 @@ async fn exec_tool(
             },
             Err(e) => e,
         },
+        ToolCall::Mcp { server, tool, args } => {
+            tool_out(crate::app::chat::mcp_call_blocking(server, tool, args).await)
+        }
         _ => DENIED_NOTE.to_owned(),
     })
+}
+
+/// The permission gate for an unattended run: `None` = run it; otherwise
+/// the refusal note, or the call to park for a human (unless they already
+/// approved this exact call once).
+fn gate_unattended(
+    policy: &Permissions,
+    grants: &[PendingCall],
+    call: &ToolCall,
+    agent: &str,
+) -> Option<ToolStep> {
+    let verdict = PermissionGate::check(policy, call, true);
+    match verdict.decision {
+        Decision::Allow => None,
+        Decision::Deny => Some(ToolStep::Output(PermissionGate::note(&verdict))),
+        Decision::Ask => {
+            let pending = PermissionGate::pending(call, &verdict, Some(agent));
+            let granted = grants
+                .iter()
+                .any(|g| g.tool == pending.tool && g.subject == pending.subject);
+            (!granted).then_some(ToolStep::NeedsApproval(pending))
+        }
+    }
 }
 
 /// What one tool call in a sandbox run produced.
@@ -1168,4 +1190,86 @@ pub fn resolve_in_tree(root: &Path, rel: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(target)
+}
+
+/// MCP tools this agent may call (empty when none are connected or its
+/// tool list leaves `mcp` out).
+fn mcp_offer(cfg: &AgentConfigRow) -> String {
+    let tools = ToolSet::from_names(&cfg.allowed_tools).unwrap_or_else(|_| ToolSet::all());
+    crate::domain::service::prompt::Prompt::mcp_offer(&tools)
+}
+
+/// Fed to a text-mode run that has MCP tools: one call per reply, then a
+/// plain final answer.
+pub const MCP_TEXT_HINT: &str = "Call at most one MCP tool per reply (a single TOOL: MCP line). Tool results are appended below. When you have what you need, reply with the final answer only (no tool line).\n";
+pub const MCP_RESULT_LABEL: &str = "\n\nTool result for ";
+
+/// Text-mode run with MCP tools: a short tool loop (no sandbox). Every call
+/// passes the unattended gate — an `ask` parks the card for approval
+/// exactly like a sandbox run.
+async fn infer_with_mcp(
+    app: &TaskApp,
+    engine: &Arc<dyn Inference>,
+    cfg: &AgentConfigRow,
+    card: &CardRow,
+    agent: &str,
+    base: String,
+    offer: String,
+) -> RunRecord {
+    let policy = cfg.permissions();
+    let grants = approved_calls(card);
+    let mut transcript = String::new();
+    for _ in 0..crate::domain::service::prompt::TOOL_ROUNDS_MAX {
+        let prompt = format!("{base}{TEXT_SEP}{offer}{MCP_TEXT_HINT}{transcript}");
+        let reply =
+            match submit_retry(app, card.id, engine, None, cfg, prompt, INFER_MAX_TOKENS).await {
+                Ok(text) => text,
+                Err(e) => return fail(agent, &format!("{NOTE_INFER_ERR}{e}")),
+            };
+        let call = match ToolCall::parse(&reply) {
+            Some(call @ ToolCall::Mcp { .. }) => call,
+            // any other reply (or a non-MCP tool, which text mode cannot
+            // run) is the final answer
+            _ => {
+                return RunRecord {
+                    agent: agent.to_owned(),
+                    status: RunStatus::Ok,
+                    output: Some(reply),
+                    finished_at: now_iso(),
+                    pending_approval: None,
+                };
+            }
+        };
+        let label = call_label(&call);
+        let out = match gate_unattended(&policy, &grants, &call, agent) {
+            Some(ToolStep::Output(note)) => note,
+            Some(ToolStep::NeedsApproval(pending)) => {
+                let note = format!("{NOTE_WAITING_APPROVAL}{} {}", pending.tool, pending.subject);
+                log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
+                return RunRecord {
+                    agent: agent.to_owned(),
+                    status: RunStatus::NeedsApproval,
+                    output: Some(note),
+                    finished_at: now_iso(),
+                    pending_approval: Some(pending),
+                };
+            }
+            None => match call {
+                ToolCall::Mcp { server, tool, args } => {
+                    tool_out(crate::app::chat::mcp_call_blocking(server, tool, args).await)
+                }
+                _ => DENIED_NOTE.to_owned(),
+            },
+        };
+        log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
+        log_event(app, card.id, RUN_EVENT_OUT, &out).await;
+        transcript.push_str(MCP_RESULT_LABEL);
+        transcript.push_str(&label);
+        transcript.push_str(":\n");
+        transcript.push_str(&truncate(&out, TOOL_OUTPUT_MAX));
+    }
+    fail(
+        agent,
+        &format!("{NOTE_ROUNDS_OUT}{NOTE_TRANSCRIPT}{}", tail(&transcript, TRANSCRIPT_TAIL_MAX)),
+    )
 }

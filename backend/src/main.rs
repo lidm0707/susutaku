@@ -130,6 +130,10 @@ async fn main() {
     spawn_health_log(manager.clone());
     let addr = SocketAddr::from(([0, 0, 0, 0], PORT));
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
+    // MCP connections: agents call their tools as `TOOL: MCP server.tool {..}`
+    let mcp = backend::infra::mcp::registry();
+    mcp.refresh_all();
+    backend::port::outbound::install_mcp(mcp);
     tracing::info!("backend listening on http://{addr}");
     axum::serve(
         listener,

@@ -381,6 +381,9 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/routines/{id}/run", post(run_routine_now))
         .route("/api/routines/{id}/runs", get(list_routine_runs))
+        .route("/api/mcp/servers", get(list_mcp_servers).put(put_mcp_server))
+        .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
+        .route("/api/mcp/servers/{name}/test", post(test_mcp_server))
         .route("/api/activity", get(list_activity))
         .route("/api/events", get(events_ws))
         .route(
@@ -5420,4 +5423,83 @@ impl IntoResponse for ApiError {
         tracing::debug!(status = status.as_u16(), error = %msg, "api error");
         (status, msg).into_response()
     }
+}
+
+// ── MCP connections (owner only: stdio servers run on the backend host) ──
+
+/// One configured server with secrets masked, plus its live status.
+#[derive(Serialize)]
+struct McpServerView {
+    #[serde(flatten)]
+    server: crate::infra::settings::mcp::McpServer,
+    #[serde(flatten)]
+    status: crate::infra::mcp::ServerStatus,
+}
+
+fn mcp_view(
+    reg: &crate::infra::mcp::McpRegistry,
+    s: &crate::infra::settings::mcp::McpServer,
+) -> McpServerView {
+    McpServerView {
+        server: s.masked(),
+        status: reg.status(&s.name),
+    }
+}
+
+fn mcp_list(reg: &crate::infra::mcp::McpRegistry) -> Json<Vec<McpServerView>> {
+    Json(reg.servers().iter().map(|s| mcp_view(reg, s)).collect())
+}
+
+async fn list_mcp_servers(user: AuthUser) -> Result<Json<Vec<McpServerView>>, ApiError> {
+    require_owner(&user)?;
+    Ok(mcp_list(&crate::infra::mcp::registry()))
+}
+
+/// Save a server, then connect it so the reply shows its tools or error.
+async fn put_mcp_server(
+    user: AuthUser,
+    Json(server): Json<crate::infra::settings::mcp::McpServer>,
+) -> Result<Json<Vec<McpServerView>>, ApiError> {
+    require_owner(&user)?;
+    let reg = crate::infra::mcp::registry();
+    let saved = reg
+        .upsert(server)
+        .map_err(|e| ApiError(e, StatusCode::BAD_REQUEST))?;
+    if saved.enabled {
+        let r = Arc::clone(&reg);
+        let _ = tokio::task::spawn_blocking(move || r.refresh(&saved.name)).await;
+    }
+    Ok(mcp_list(&reg))
+}
+
+async fn delete_mcp_server(
+    user: AuthUser,
+    Path(name): Path<String>,
+) -> Result<Json<Vec<McpServerView>>, ApiError> {
+    require_owner(&user)?;
+    let reg = crate::infra::mcp::registry();
+    reg.remove(&name)
+        .map_err(|e| ApiError(e, StatusCode::NOT_FOUND))?;
+    Ok(mcp_list(&reg))
+}
+
+/// Reconnect and list tools: the "test connection" button.
+async fn test_mcp_server(
+    user: AuthUser,
+    Path(name): Path<String>,
+) -> Result<Json<McpServerView>, ApiError> {
+    require_owner(&user)?;
+    let reg = crate::infra::mcp::registry();
+    let r = Arc::clone(&reg);
+    let n = name.clone();
+    tokio::task::spawn_blocking(move || r.refresh(&n))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError(e, StatusCode::NOT_FOUND))?;
+    let server = reg
+        .servers()
+        .into_iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| ApiError(format!("MCP server {name:?} not found"), StatusCode::NOT_FOUND))?;
+    Ok(Json(mcp_view(&reg, &server)))
 }

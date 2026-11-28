@@ -7,6 +7,7 @@ pub mod client;
 pub mod codex;
 
 pub mod manager_run;
+pub mod mcp;
 pub mod model_client;
 pub mod podman;
 pub mod postgres;

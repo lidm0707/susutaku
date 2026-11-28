@@ -11,10 +11,11 @@ pub enum ToolKind {
     Routine,
     Coding,
     Agent,
+    Mcp,
 }
 
 impl ToolKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Search,
         Self::Fetch,
         Self::Shell,
@@ -23,10 +24,11 @@ impl ToolKind {
         Self::Routine,
         Self::Coding,
         Self::Agent,
+        Self::Mcp,
     ];
 }
 
-pub const TOOL_KIND_NAMES: [(&str, ToolKind); 8] = [
+pub const TOOL_KIND_NAMES: [(&str, ToolKind); 9] = [
     ("search", ToolKind::Search),
     ("fetch", ToolKind::Fetch),
     ("shell", ToolKind::Shell),
@@ -35,6 +37,7 @@ pub const TOOL_KIND_NAMES: [(&str, ToolKind); 8] = [
     ("routine", ToolKind::Routine),
     ("coding", ToolKind::Coding),
     ("agent", ToolKind::Agent),
+    ("mcp", ToolKind::Mcp),
 ];
 
 /// Legacy allow-list entries from removed tools (pipeline, math, lsp, git);
@@ -53,6 +56,7 @@ pub struct ToolSet {
     pub routine: bool,
     pub coding: bool,
     pub agent: bool,
+    pub mcp: bool,
 }
 
 impl ToolSet {
@@ -67,6 +71,7 @@ impl ToolSet {
             routine: true,
             coding: true,
             agent: true,
+            mcp: true,
         }
     }
 
@@ -87,7 +92,7 @@ impl ToolSet {
                 .find(|(n, _)| *n == name)
                 .ok_or_else(|| {
                     format!(
-                        "unknown tool {name:?} (use search|fetch|shell|board|card|routine|coding|agent)"
+                        "unknown tool {name:?} (use search|fetch|shell|board|card|routine|coding|agent|mcp)"
                     )
                 })?;
             set.grant(*kind);
@@ -105,6 +110,7 @@ impl ToolSet {
             ToolKind::Routine => self.routine,
             ToolKind::Coding => self.coding,
             ToolKind::Agent => self.agent,
+            ToolKind::Mcp => self.mcp,
         }
     }
 
@@ -123,6 +129,7 @@ impl ToolSet {
             ToolKind::Routine => self.routine = true,
             ToolKind::Coding => self.coding = true,
             ToolKind::Agent => self.agent = true,
+            ToolKind::Mcp => self.mcp = true,
         }
     }
 }

@@ -23,10 +23,12 @@ pub enum PermTool {
     /// Outbound internet for sandbox runs. All-or-nothing (podman cannot
     /// filter by domain), so the rule takes no pattern.
     Network,
+    /// A tool on a connected MCP server; subject `server:tool`.
+    Mcp,
 }
 
 impl PermTool {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Search,
         Self::Fetch,
         Self::Shell,
@@ -36,6 +38,7 @@ impl PermTool {
         Self::Routine,
         Self::Agent,
         Self::Network,
+        Self::Mcp,
     ];
 
     pub const fn as_str(&self) -> &'static str {
@@ -49,6 +52,7 @@ impl PermTool {
             Self::Routine => "Routine",
             Self::Agent => "Agent",
             Self::Network => "Network",
+            Self::Mcp => "Mcp",
         }
     }
 
@@ -526,7 +530,11 @@ pub fn suggest_rule(tool: PermTool, subject: &str) -> Option<Rule> {
                 pattern: None,
             });
         }
-        PermTool::Board | PermTool::Card | PermTool::Routine | PermTool::Agent => {
+        PermTool::Board
+        | PermTool::Card
+        | PermTool::Routine
+        | PermTool::Agent
+        | PermTool::Mcp => {
             subject.to_owned()
         }
     };

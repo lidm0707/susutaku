@@ -6083,3 +6083,92 @@ select.agent-multi {
 .local-probe.fail {
   color: #f2b8b8;
 }
+
+/* MCP connections */
+.mcp-form textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8rem;
+}
+.mcp-kind {
+  display: flex;
+  gap: 1rem;
+  font-size: 0.85rem;
+  margin: 0.25rem 0;
+}
+.mcp-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.mcp-server {
+  border: 1px solid #333;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+}
+.mcp-server header {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+.mcp-cmd {
+  color: #999;
+  font-size: 0.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.mcp-actions {
+  display: flex;
+  gap: 0.25rem;
+}
+.mcp-actions button {
+  background: transparent;
+  border: none;
+  color: #aaa;
+  cursor: pointer;
+  padding: 0.2rem;
+}
+.mcp-actions button:hover {
+  color: #eee;
+}
+.mcp-light {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #666;
+  flex: none;
+}
+.mcp-light.ok {
+  background: #8ce68c;
+}
+.mcp-light.fail {
+  background: #f2b8b8;
+}
+.mcp-status {
+  margin: 0.25rem 0 0;
+  font-size: 0.8rem;
+  color: #999;
+  overflow-wrap: anywhere;
+}
+.mcp-status.fail {
+  color: #f2b8b8;
+}
+.mcp-tools {
+  list-style: none;
+  padding: 0;
+  margin: 0.4rem 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+.mcp-tools li code {
+  font-size: 0.72rem;
+  border: 1px solid #3a3a3a;
+  border-radius: 999px;
+  padding: 0.1rem 0.5rem;
+}
