@@ -107,6 +107,6 @@ fn request_fails_on_unreachable_url() {
 
 #[test]
 fn no_results_note_mentions_query_not_key() {
-    assert!(NO_RESULTS_NOTE.starts_with("No useful DuckDuckGo"));
+    assert!(NO_RESULTS_NOTE.starts_with("No web results"));
     assert!(!NO_RESULTS_NOTE.to_lowercase().contains("key"));
 }

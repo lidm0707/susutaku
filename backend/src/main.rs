@@ -9,7 +9,7 @@ use backend::infra::model_client::RemoteModel;
 use backend::infra::podman::AgentSandbox;
 use backend::infra::postgres::connect;
 use backend::infra::qdant::chat_memory;
-use backend::infra::search::{DuckDuckGo, PageFetcher};
+use backend::infra::search::{PageFetcher, WebSearch};
 use backend::infra::settings::local;
 use backend::port::outbound::ChatMemory;
 use manager_rs::manager::Manager;
@@ -105,7 +105,7 @@ async fn main() {
     )));
     let use_case = Arc::new(
         ChatUseCase::new(
-            Arc::new(DuckDuckGo),
+            Arc::new(WebSearch),
             Arc::new(PageFetcher),
             sandbox.clone(),
             model.clone(),

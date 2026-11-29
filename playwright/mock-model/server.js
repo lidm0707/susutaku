@@ -135,6 +135,18 @@ const server = http.createServer(async (req, res) => {
     });
     return;
   }
+  // SearXNG-compatible search for e2e: GET /search?q=…&format=json
+  if (req.method === "GET" && req.url.startsWith("/search?")) {
+    const q = new URL(req.url, "http://mock").searchParams.get("q") || "";
+    sendJson(res, {
+      results: [1, 2, 3].map((i) => ({
+        title: `mock result ${i} for ${q}`,
+        url: `https://example.com/${i}`,
+        content: `snippet ${i}`,
+      })),
+    });
+    return;
+  }
   if (req.method === "POST" && req.url === "/v1/chat/completions") {
     const body = JSON.parse((await readBody(req)) || "{}");
     const messages = Array.isArray(body.messages) ? body.messages : [];

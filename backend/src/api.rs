@@ -33,7 +33,7 @@ use crate::infra::codex::auth::{CodexAuth, LoginStatus};
 use crate::infra::codex::chat as codex_chat;
 use crate::infra::podman::AgentSandbox;
 use crate::infra::provider_quota::QuotaBoard;
-use crate::infra::search::{DuckDuckGo, PageFetcher};
+use crate::infra::search::{PageFetcher, WebSearch};
 
 use crate::infra::zai::chat::{STREAM_EVENT_CAPACITY, StreamEvent, ZaiEngine};
 use crate::infra::zai::settings::{SettingsState, ZaiSettings};
@@ -139,7 +139,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
     let task_store_for_resources = task_store.clone();
     let engine = models.inference();
     Arc::new(ZaiChatDeps {
-        searcher: Arc::new(DuckDuckGo),
+        searcher: Arc::new(WebSearch),
         fetcher: Arc::new(PageFetcher),
         runner,
         models: models as Arc<dyn ModelSwitch>,
@@ -381,7 +381,15 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/routines/{id}/run", post(run_routine_now))
         .route("/api/routines/{id}/runs", get(list_routine_runs))
-        .route("/api/mcp/servers", get(list_mcp_servers).put(put_mcp_server))
+        .route(
+            "/api/settings/search",
+            get(get_search_engine).put(put_search_engine),
+        )
+        .route("/api/settings/search/test", post(test_search_engine))
+        .route(
+            "/api/mcp/servers",
+            get(list_mcp_servers).put(put_mcp_server),
+        )
         .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
         .route("/api/mcp/servers/{name}/test", post(test_mcp_server))
         .route("/api/activity", get(list_activity))
@@ -5500,6 +5508,110 @@ async fn test_mcp_server(
         .servers()
         .into_iter()
         .find(|s| s.name == name)
-        .ok_or_else(|| ApiError(format!("MCP server {name:?} not found"), StatusCode::NOT_FOUND))?;
+        .ok_or_else(|| {
+            ApiError(
+                format!("MCP server {name:?} not found"),
+                StatusCode::NOT_FOUND,
+            )
+        })?;
     Ok(Json(mcp_view(&reg, &server)))
+}
+
+// ── web search engine (owner only: it holds an API key) ──
+
+/// The saved engine; the Brave key never leaves the backend.
+#[derive(Serialize)]
+struct SearchEngineView {
+    engine: &'static str,
+    url: String,
+    api_key_set: bool,
+}
+
+fn search_view(e: &core_agent::toolcall::web_search::SearchEngine) -> SearchEngineView {
+    use core_agent::toolcall::web_search::SearchEngine as E;
+    SearchEngineView {
+        engine: e.id(),
+        url: match e {
+            E::Searxng { url } => url.clone(),
+            _ => String::new(),
+        },
+        api_key_set: matches!(e, E::Brave { api_key } if !api_key.is_empty()),
+    }
+}
+
+#[derive(Deserialize)]
+struct SearchEngineRequest {
+    engine: String,
+    /// Brave key; omitted keeps the stored one.
+    api_key: Option<String>,
+    url: Option<String>,
+}
+
+async fn get_search_engine(user: AuthUser) -> Result<Json<SearchEngineView>, ApiError> {
+    require_owner(&user)?;
+    Ok(Json(search_view(&crate::infra::settings::search::engine())))
+}
+
+async fn put_search_engine(
+    user: AuthUser,
+    Json(req): Json<SearchEngineRequest>,
+) -> Result<Json<SearchEngineView>, ApiError> {
+    use core_agent::toolcall::web_search::SearchEngine as E;
+    require_owner(&user)?;
+    let bad = |e: String| ApiError(e, StatusCode::BAD_REQUEST);
+    let current = crate::infra::settings::search::engine();
+    let engine = match req.engine.as_str() {
+        "duckduckgo" => E::DuckDuckGo,
+        "brave" => E::Brave {
+            api_key: match (req.api_key, &current) {
+                (Some(k), _) => k.trim().to_owned(),
+                (None, E::Brave { api_key }) => api_key.clone(),
+                (None, _) => String::new(),
+            },
+        },
+        "searxng" => E::Searxng {
+            url: req.url.unwrap_or_default().trim().to_owned(),
+        },
+        other => {
+            return Err(bad(format!(
+                "unknown engine {other:?} (duckduckgo|brave|searxng)"
+            )));
+        }
+    };
+    crate::infra::settings::search::save(&engine).map_err(bad)?;
+    Ok(Json(search_view(&engine)))
+}
+
+#[derive(Deserialize)]
+struct SearchTestRequest {
+    query: String,
+}
+
+#[derive(Serialize)]
+struct SearchHitView {
+    title: String,
+    url: String,
+    snippet: String,
+}
+
+/// Run one search with the saved engine: the "test search" button.
+async fn test_search_engine(
+    user: AuthUser,
+    Json(req): Json<SearchTestRequest>,
+) -> Result<Json<Vec<SearchHitView>>, ApiError> {
+    require_owner(&user)?;
+    let engine = crate::infra::settings::search::engine();
+    let hits = tokio::task::spawn_blocking(move || engine.search(req.query.trim()))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError(e, StatusCode::BAD_GATEWAY))?;
+    Ok(Json(
+        hits.into_iter()
+            .map(|h| SearchHitView {
+                title: h.title,
+                url: h.url,
+                snippet: h.snippet,
+            })
+            .collect(),
+    ))
 }

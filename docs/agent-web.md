@@ -11,7 +11,7 @@ graph TD
     C -->|Prompt.build| D[Inference engine - RemoteModel]
     D -->|reply text| C
     C -->|TOOL: line or coding XML| E{Tool?}
-    E -->|SEARCH| F[DuckDuckGo Searcher]
+    E -->|SEARCH| F[WebSearch: DuckDuckGo / Brave / SearXNG]
     E -->|FETCH| G[PageFetcher]
     E -->|SHELL / CODING| H[AgentSandbox runner - core-agent]
     E -->|MATH / LSP / GIT| I[host + work-tree services]
@@ -52,7 +52,7 @@ graph TD
    - While the reply parses as a `ToolCall` (`ToolCall::parse` handles both
      `TOOL:` lines and XML invokes) and the round budget
      (`TOOL_ROUNDS_MAX = 8`) is not exhausted, the tool runs:
-     - `TOOL: SEARCH <query>` → `DuckDuckGo` (blocking task), top
+     - `TOOL: SEARCH <query>` → `WebSearch` (the engine from Settings → web search, see `docs/web-search.md`; blocking task), top
        `CONTEXT_RESULTS_MAX = 5` results formatted into context,
      - `TOOL: FETCH <url>` → `PageFetcher` downloads the page into context,
      - `TOOL: SHELL <cmd>` → executed inside the **agent sandbox**; output is

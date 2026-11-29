@@ -1,9 +1,13 @@
-//! Web adapters: DuckDuckGo search + page fetch, behind outbound ports.
+//! Web adapters: search (the engine chosen in Settings — DuckDuckGo,
+//! Brave or SearXNG, all pure Rust in `core_agent::toolcall::web_search`)
+//! and page fetch, behind outbound ports.
 
 use crate::domain::SearchResult;
 use crate::port::outbound::{Fetcher, Searcher};
 
-pub struct DuckDuckGo;
+/// Searches with the saved engine; re-read per call so Settings changes
+/// apply without a restart.
+pub struct WebSearch;
 
 impl From<core_agent::toolcall::web_search::SearchResult> for SearchResult {
     fn from(r: core_agent::toolcall::web_search::SearchResult) -> Self {
@@ -15,9 +19,10 @@ impl From<core_agent::toolcall::web_search::SearchResult> for SearchResult {
     }
 }
 
-impl Searcher for DuckDuckGo {
+impl Searcher for WebSearch {
     fn search(&self, query: &str) -> Result<Vec<SearchResult>, String> {
-        core_agent::toolcall::web_search::search(query)
+        crate::infra::settings::search::engine()
+            .search(query)
             .map(|hits| hits.into_iter().map(Into::into).collect())
     }
 }

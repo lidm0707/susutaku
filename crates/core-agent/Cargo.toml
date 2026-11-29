@@ -9,6 +9,7 @@ latenspace = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 ureq = { workspace = true }
+scraper = "0.29"
 
 [lints]
 workspace = true

@@ -1676,3 +1676,47 @@ export async function remove_mcp_server(name: string): Promise<McpServerView[]> 
 export async function test_mcp_server(name: string): Promise<McpServerView> {
   return (await api(`/api/mcp/servers/${encodeURIComponent(name)}/test`, { method: "POST" })).json();
 }
+
+// ── web search engine (owner only) ──
+
+export type SearchEngineId = "duckduckgo" | "brave" | "searxng";
+
+export interface SearchEngineSettings {
+  engine: SearchEngineId;
+  url: string;
+  api_key_set: boolean;
+}
+
+export interface SearchHit {
+  title: string;
+  url: string;
+  snippet: string;
+}
+
+export async function fetch_search_engine(): Promise<SearchEngineSettings> {
+  return (await api("/api/settings/search", {}, true)).json();
+}
+
+/// `api_key` undefined keeps the stored Brave key.
+export async function save_search_engine(
+  engine: SearchEngineId,
+  opts: { api_key?: string; url?: string } = {},
+): Promise<SearchEngineSettings> {
+  return (
+    await api("/api/settings/search", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ engine, ...opts }),
+    })
+  ).json();
+}
+
+export async function test_search_engine(query: string): Promise<SearchHit[]> {
+  return (
+    await api("/api/settings/search/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ query }),
+    })
+  ).json();
+}

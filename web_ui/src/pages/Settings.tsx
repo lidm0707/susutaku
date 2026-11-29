@@ -25,6 +25,7 @@ import { SplitLayout, type SideItem } from "../ui/SplitLayout.jsx";
 import CodexLogin from "../components/CodexLogin.tsx";
 import ClaudeLogin from "../components/ClaudeLogin.tsx";
 import McpConnections from "../features/connections/McpConnections.tsx";
+import SearchEngineSettings from "../features/search/SearchEngineSettings.tsx";
 import {
   fetch_users,
   register_user,
@@ -64,7 +65,8 @@ type Tab =
   | "timezone"
   | "users"
   | "envvars"
-  | "connections";
+  | "connections"
+  | "search";
 
 const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"] as const;
 
@@ -72,6 +74,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "client", label: "client env" },
   { id: "providers", label: "ai providers" },
   { id: "connections", label: "connections" },
+  { id: "search", label: "web search" },
   { id: "alerts", label: "alerts" },
   { id: "timezone", label: "timezone" },
   { id: "users", label: "users" },
@@ -106,6 +109,7 @@ export default function Settings() {
         {tab === "users" && <UsersTab />}
         {tab === "envvars" && <EnvVarsTab />}
         {tab === "connections" && <McpConnections />}
+        {tab === "search" && <SearchEngineSettings />}
       </section>
     </main>
   );

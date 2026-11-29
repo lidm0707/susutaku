@@ -200,6 +200,12 @@ susutaku/
 - Agents created before the policy existed were backfilled with allow rules
   matching their old access; new agents default to `default` mode.
 
+## Web search
+
+- `core_agent::toolcall::web_search::SearchEngine` (DuckDuckGo results page
+  via `scraper`, Brave API, SearXNG JSON); choice in `setting.json` `search`,
+  owner-only `/api/settings/search*`. Details: `docs/web-search.md`.
+
 ## MCP connections
 
 - `crates/mcp-client` (stdio + Streamable HTTP) + `backend/src/infra/mcp.rs`
