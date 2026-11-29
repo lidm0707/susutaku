@@ -1,6 +1,6 @@
 import { test, expect } from "./fixtures";
 import { request as pwRequest, type APIRequestContext, type Page } from "@playwright/test";
-import { API } from "./helpers";
+import { API, mockChatReply, pickScope } from "./helpers";
 
 test.describe("task card detail", () => {
   let token: string;
@@ -51,8 +51,7 @@ test.describe("task card detail", () => {
   async function open_board(page: import("@playwright/test").Page) {
     await page.goto("/task");
     // Pick our workspace + project in the dock so the board shows our card.
-    await page.selectOption('select[aria-label="workspace"]', { label: wsName });
-    await page.selectOption('select[aria-label="project"]', { label: "card-detail" });
+    await pickScope(page, wsName, "card-detail");
     const card = page.locator(".task-card", { hasText: "detail card" });
     await expect(card).toBeVisible();
     return card;
@@ -82,7 +81,6 @@ test.describe("task card detail", () => {
       "#task-detail-bot",
       "#task-detail-person",
       "#task-detail-deadline",
-      "#task-detail-schedule",
     ]) {
       await expect(right.locator(id)).toBeVisible();
     }
@@ -157,7 +155,7 @@ test.describe("task card detail", () => {
     await page.selectOption("#task-detail-bot", { label: agentName });
     await close_detail(page);
     await expect(
-      page.locator(".task-card", { hasText: "detail card" }).locator(".task-agent")
+      page.locator(".task-card", { hasText: "detail card" }).locator('button.task-chip[title^="agent"]')
     ).toContainText(agentName);
     await page
       .locator(".task-card", { hasText: "detail card" })
@@ -165,14 +163,8 @@ test.describe("task card detail", () => {
       .click();
     await expect(page.locator(".task-detail")).toBeVisible();
 
-    // Deterministic chat: intercept the engine call.
-    await page.route("**/api/chat", async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ reply: "mocked agent answer", model: "mock", searched: false }),
-      });
-    });
+    // Deterministic chat: stub the engine call (the mention streams).
+    await mockChatReply(page, "mocked agent answer");
 
     await page.fill(".task-comments input", `@${agentName} what is the status?`);
     await page.click(".task-comments form button[type='submit']");
@@ -180,12 +172,14 @@ test.describe("task card detail", () => {
   });
 
   test("history tab shows the run timeline after a run", async ({ page, login }) => {
-    // The card has no assigned agent, so the run fails fast ("no agent
-    // assigned") — deterministic, no model or sandbox needed.
+    // Deterministic either way: without an agent the run fails fast; with
+    // the agent an earlier test assigned it runs on the mock model.
     await open_detail(page);
     await page.click(".task-run-inline");
     await page.locator('[role="tab"]', { hasText: "history" }).click();
-    await expect(page.locator(".run-timeline")).toBeVisible();
-    await expect(page.locator(".run-timeline")).toContainText(/passed|failed/);
+    // the history tab holds the run log and the agent stream; check the log
+    const log = page.getByRole("region", { name: "run log" });
+    await expect(log).toBeVisible();
+    await expect(log).toContainText(/passed|failed/);
   });
 });

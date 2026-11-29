@@ -14,10 +14,10 @@ function dialogWithTitle(page: Page, title: string) {
 }
 
 test.describe("dock modals", () => {
-  test("machines modal shows the machine register", async ({ page, login }) => {
+  test("runtime modal shows the machine register", async ({ page, login }) => {
     await page.goto("/task");
-    await page.click('button[title="machines"]');
-    const modal = dialogWithTitle(page, "machines");
+    await page.click('button[title="runtime"]');
+    const modal = dialogWithTitle(page, "runtime");
     await expect(modal).toBeVisible();
 
     // Register settles to rows or the empty state; the local backend host
@@ -28,29 +28,30 @@ test.describe("dock modals", () => {
     ).toBeVisible({ timeout: MODAL_SETTLE_MS });
 
     // Refresh re-fetches without closing the modal.
-    await modal.locator('button[aria-label="refresh machines"]').click();
+    await modal.locator('button[aria-label="refresh runtime"]').click();
     await expect(modal).toBeVisible();
   });
 
-  test("creating a workspace from the profile modal shows up in the activity feed", async ({
+  test("creating a workspace from the scope menu shows up in the activity feed", async ({
     page,
     login,
   }) => {
     await page.goto("/task");
     const name = `e2e-dock-ws-${Date.now()}`;
 
-    // Profile modal → "+ new workspace" opens the PromptModal.
-    await page.click('button[title="profile"]');
-    const profile = dialogWithTitle(page, "profile");
-    await expect(profile).toBeVisible();
-    await profile.locator('button[aria-label="new workspace"]').click();
+    // Scope menu → "+ new workspace" opens the PromptModal.
+    const scope = page.locator('button[title="workspace & project"]');
+    await scope.click();
+    const menu = page.locator('[role="menu"][aria-label="workspace and project"]');
+    await expect(menu).toBeVisible();
+    await menu.locator('button[aria-label="new workspace"]').click();
     const prompt = dialogWithTitle(page, "new workspace");
     await expect(prompt).toBeVisible();
     await prompt.locator('input[placeholder="name…"]').fill(name);
     await prompt.locator("form").getByRole("button", { name: "create" }).click();
     await expect(prompt).toBeHidden();
-    await profile.locator('button[aria-label="close"]').click();
-    await expect(page.locator('[role="dialog"]')).toBeHidden();
+    await scope.click();
+    await expect(menu).toBeHidden();
 
     // Activity modal fetches on open; newest-first feed carries the event.
     await page.click('button[title="activity"]');

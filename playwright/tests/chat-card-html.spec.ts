@@ -1,6 +1,6 @@
 import { request as pwRequest, type APIRequestContext, type Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
-import { API, e2eCredentials } from "./helpers";
+import { API, e2eCredentials, mockChatReply, pickScope } from "./helpers";
 
 // Covers the chat card chip (new card -> chip in chat -> click opens the card
 // page) and the html fence preview/raw toggle. Runs against the dev stack on
@@ -62,24 +62,12 @@ test.describe("chat card chip + html fence", () => {
 
   async function open_board(page: Page) {
     await page.goto("/task");
-    // Workspace/project selection lives in the profile modal (radio groups).
-    await page.click('button[title="profile"]');
-    await page
-      .locator('[role="radiogroup"][aria-label="workspaces"] [role="radio"]', {
-        hasText: WS_NAME,
-      })
-      .click();
-    await page
-      .locator('[role="radiogroup"][aria-label="projects"] [role="radio"]', {
-        hasText: "chatchip",
-      })
-      .click();
-    await page.click('[role="dialog"][aria-modal] button[aria-label="close"]');
+    await pickScope(page, WS_NAME, "chatchip");
     await expect(page.locator('button[title="add task"]')).toBeEnabled();
   }
 
   async function open_chat(page: Page) {
-    await page.click("button[aria-label='open chat']");
+    await page.click("button[aria-label='toggle chat']");
     const dialog = page.locator('[role="dialog"]');
     await expect(dialog).toBeVisible();
     return dialog;
@@ -131,15 +119,9 @@ test.describe("chat card chip + html fence", () => {
     await select_only_agent(page, dialog);
     await dialog.locator('select[title="web search mode"]').selectOption("off");
 
-    await page.route("**/api/chat/zai", async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ reply: HTML_REPLY, model: "mock", searched: false }),
-      });
-    });
+    await mockChatReply(page, HTML_REPLY);
 
-    await dialog.getByPlaceholder(/type a message/).fill("show me some html");
+    await dialog.getByPlaceholder(/message the agent/i).fill("show me some html");
     await dialog.locator('form button[type="submit"]').click();
 
     // Preview first: a sandboxed iframe renders the html for real.

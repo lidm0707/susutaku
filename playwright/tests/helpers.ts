@@ -112,3 +112,35 @@ export async function ownerCredentials(): Promise<{ username: string; password: 
     await ctx.dispose();
   }
 }
+
+/// Pick the board's workspace + project through the dock's scope menu
+/// ("workspace & project"). Each pick closes the menu, so it reopens it.
+export async function pickScope(
+  page: import("@playwright/test").Page,
+  workspace: string,
+  project: string,
+): Promise<void> {
+  const menuButton = page.locator('button[title="workspace & project"]');
+  await menuButton.click();
+  await page.selectOption('select[aria-label="workspaces"]', { label: workspace });
+  await menuButton.click();
+  const projects = page.locator('select[aria-label="projects"]');
+  await projects.locator("option", { hasText: project }).waitFor({ state: "attached" });
+  await projects.selectOption({ label: project });
+}
+
+/// Answer every chat turn with a fixed reply, whichever route the UI takes:
+/// plain `/api/chat`, `/api/chat/zai` (JSON) or `/api/chat/zai/stream` (SSE).
+export async function mockChatReply(page: import("@playwright/test").Page, reply: string): Promise<void> {
+  const body = { reply, model: "mock", searched: false };
+  await page.route(/\/api\/chat(\/zai)?\/stream$/, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: `event: turn\ndata: {}\n\nevent: done\ndata: ${JSON.stringify(body)}\n\n`,
+    }),
+  );
+  await page.route(/\/api\/chat(\/zai)?$/, (route) =>
+    route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }),
+  );
+}
