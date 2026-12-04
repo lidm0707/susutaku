@@ -6194,3 +6194,89 @@ select.agent-multi {
   margin: 0.15rem 0 0;
   color: #aaa;
 }
+
+/* phones: the dock wraps inside the screen, the docked chat covers the
+   screen, and the agents page stacks its list above the editor */
+@media (max-width: 720px) {
+  .chat {
+    padding-bottom: 7.5rem;
+  }
+
+  .dock-nav,
+  .dock-nav.shifted {
+    left: 50%;
+    width: calc(100vw - 1rem);
+    flex-wrap: wrap;
+    justify-content: center;
+    align-items: center;
+    border-radius: 16px;
+  }
+
+  .dock-out,
+  .dock-out-left {
+    position: static;
+    transform: none;
+    margin: 0;
+  }
+
+  .dock-tools {
+    margin-left: 0;
+    padding-left: 0;
+    border-left: none;
+  }
+
+  /* the nav's transform makes it the containing block: menus span the
+     dock width above it instead of overflowing the screen edge */
+  .dock-profile-menu,
+  .dock-scope-menu {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 0.5rem);
+    transform: none;
+    min-width: 0;
+  }
+
+  .dock-scope-menu {
+    flex-direction: column;
+  }
+
+  .chat-dock-main {
+    margin-right: 0;
+  }
+
+  .overlay.docked .overlay-box.modal.docked-right {
+    width: 100vw;
+    border-radius: 0;
+  }
+
+  .overlay-box.modal:has(.chat-modal-body) {
+    width: 100vw;
+  }
+
+  .chat-dock-resize {
+    display: none;
+  }
+
+  .chat-modal-body {
+    flex-direction: column-reverse;
+  }
+
+  .chat-threads {
+    width: auto;
+    max-height: 7rem;
+    border-left: none;
+    border-bottom: 1px solid #2a2a33;
+    padding-left: 0;
+    padding-bottom: 0.4rem;
+  }
+
+  .agents-layout {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+
+  .agents-side {
+    max-height: 30vh;
+  }
+}
