@@ -8,6 +8,7 @@
 #
 # Fully-containerized stacks:
 #   make e2e         # postgres + mock-model + backend + web + playwright
+#   make update      # git pull --ff-only, then make deploy
 #
 # Everything: make down
 
@@ -23,7 +24,11 @@ MODEL_PORT   := 8992
 
 MOCK_IMAGE := susutaku-mock-model
 
-.PHONY: help run up down web db logs backend mock-model e2e e2e-down clean cover cover-html
+# make update pulls this remote/branch before deploying (override: make update GIT_BRANCH=dev)
+GIT_REMOTE := origin
+GIT_BRANCH := main
+
+.PHONY: help run up down web db logs backend mock-model e2e e2e-down clean cover cover-html deploy undeploy update
 
 help:
 	@grep -E '^# |^[a-z-]+:' Makefile
@@ -43,6 +48,11 @@ deploy:
 	$(COMPOSE) $(DEPLOY) up --build -d
 	@until curl -sf http://localhost:$(WEB_PORT) >/dev/null; do sleep 1; done
 	@echo "up: http://localhost:$(WEB_PORT) (login: owner/owner first run)"
+
+## update: pull the latest code (fast-forward only: stops if local commits diverged), then deploy
+update:
+	git pull --ff-only $(GIT_REMOTE) $(GIT_BRANCH)
+	$(MAKE) deploy
 
 ## undeploy: stop the deploy stack (keeps data)
 undeploy:
