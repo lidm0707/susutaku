@@ -7,6 +7,7 @@ use core_agent::toolcall::net_guard;
 use task_rs::permission::{explain, suggest_rule, url_host};
 use task_rs::{Decision, PermRequest, PermTool, Permissions, Verdict};
 
+use crate::domain::valueobject::MemScope;
 use crate::domain::{ApprovalAnswer, PendingCall, ToolCall, ToolKind, ToolSet};
 
 const HTTP_SCHEME: &str = "http://";
@@ -144,6 +145,7 @@ impl PermissionGate {
             PermTool::Coding => ToolKind::Coding,
             PermTool::Agent => ToolKind::Agent,
             PermTool::Mcp => ToolKind::Mcp,
+            PermTool::Memory | PermTool::MemoryShare => ToolKind::Memory,
             // never a model tool call: it gates the sandbox, which runs shell
             PermTool::Network => ToolKind::Shell,
         }
@@ -160,6 +162,16 @@ impl PermissionGate {
             ToolKind::Coding => PermTool::Coding,
             ToolKind::Agent => PermTool::Agent,
             ToolKind::Mcp => PermTool::Mcp,
+            ToolKind::Memory => PermTool::Memory,
+        }
+    }
+
+    /// Rule tool for a memory scope: own notes stay in the work tree,
+    /// shared notes outlive it.
+    pub const fn memory_tool(scope: MemScope) -> PermTool {
+        match scope {
+            MemScope::Own => PermTool::Memory,
+            MemScope::Share => PermTool::MemoryShare,
         }
     }
 
@@ -172,6 +184,7 @@ impl PermissionGate {
             ToolCall::Coding { path, .. } => (PermTool::Coding, path.clone()),
             ToolCall::AgentRun { agent, .. } => (PermTool::Agent, agent.clone()),
             ToolCall::Mcp { server, tool, .. } => (PermTool::Mcp, format!("{server}:{tool}")),
+            ToolCall::Memory { scope, name, .. } => (Self::memory_tool(*scope), name.as_str().to_owned()),
             ToolCall::BoardList => (PermTool::Board, OP_BOARD_LIST.to_owned()),
             ToolCall::CardFind { .. } => (PermTool::Board, OP_CARD_FIND.to_owned()),
             ToolCall::CardCreate { .. } => (PermTool::Card, OP_CARD_CREATE.to_owned()),

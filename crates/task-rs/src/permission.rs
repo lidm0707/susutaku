@@ -25,10 +25,16 @@ pub enum PermTool {
     Network,
     /// A tool on a connected MCP server; subject `server:tool`.
     Mcp,
+    /// Own memory: a note saved inside the run's temporary work tree
+    /// (`.mem/<name>.md`); subject is the note name.
+    Memory,
+    /// Shared memory: a note saved to the project's `mem_share` folder,
+    /// read by every later run; subject is the note name.
+    MemoryShare,
 }
 
 impl PermTool {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Search,
         Self::Fetch,
         Self::Shell,
@@ -39,6 +45,8 @@ impl PermTool {
         Self::Agent,
         Self::Network,
         Self::Mcp,
+        Self::Memory,
+        Self::MemoryShare,
     ];
 
     pub const fn as_str(&self) -> &'static str {
@@ -53,6 +61,8 @@ impl PermTool {
             Self::Agent => "Agent",
             Self::Network => "Network",
             Self::Mcp => "Mcp",
+            Self::Memory => "Memory",
+            Self::MemoryShare => "MemoryShare",
         }
     }
 
@@ -70,6 +80,12 @@ impl PermTool {
     /// without asking (like Claude Code's Read/Grep/Glob).
     pub const fn is_read_only(&self) -> bool {
         matches!(self, Self::Search | Self::Board)
+    }
+
+    /// Edits that stay inside the run's own work tree, which `acceptEdits`
+    /// allows. Shared memory is not one: it outlives the work tree.
+    pub const fn is_work_tree_edit(&self) -> bool {
+        matches!(self, Self::Coding | Self::Memory)
     }
 }
 
@@ -134,7 +150,7 @@ impl PermissionMode {
         match (self, unattended) {
             (Self::Bypass, false) => Decision::Allow,
             (Self::Plan, _) if !tool.is_read_only() => Decision::Deny,
-            (Self::AcceptEdits, _) if tool == PermTool::Coding => Decision::Allow,
+            (Self::AcceptEdits, _) if tool.is_work_tree_edit() => Decision::Allow,
             _ if tool.is_read_only() => Decision::Allow,
             _ => Decision::Ask,
         }
@@ -534,9 +550,9 @@ pub fn suggest_rule(tool: PermTool, subject: &str) -> Option<Rule> {
         | PermTool::Card
         | PermTool::Routine
         | PermTool::Agent
-        | PermTool::Mcp => {
-            subject.to_owned()
-        }
+        | PermTool::Mcp
+        | PermTool::Memory
+        | PermTool::MemoryShare => subject.to_owned(),
     };
     (!pattern.is_empty()).then_some(Rule {
         tool,
@@ -649,6 +665,9 @@ pub fn explain(decision: Decision, reason: &str, tool: PermTool) -> String {
             }
             (Some(_), Decision::Ask) => {
                 format!("No rule allows {t} for this agent yet, so it asks first.")
+            }
+            (Some(_), Decision::Allow) if tool.is_work_tree_edit() => {
+                format!("{t} only changes the agent's own work tree, so it runs without asking.")
             }
             (Some(_), Decision::Allow) => format!("{t} is read-only, so it runs without asking."),
             (Some(_), Decision::Deny) => format!("{t} is not allowed for this agent."),

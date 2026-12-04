@@ -61,6 +61,8 @@ struct ZaiChatDeps {
     store: std::sync::Arc<crate::infra::postgres::Store>,
     agent_run: Arc<dyn AgentRun>,
     thread_envs: Arc<dyn ThreadEnvs>,
+    /// MEMORY notes: shared per project, own per work tree.
+    mem_notes: Arc<dyn crate::port::outbound::MemNoteStore>,
     /// Persists tool artifacts onto the turn's target card.
     resources: Arc<ResourceService>,
     /// Live chat runs keyed by client run id, for cancellation.
@@ -158,6 +160,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         store: task_store,
         agent_run: Arc::new(crate::infra::manager_run::ManagerRun::new(manager)),
         thread_envs: Arc::new(crate::infra::thread_env::ThreadEnvManager::new()),
+        mem_notes: Arc::new(crate::infra::mem_notes::MemNotes::new()),
         resources: Arc::new(ResourceService::new(Arc::new(
             crate::infra::postgres::PgTask::new(task_store_for_resources),
         ))),
@@ -1844,6 +1847,7 @@ async fn chat_zai(
     )
     .with_agent_run(zai_deps_.agent_run.clone())
     .with_thread_envs(zai_deps_.thread_envs.clone())
+    .with_mem_notes(zai_deps_.mem_notes.clone())
     .with_resources(deps.resources.clone());
     let message = match build_system_message(&req.system)? {
         Some(sys) => format!("{}\n\n{}", sys.content, req.message),
@@ -1973,6 +1977,7 @@ async fn chat_zai_stream(
     )
     .with_agent_run(deps.agent_run.clone())
     .with_thread_envs(deps.thread_envs.clone())
+    .with_mem_notes(deps.mem_notes.clone())
     .with_resources(deps.resources.clone())
     .with_tool_events(tool_tx)
     .with_approvals(Arc::new(crate::app::approval::StreamApprovals::new(

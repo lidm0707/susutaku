@@ -119,6 +119,7 @@ async fn main() {
             manager.clone(),
         )))
         .with_thread_envs(Arc::new(backend::infra::thread_env::ThreadEnvManager::new()))
+        .with_mem_notes(Arc::new(backend::infra::mem_notes::MemNotes::new()))
         .with_skills(skills)
         // plain /api/chat turns wait for answers the UI finds by polling
         .with_approvals(Arc::new(backend::app::approval::StreamApprovals::polled(

@@ -9,12 +9,15 @@ use crate::domain::{
     SkillService, TOOL_DENIED, TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall,
     ToolEvent, ToolKind, ToolSet, ToolUse,
 };
+use crate::domain::valueobject::{MemName, MemScope};
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::ModelEngines;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentRun, Approvals, BoardOps, ChatMemory, Fetcher, Inference, ModelSwitch,
-    Runner, Searcher, ThreadEnvs,
+    AgentConfigRepo, AgentRun, Approvals, BoardOps, ChatMemory, Fetcher, Inference, MemNoteStore,
+    ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use task_rs::resource::UpsertResource;
 use task_rs::{Decision, Permissions, ThinkLevel};
 
@@ -75,6 +78,86 @@ fn use_base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
+/// Prefix of the work tree a chat turn without a thread id gets.
+pub const ONE_TURN_PREFIX: &str = "turn-";
+/// Fed back when a file tool runs but no isolated work tree exists.
+pub const NOTE_NO_WORK_TREE: &str =
+    "no isolated work tree could be created for this chat, so file tools are off this turn: ";
+/// Fed back when MEMORY runs but no note store is wired.
+pub const NOTE_NO_MEM_STORE: &str = "memory notes are not enabled on this server";
+
+/// Where one chat turn's file tools (shell, coding, own memory) run. Every
+/// turn gets its own work tree; the shared global sandbox is used only when
+/// no thread environments are wired at all (tests, minimal setups).
+enum TurnEnv {
+    /// The thread's own work tree, kept between turns (idle sweep removes it).
+    Thread(Arc<dyn Runner>),
+    /// A work tree for this turn only; released when the turn ends.
+    OneTurn { key: String, runner: Arc<dyn Runner> },
+    /// No thread environments are wired.
+    Shared(Arc<dyn Runner>),
+    /// Environments are wired but this one could not be created: file
+    /// tools fail instead of silently falling back to a shared folder.
+    Unavailable(String),
+}
+
+impl TurnEnv {
+    fn runner(&self) -> Arc<dyn Runner> {
+        match self {
+            Self::Thread(r) | Self::OneTurn { runner: r, .. } | Self::Shared(r) => Arc::clone(r),
+            Self::Unavailable(why) => Arc::new(NoWorkTree(why.clone())),
+        }
+    }
+
+    /// Host path of the work tree (own memory lives in its `.mem`).
+    fn work_tree(&self) -> Option<PathBuf> {
+        match self {
+            Self::Thread(r) | Self::OneTurn { runner: r, .. } | Self::Shared(r) => {
+                Some(r.workspace_root())
+            }
+            Self::Unavailable(_) => None,
+        }
+    }
+
+    /// Ends the turn: a one-turn work tree (and its own memory) is deleted.
+    fn release(&self, envs: Option<&Arc<dyn ThreadEnvs>>) {
+        if let (Self::OneTurn { key, .. }, Some(envs)) = (self, envs) {
+            envs.release(key);
+        }
+    }
+}
+
+/// Runner for a turn whose work tree could not be created: every file
+/// tool fails with the reason.
+struct NoWorkTree(String);
+
+impl Runner for NoWorkTree {
+    fn run(&self, _cmd: &str) -> Result<String, String> {
+        Err(format!("{NOTE_NO_WORK_TREE}{}", self.0))
+    }
+
+    fn write_file(&self, _path: &str, _content: &str) -> Result<(), String> {
+        Err(format!("{NOTE_NO_WORK_TREE}{}", self.0))
+    }
+
+    fn workspace_root(&self) -> PathBuf {
+        PathBuf::new()
+    }
+}
+
+/// Unique key for a one-turn work tree.
+fn one_turn_key() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{ONE_TURN_PREFIX}{nanos}-{}",
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 pub struct ChatUseCase {
     searcher: Arc<dyn Searcher>,
     fetcher: Arc<dyn Fetcher>,
@@ -103,6 +186,8 @@ pub struct ChatUseCase {
     /// Routes a mentioned agent's configured cloud model to its engine;
     /// `None` (or an unknown model) keeps every turn on the shared engine.
     engines: Option<Arc<dyn ModelEngines>>,
+    /// Markdown memory notes (MEMORY tool + prompt); `None` disables both.
+    mem_notes: Option<Arc<dyn MemNoteStore>>,
 }
 
 impl ChatUseCase {
@@ -133,6 +218,7 @@ impl ChatUseCase {
             tools_tx: None,
             approvals: None,
             engines: None,
+            mem_notes: None,
         }
     }
 
@@ -200,16 +286,29 @@ impl ChatUseCase {
         self
     }
 
-    /// The runner this turn's tools use: the thread's own environment when
-    /// one exists (or can be created), else the shared work tree.
-    fn turn_runner(&self, thread_id: Option<&str>, agent: Option<&str>) -> Arc<dyn Runner> {
-        if let Some(envs) = self.thread_envs.as_ref()
-            && let Some(tid) = thread_id
-            && let Ok(runner) = envs.runner_for(tid, agent)
-        {
-            return runner;
+    /// Saves MEMORY notes and puts saved notes into every prompt.
+    pub fn with_mem_notes(mut self, mem_notes: Arc<dyn MemNoteStore>) -> Self {
+        self.mem_notes = Some(mem_notes);
+        self
+    }
+
+    /// This turn's work tree: the thread's own, or a one-turn one when the
+    /// chat has no thread id. Never the shared sandbox while thread
+    /// environments are wired.
+    fn turn_env(&self, thread_id: Option<&str>, agent: Option<&str>) -> TurnEnv {
+        let Some(envs) = self.thread_envs.as_ref() else {
+            return TurnEnv::Shared(Arc::clone(&self.runner));
+        };
+        let thread = thread_id.map(str::trim).filter(|t| !t.is_empty());
+        let key = thread.map_or_else(one_turn_key, str::to_owned);
+        match (envs.runner_for(&key, agent), thread) {
+            (Ok(runner), Some(_)) => TurnEnv::Thread(runner),
+            (Ok(runner), None) => TurnEnv::OneTurn { key, runner },
+            (Err(e), _) => {
+                tracing::warn!(error = %e, "chat work tree unavailable");
+                TurnEnv::Unavailable(e)
+            }
         }
-        Arc::clone(&self.runner)
     }
 
     /// Embeds the skill sheets attached to the named agent into every prompt.
@@ -643,8 +742,54 @@ impl ChatHandling for ChatUseCase {
         Some(self.engine.clone())
     }
 
-    /// Zed-style agentic loop: the model may call tools before answering.
+    /// One chat turn in its own work tree; a one-turn work tree is removed
+    /// when the turn ends, whatever the outcome.
     async fn execute(&self, cmd: ChatCmd) -> Result<ChatOutcome, String> {
+        let env = self.turn_env(cmd.thread_id.as_deref(), cmd.agent.as_deref());
+        let outcome = self.run_turn(cmd, &env).await;
+        env.release(self.thread_envs.as_ref());
+        outcome
+    }
+}
+
+impl ChatUseCase {
+    /// Save one MEMORY note: share → the project's `mem_share` folder, own →
+    /// this turn's work tree. Returns the model-facing result line.
+    async fn save_memory(
+        &self,
+        env: &TurnEnv,
+        project: Option<i64>,
+        scope: MemScope,
+        name: MemName,
+        text: String,
+    ) -> Result<String, String> {
+        let Some(store) = self.mem_notes.as_ref().map(Arc::clone) else {
+            return Err(NOTE_NO_MEM_STORE.to_owned());
+        };
+        let work_tree = env.work_tree();
+        tokio::task::spawn_blocking(move || {
+            store
+                .save(scope, project, work_tree.as_deref(), &name, &text)
+                .map(|_| format!("saved {} memory note {}", scope.as_str(), name.file_name()))
+        })
+        .await
+        .map_err(|_| "memory task panicked".to_string())?
+    }
+
+    /// Saved notes (shared for the project, then this work tree's own) for
+    /// the top of the prompt; empty without a store or notes.
+    async fn memory_context(&self, env: &TurnEnv, project: Option<i64>) -> String {
+        let Some(store) = self.mem_notes.as_ref().map(Arc::clone) else {
+            return String::new();
+        };
+        let work_tree = env.work_tree();
+        tokio::task::spawn_blocking(move || store.prompt_context(project, work_tree.as_deref()))
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Zed-style agentic loop: the model may call tools before answering.
+    async fn run_turn(&self, cmd: ChatCmd, env: &TurnEnv) -> Result<ChatOutcome, String> {
         let allow_tools = cmd.mode == SearchMode::Auto;
         let think_level = self.agent_think_level(cmd.agent.as_deref()).await;
         // Agent-configured thinking joins the per-request toggle: either one
@@ -652,10 +797,10 @@ impl ChatHandling for ChatUseCase {
         let think = cmd.think || think_level.on();
         let (available, policy) = self.agent_policy(cmd.agent.as_deref()).await;
         let tools = PermissionGate::offered(&available, &policy);
-        // Per-thread sandbox: coding threads get their own environment.
-        let base_runner = self.turn_runner(cmd.thread_id.as_deref(), cmd.agent.as_deref());
+        // This turn's own work tree (thread or one-turn), never a shared one.
+        let base_runner = env.runner();
 
-        let mut context = String::new();
+        let mut context = self.memory_context(env, cmd.project_id).await;
         let mut memories: Vec<String> = Vec::new();
         if let Some(thread) = cmd.thread_id.as_deref() {
             memories = self.recall_blocking(thread, &cmd.message).await;
@@ -873,6 +1018,17 @@ impl ChatHandling for ChatUseCase {
                         let label = format!("{server}.{tool} {args}");
                         let result = mcp_call_blocking(server, tool, args).await;
                         trace.push(ToolUse::new(ToolKind::Mcp, &label, &result));
+                        emit_tool(trace.last().expect("just pushed"));
+                        let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
+                        context.push_str(TOOL_RESULT_HEADER);
+                        context.push_str(&out);
+                    }
+                    ToolCall::Memory { scope, name, text } if tools.allows(ToolKind::Memory) => {
+                        let label = format!("{} {}", scope.as_str(), name.file_name());
+                        let result = self
+                            .save_memory(env, cmd.project_id, scope, name, text)
+                            .await;
+                        trace.push(ToolUse::new(ToolKind::Memory, &label, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
                         context.push_str(TOOL_RESULT_HEADER);

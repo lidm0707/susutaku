@@ -20,6 +20,7 @@ pub const TOOL_AGENT_RUN_INSTRUCTION: &str = "You HAVE an agent-run tool for mak
 pub const TOOL_RULES: &str = "If a tool would help, reply with ONLY one tool line (like: TOOL: SEARCH apple mlx). The system runs it and gives you results. Never say you cannot access the web. Otherwise answer directly. NEVER use XML or function-call syntax for tools (no <invoke>, no <tool_call>) — only plain TOOL: lines are understood.\n\n";
 pub const BOARD_TOOL_INSTRUCTION: &str = "You ALSO have task board tools. A CARD is the unit of work: it carries its assigned agent, an optional image and an optional routine (recurring schedule); the backend scheduler runs routine cards on the host:\n- TOOL: CARD_FIND <query> - find cards whose title or description contain the query words; each hit prints its card id, project, agent, image and cron\n- TOOL: BOARD_LIST - list projects and cards with their ids\n- TOOL: CARD_CREATE <project_id> <title> [| <description>] - create a task card. The title is a SHORT summary (max ~6 words); after ` | ` put a description that captures the task/data the card is about (goal, steps, context). When the user asks to create/save a card — or writes out card content — you MUST create it with CARD_CREATE; NEVER paste card content into your reply as markdown instead of creating the card. project_id is a NUMERIC id: when you don't know it, call BOARD_LIST first — NEVER write a placeholder word like `project` as an id.\n- TOOL: CARD_AGENT <card_id> <agent_name> - assign the agent that runs the card. EVERY card MUST get an agent before it can run — always do this right after CARD_CREATE; an agentless card FAILS on every run. card_id is the NUMERIC id CARD_CREATE printed.\n- TOOL: CARD_IMAGE <card_id> <image> - set the card's sandbox image (container image used by the run); `CARD_IMAGE <card_id> clear` removes it. Only when the user asks for a specific image.\n- TOOL: CARD_ROUTINE <card_id> <cron> - give a card a routine: a 5-field UTC cron (e.g. 0 */5 * * * runs every 5 hours); the scheduler runs the card's agent when due. There is no standalone \"routine\" object — routines are card schedules.\n- TOOL: CARD_ROUTINE_CLEAR <card_id> - remove a card's routine (it stops recurring; the card and its agent stay).\n- TOOL: CARD_RUN <card_id> - run the card's assigned agent ONCE right now and get the result back. Use when the user says \"run it/do it now\"; it is NOT needed after setting a routine.\nAfter each setup step report back in one short line: what was created/found (card id), the assigned agent, the routine cron if any, and what happens next (runs now / runs on schedule).\nMODIFYING an existing card (user names a card, or asks to change/clear a routine or agent): do NOT create anything. First call BOARD_LIST to find the card id by its title, then call the relevant tool with that id.\nFor brand-new recurring work: CARD_CREATE the card, CARD_AGENT it, then CARD_ROUTINE it with the cron. Reply with ONLY one tool line per turn.\nWHEN THE USER ASKS YOU TO DO A TASK: first CARD_FIND with 2-4 topic words of the task. If a matching card exists, reuse its id; otherwise CARD_CREATE a new card whose description holds the plan (goal, steps, context). Then ALWAYS CARD_AGENT the card — the agent's own tools (shell, fetch, search, git, …) do the work, no pipeline needed. Only if the work must run on a schedule, also CARD_ROUTINE the card with a cron; to run it right now, CARD_RUN it. Reply with ONLY one tool line per turn.\nACT, DON'T ASK: when the user asks to add/build/change/create something, their message IS the task spec — start the flow above immediately (CARD_CREATE → CARD_AGENT → CARD_RUN now; default: no routine). NEVER reply by asking what the task is, which agent to use (use the chat's bound CHAT AGENT), or whether to schedule; fill gaps with reasonable assumptions from the user's own words.\n\n";
 pub const TOOL_MCP_HEADER: &str = "You HAVE tools from connected MCP servers. Call one with ONE line: TOOL: MCP <server>.<tool> <json arguments object> (e.g. TOOL: MCP gmail.search {\"query\": \"invoice\"}). Available:\n";
+pub const TOOL_MEMORY_INSTRUCTION: &str = "You HAVE memory notes (Markdown). Save one with this block (XML is allowed here, like the coding block):\n<invoke name=\"memory\"><parameter name=\"scope\">share or own</parameter><parameter name=\"name\">short-name</parameter><parameter name=\"text\">markdown note</parameter></invoke>\nor, for a one-line note: TOOL: MEMORY share|own <name> | <text>\n- share: knowledge worth keeping for the whole project (decisions, how-tos, gotchas). Saved to mem_share and shown to every later chat and card run in this project. NEVER put secrets, keys, tokens or personal data in a shared note.\n- own: scratch notes for this work only. Saved in your temporary work tree and lost when it is cleaned up.\nNames use letters, digits, - and _. Saving an existing name replaces that note.\n";
 pub const TOOL_RESULT_HEADER: &str = "\n\nTool results:\n";
 pub const TOOL_DENIED: &str = "tool denied: this agent is not permitted to use that tool";
 pub const SKILL_CONTEXT_OPEN: &str = "<context>\n";
@@ -38,10 +39,11 @@ enum Section {
     Board,
     Agent,
     Mcp,
+    Memory,
 }
 
 impl Section {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Web,
         Self::Shell,
         Self::Rules,
@@ -49,6 +51,7 @@ impl Section {
         Self::Board,
         Self::Agent,
         Self::Mcp,
+        Self::Memory,
     ];
 
     fn render(&self, tools: &ToolSet, offer_board: bool) -> Option<String> {
@@ -70,6 +73,9 @@ impl Section {
                 Some(TOOL_AGENT_RUN_INSTRUCTION.to_owned())
             }
             Self::Mcp if tools.allows(ToolKind::Mcp) => Self::mcp_section(),
+            Self::Memory if tools.allows(ToolKind::Memory) => {
+                Some(TOOL_MEMORY_INSTRUCTION.to_owned())
+            }
             _ => None,
         }
     }

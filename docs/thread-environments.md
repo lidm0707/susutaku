@@ -18,8 +18,16 @@ deletable when done.
 - First coding tool use in a thread (SHELL / coding / LSP) spawns a podman
   sandbox rooted at `work/thread-envs/<thread_id>` (host side, one directory
   per thread). Same thread reuses it; different threads are fully isolated.
-- Threads without an id, or when the environment cannot be created, keep
-  using the shared work tree — old behavior unchanged.
+- A turn without a thread id gets a one-turn work tree
+  (`work/thread-envs/turn-<nanos>-<seq>`), deleted when the turn ends.
+- If the environment cannot be created, the turn's file tools fail with
+  `NOTE_NO_WORK_TREE`; there is **no** fallback to the shared sandbox. The
+  shared sandbox is used only when no thread environments are wired at all
+  (tests, minimal setups).
+- Memory notes (MEMORY tool): `own` notes live in `<work tree>/.mem/` and go
+  with the work tree; `share` notes live in `mem_share/<project id>/` and are
+  kept. Both are put at the top of every later prompt (shared first). See
+  `backend/src/infra/mem_notes.rs`.
 - Artifacts a turn produces (files the agent wrote) are attached to the
   target card from that thread's own work tree.
 

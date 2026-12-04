@@ -1,6 +1,8 @@
 //! Entity: a tool invocation parsed out of a model reply. It is the object
 //! the chat use case acts upon in the agentic loop.
 
+use crate::domain::valueobject::{MEM_TEXT_MAX, MemName, MemScope};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolCall {
     Search(String),
@@ -48,6 +50,13 @@ pub enum ToolCall {
         tool: String,
         args: String,
     },
+    /// Save a Markdown note: `share` → the project's `mem_share` folder
+    /// (kept), `own` → this work tree's `.mem` folder (temporary).
+    Memory {
+        scope: MemScope,
+        name: MemName,
+        text: String,
+    },
 }
 
 const TOOL_PREFIX: &str = "TOOL:";
@@ -74,6 +83,8 @@ const XML_CARD_FIND: &str = "card_find";
 const XML_CARD_FIND_ALIAS: &str = "find_card";
 const XML_AGENT_RUN: &str = "agent_run";
 const XML_MCP: &str = "mcp";
+const XML_MEMORY: &str = "memory";
+const TOOL_MEMORY: &str = "MEMORY";
 const TOOL_SEARCH: &str = "SEARCH";
 const TOOL_FETCH: &str = "FETCH";
 const TOOL_SHELL: &str = "SHELL";
@@ -216,8 +227,27 @@ impl ToolCall {
             }),
             TOOL_AGENT_RUN => Self::parse_agent_run(arg),
             TOOL_MCP => Self::parse_mcp(arg),
+            TOOL_MEMORY => {
+                let (head, text) = arg.split_once(DESC_SEP.trim())?;
+                let (scope, name) = head.trim().split_once(' ')?;
+                Self::memory(scope, name, text)
+            }
             _ => None,
         }
+    }
+
+    /// `MEMORY share|own <name> | <markdown>`; `None` on a bad scope or
+    /// name, or an empty / oversized body.
+    fn memory(scope: &str, name: &str, text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() || text.len() > MEM_TEXT_MAX {
+            return None;
+        }
+        Some(Self::Memory {
+            scope: MemScope::parse(scope)?,
+            name: MemName::parse(name).ok()?,
+            text: text.to_string(),
+        })
     }
 
     /// Fallback for models that answer with Anthropic-style
@@ -284,6 +314,7 @@ impl ToolCall {
                 p("tool")?.trim(),
                 p("arguments").unwrap_or(EMPTY_ARGS)
             )),
+            XML_MEMORY => Self::memory(p("scope")?, p("name")?, p("text")?),
             _ => None,
         }
     }

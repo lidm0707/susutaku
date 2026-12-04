@@ -34,3 +34,18 @@ fn env_dir_survives_manager_recreation() {
     let runner = manager.runner_for("303", None).expect("env");
     assert_eq!(runner.workspace_root(), root);
 }
+
+#[test]
+fn release_deletes_the_env_and_its_own_memory() {
+    let manager = ThreadEnvManager::new();
+    let runner = manager.runner_for("turn-release-test", None).expect("env");
+    let mem = runner.workspace_root().join(".mem");
+    std::fs::create_dir_all(&mem).expect("mkdir .mem");
+    std::fs::write(mem.join("todo.md"), "scratch").expect("write note");
+    manager.release("turn-release-test");
+    assert!(!mem.exists(), "own memory goes with the work tree");
+    // a fresh env under the same id starts empty
+    let again = manager.runner_for("turn-release-test", None).expect("env");
+    assert!(!again.workspace_root().join(".mem").exists());
+    manager.release("turn-release-test");
+}

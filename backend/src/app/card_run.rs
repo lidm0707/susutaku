@@ -18,7 +18,9 @@ use task_rs::store::{CardRow, RunRecordNew, StoreError};
 use task_rs::{AgentConfigRow, Decision, Permissions, SkillRow, TaskStatus};
 
 use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
-use crate::port::outbound::{Inference, ModelEngines};
+use crate::domain::valueobject::{MemName, MemScope};
+use crate::infra::mem_notes::MemNotes;
+use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
 
 use super::task::TaskApp;
@@ -71,7 +73,7 @@ pub const NOTE_SPAWN_ERR: &str = "work tree spawn failed: ";
 pub const NOTE_WRITE_ERR: &str = "file write failed: ";
 pub const NOTE_JOIN: &str = "manager task panicked";
 pub const DENIED_NOTE: &str =
-    "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block";
+    "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block, or the memory block";
 pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do the task with real commands and files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nWhen done, reply with a final text summary (no tool line); it is posted to the card together with the terminal output.\n";
 /// Appended to the work prompt so the model never burns rounds on downloads
 /// that cannot work (or knows they can).
@@ -133,6 +135,9 @@ pub const MALFORMED_LABEL: &str = "malformed";
 pub const REMINDERS_MAX: usize = 2;
 pub const WORK_REMINDER: &str = "Your reply contained no tool call and no code, so nothing was done. You MUST reply with a line starting exactly `TOOL: ` (e.g. `TOOL: SHELL <cmd>`), or a coding block, to act on the work tree. Plain explanations are NOT accepted before the work is done.";
 pub const PATH_ESCAPE: &str = "path escape rejected: ";
+/// MEMORY in a card run: share keeps the note for the project, own keeps it
+/// in this card's work tree, which is deleted when the run ends.
+pub const CARD_MEMORY_HINT: &str = "- memory block: <invoke name=\"memory\"><parameter name=\"scope\">share or own</parameter><parameter name=\"name\">short-name</parameter><parameter name=\"text\">markdown</parameter></invoke> — share = keep for the whole project (mem_share; never secrets), own = this work tree only, deleted when the run ends\n";
 
 /// Optional work-tree dependency: wraps the manager so card runs execute in
 /// a real sandboxed work tree instead of pure text inference.
@@ -524,10 +529,13 @@ pub fn work_prompt(
     transcript: &str,
     skills: &[SkillRow],
     network: bool,
+    memory: &str,
 ) -> String {
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
     prompt.push_str(TOOL_HINT);
+    prompt.push_str(CARD_MEMORY_HINT);
+    prompt.push_str(memory);
     prompt.push_str(&mcp_offer(cfg));
     prompt.push_str(if network { NETWORK_ON } else { NETWORK_OFF });
     prompt.push_str(transcript);
@@ -756,7 +764,15 @@ async fn execute_work(
             ran_out = false;
             break;
         }
-        let prompt = work_prompt(&cfg, card, &transcript.render(), &skills, run.network);
+        let memory = card_memory(card.project_id, &work_tree).await;
+        let prompt = work_prompt(
+            &cfg,
+            card,
+            &transcript.render(),
+            &skills,
+            run.network,
+            &memory,
+        );
         let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
             .await
         {
@@ -784,7 +800,7 @@ async fn execute_work(
         match step {
             WorkStep::Tool(call) => {
                 let label = call_label(&call);
-                let out = match exec_tool(wt, &run, &work_tree, &policy, &grants, call).await {
+                let out = match exec_tool(wt, &run, &work_tree, card.project_id, &policy, &grants, call).await {
                     ToolStep::Output(out) => out,
                     ToolStep::NeedsApproval(pending) => {
                         // Nobody is watching: park the run in review with the
@@ -926,12 +942,43 @@ fn transcript_of(outcome: &TaskOutcome) -> String {
         .join("\n")
 }
 
+/// Saved notes for a card run's prompt: the project's shared notes, then
+/// this card's own (work tree) notes.
+async fn card_memory(project: Option<i64>, work_tree: &Path) -> String {
+    let work_tree = work_tree.to_path_buf();
+    tokio::task::spawn_blocking(move || MemNotes::new().prompt_context(project, Some(&work_tree)))
+        .await
+        .unwrap_or_default()
+}
+
+/// MEMORY in a card run: share → `mem_share/<project>`, own → this card's
+/// work tree (gone at teardown).
+async fn save_card_memory(
+    project: Option<i64>,
+    work_tree: &Path,
+    scope: MemScope,
+    name: MemName,
+    text: String,
+) -> Result<String, String> {
+    let work_tree = work_tree.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        MemNotes::new()
+            .save(scope, project, Some(&work_tree), &name, &text)
+            .map(|_| format!("saved {} memory note {}", scope.as_str(), name.file_name()))
+    })
+    .await
+    .map_err(|_| "memory task panicked".to_string())?
+}
+
 fn call_label(call: &ToolCall) -> String {
     match call {
         ToolCall::Shell(cmd) => format!("SHELL {cmd}"),
         ToolCall::AgentRun { cmd, .. } => format!("AGENT_RUN {cmd}"),
         ToolCall::Coding { path, .. } => format!("CODING {path}"),
         ToolCall::Mcp { server, tool, args } => format!("MCP {server}.{tool} {args}"),
+        ToolCall::Memory { scope, name, .. } => {
+            format!("MEMORY {} {}", scope.as_str(), name.file_name())
+        }
         other => format!("{other:?}"),
     }
 }
@@ -1048,6 +1095,7 @@ async fn exec_tool(
     wt: &WorkTree,
     run: &SandboxRun,
     work_tree: &Path,
+    project: Option<i64>,
     policy: &Permissions,
     grants: &[PendingCall],
     call: ToolCall,
@@ -1072,6 +1120,9 @@ async fn exec_tool(
         },
         ToolCall::Mcp { server, tool, args } => {
             tool_out(crate::app::chat::mcp_call_blocking(server, tool, args).await)
+        }
+        ToolCall::Memory { scope, name, text } => {
+            tool_out(save_card_memory(project, work_tree, scope, name, text).await)
         }
         _ => DENIED_NOTE.to_owned(),
     })

@@ -65,6 +65,8 @@ services:
       - settings:/data/settings
       # agent work trees (AGENTS_ROOT = work/agents) survive redeploys
       - work:/app/work
+      # shared memory notes (mem_share/<project>/*.md) outlive work trees
+      - mem-share:/app/mem_share
       # podman storage + sandbox image cache survive redeploys
       - podman-storage:/var/lib/containers/storage
     security_opt:
@@ -102,4 +104,5 @@ volumes:
   codex-home:
   settings:
   work:
+  mem-share:
   podman-storage:

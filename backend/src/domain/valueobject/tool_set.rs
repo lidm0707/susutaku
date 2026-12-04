@@ -12,10 +12,12 @@ pub enum ToolKind {
     Coding,
     Agent,
     Mcp,
+    /// Save memory notes (own work tree or shared project folder).
+    Memory,
 }
 
 impl ToolKind {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Search,
         Self::Fetch,
         Self::Shell,
@@ -25,10 +27,11 @@ impl ToolKind {
         Self::Coding,
         Self::Agent,
         Self::Mcp,
+        Self::Memory,
     ];
 }
 
-pub const TOOL_KIND_NAMES: [(&str, ToolKind); 9] = [
+pub const TOOL_KIND_NAMES: [(&str, ToolKind); 10] = [
     ("search", ToolKind::Search),
     ("fetch", ToolKind::Fetch),
     ("shell", ToolKind::Shell),
@@ -38,6 +41,7 @@ pub const TOOL_KIND_NAMES: [(&str, ToolKind); 9] = [
     ("coding", ToolKind::Coding),
     ("agent", ToolKind::Agent),
     ("mcp", ToolKind::Mcp),
+    ("memory", ToolKind::Memory),
 ];
 
 /// Legacy allow-list entries from removed tools (pipeline, math, lsp, git);
@@ -57,6 +61,7 @@ pub struct ToolSet {
     pub coding: bool,
     pub agent: bool,
     pub mcp: bool,
+    pub memory: bool,
 }
 
 impl ToolSet {
@@ -72,6 +77,7 @@ impl ToolSet {
             coding: true,
             agent: true,
             mcp: true,
+            memory: true,
         }
     }
 
@@ -92,7 +98,7 @@ impl ToolSet {
                 .find(|(n, _)| *n == name)
                 .ok_or_else(|| {
                     format!(
-                        "unknown tool {name:?} (use search|fetch|shell|board|card|routine|coding|agent|mcp)"
+                        "unknown tool {name:?} (use search|fetch|shell|board|card|routine|coding|agent|mcp|memory)"
                     )
                 })?;
             set.grant(*kind);
@@ -111,6 +117,7 @@ impl ToolSet {
             ToolKind::Coding => self.coding,
             ToolKind::Agent => self.agent,
             ToolKind::Mcp => self.mcp,
+            ToolKind::Memory => self.memory,
         }
     }
 
@@ -130,6 +137,7 @@ impl ToolSet {
             ToolKind::Coding => self.coding = true,
             ToolKind::Agent => self.agent = true,
             ToolKind::Mcp => self.mcp = true,
+            ToolKind::Memory => self.memory = true,
         }
     }
 }

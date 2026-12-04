@@ -67,7 +67,7 @@ fn work_prompt_carries_task_and_hint() {
         estimate: None,
         image: None,
     };
-    let prompt = work_prompt(&cfg, &card, "Tool results:\n- SHELL ls\n", &[], false);
+    let prompt = work_prompt(&cfg, &card, "Tool results:\n- SHELL ls\n", &[], false, "");
     assert!(prompt.contains("persona: tester"));
     assert!(prompt.contains("task:"));
     assert!(prompt.contains("fix the bug"));
@@ -105,7 +105,7 @@ fn work_prompt_embeds_attached_skills() {
         name: "susutaku-project".into(),
         body: "cargo check && cargo clippy".into(),
     }];
-    let prompt = work_prompt(&cfg, &card, "", &skills, true);
+    let prompt = work_prompt(&cfg, &card, "", &skills, true, "");
     assert!(prompt.contains("project skills:"));
     assert!(prompt.contains("## susutaku-project"));
     assert!(prompt.contains(backend::app::card_run::NETWORK_ON));

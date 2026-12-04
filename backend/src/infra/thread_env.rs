@@ -133,4 +133,15 @@ impl ThreadEnvs for ThreadEnvManager {
         );
         Ok(runner)
     }
+
+    fn release(&self, thread_id: &str) {
+        let key = sanitize(thread_id);
+        if key.is_empty() {
+            return;
+        }
+        if let Ok(mut map) = self.envs.write() {
+            map.remove(&key);
+        }
+        let _ = std::fs::remove_dir_all(self.root.join(&key));
+    }
 }

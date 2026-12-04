@@ -274,3 +274,37 @@ fn explanations_are_plain_language() {
     assert!(explain(Decision::Deny, "hard:internal-address", PermTool::Fetch).contains("internal"));
     assert!(explain(Decision::Ask, "mode:default", PermTool::Network).contains("Network"));
 }
+
+#[test]
+fn own_memory_is_a_work_tree_edit_shared_memory_is_not() {
+    let accept = policy("acceptEdits", &[], &[], &[]);
+    // own notes stay in the temporary work tree, like Coding
+    assert_eq!(decide(&accept, PermTool::Memory, "todo"), Decision::Allow);
+    assert_eq!(
+        decide_unattended(&accept, PermTool::Memory, "todo"),
+        Decision::Allow
+    );
+    // shared notes outlive the work tree: ask unless a rule allows them
+    assert_eq!(decide(&accept, PermTool::MemoryShare, "build"), Decision::Ask);
+    let default = policy("default", &[], &[], &[]);
+    assert_eq!(decide(&default, PermTool::Memory, "todo"), Decision::Ask);
+    assert_eq!(decide(&default, PermTool::MemoryShare, "build"), Decision::Ask);
+}
+
+#[test]
+fn plan_mode_denies_both_memory_scopes() {
+    let plan = policy("plan", &[], &[], &[]);
+    assert_eq!(decide(&plan, PermTool::Memory, "x"), Decision::Deny);
+    assert_eq!(decide(&plan, PermTool::MemoryShare, "x"), Decision::Deny);
+}
+
+#[test]
+fn memory_share_rule_matches_note_names() {
+    let p = policy("default", &["MemoryShare(build-*)"], &[], &["MemoryShare(secret*)"]);
+    assert_eq!(Rule::parse("memoryshare(build-*)").unwrap().tool, PermTool::MemoryShare);
+    assert_eq!(decide(&p, PermTool::MemoryShare, "build-steps"), Decision::Allow);
+    assert_eq!(decide(&p, PermTool::MemoryShare, "secret-keys"), Decision::Deny);
+    assert_eq!(decide(&p, PermTool::MemoryShare, "notes"), Decision::Ask);
+    // a share rule never covers own notes
+    assert_eq!(decide(&p, PermTool::Memory, "build-steps"), Decision::Ask);
+}

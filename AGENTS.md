@@ -200,6 +200,23 @@ susutaku/
 - Agents created before the policy existed were backfilled with allow rules
   matching their old access; new agents default to `default` mode.
 
+## Work trees and memory notes
+
+- Every chat turn runs in its own work tree: a thread keeps
+  `work/thread-envs/<thread_id>`, a turn without a thread gets a one-turn
+  work tree deleted at the end of the turn. No silent fallback to the shared
+  sandbox (`backend/src/app/chat.rs` `TurnEnv`). Card runs in sandbox mode
+  use `work/agents/<agent>#<card>`, torn down after the run.
+- MEMORY tool (tool kind `memory`): `TOOL: MEMORY share|own <name> | <text>`
+  or an `<invoke name="memory">` block (scope, name, text) for multi-line
+  Markdown. `share` → `mem_share/<project id>/<name>.md` (kept; `global/`
+  without a project), `own` → `<work tree>/.mem/<name>.md` (temporary).
+  Both are injected at the top of later prompts, shared first, capped.
+- Gated as `Memory(<name>)` (own; `acceptEdits` allows it like `Coding`) and
+  `MemoryShare(<name>)` (asks unless allowed; `plan` denies both). Symlinked
+  `.mem` folders or note files are refused on write and skipped on read.
+  Store: `backend/src/infra/mem_notes.rs`; port `MemNoteStore`.
+
 ## Web search
 
 - `core_agent::toolcall::web_search::SearchEngine` (DuckDuckGo results page

@@ -23,3 +23,5 @@ check_pipe/
 .e2e-hash
 /Users/macmoo/moo_product/susutaku/backend/work
 backend/work/
+mem_share/
+backend/mem_share/
