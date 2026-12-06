@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Error;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{OnceLock, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 use latenspace::{Context, DEFAULT_MAX_TOKENS, Entry, EntryKind, estimate_tokens};
 
@@ -20,6 +20,10 @@ use crate::sandbox_abstract_layer::{Guarantee, SandboxLayer};
 pub use crate::sandbox_abstract_layer::{HistoryEntry, Role, SandboxState};
 
 const MAX_CONTEXT_TOKENS_ENV: &str = "SUSUTAKU_MAX_CONTEXT_TOKENS";
+/// Prefix of the per-agent dependency cache volume names.
+const DEP_CACHE_VOLUME_PREFIX: &str = "susutaku-deps-";
+/// Bytes per MiB, for human-readable size messages.
+const MIB: u64 = 1024 * 1024;
 
 /// Token budget for the per-agent transcript. Settable via
 /// [`MAX_CONTEXT_TOKENS_ENV`], read once per process.
@@ -80,6 +84,12 @@ enum Lifecycle {
     Purged,
 }
 
+/// A running session container and the network it was started with.
+struct Session {
+    name: String,
+    network: NetworkPolicyChoice,
+}
+
 pub struct Sandbox {
     sandbox_id: String,
     root: PathBuf,
@@ -95,6 +105,11 @@ pub struct Sandbox {
     ctx: RwLock<Context>,
     lifecycle: RwLock<Lifecycle>,
     run_seq: AtomicU64,
+    /// The long-lived container commands `exec` into; started on the first
+    /// run, replaced when the network choice changes or a run times out.
+    session: Mutex<Option<Session>>,
+    /// Base name of the per-agent dependency cache volumes, when enabled.
+    dep_cache: Option<String>,
     /// `run` holds a read guard; `purge` takes the write guard, so a
     /// workspace can never be deleted mid-command.
     run_gate: RwLock<()>,
@@ -210,7 +225,7 @@ impl Sandbox {
         };
         let ctx = context_of(&state.history);
         state.history = history_of(&ctx);
-        Ok(Self {
+        let sb = Self {
             sandbox_id,
             root,
             state_file,
@@ -220,9 +235,18 @@ impl Sandbox {
             ctx: RwLock::new(ctx),
             lifecycle: RwLock::new(Lifecycle::Idle),
             run_seq: AtomicU64::new(0),
+            session: Mutex::new(None),
+            dep_cache: None,
             run_gate: RwLock::new(()),
             keep_on_drop: false,
-        })
+        };
+        let initial = sb
+            .state
+            .read()
+            .map_err(|e| Error::other(e.to_string()))?
+            .clone();
+        sb.write_context(&initial)?;
+        Ok(sb)
     }
 
     /// Dropping this handle must not delete the work tree: the caller owns
@@ -232,8 +256,20 @@ impl Sandbox {
         self
     }
 
+    /// Mount per-agent dependency caches (npm, pip, cargo registry) from
+    /// named volumes keyed by `key`, so installs survive across runs.
+    pub fn with_dep_cache(mut self, key: &str) -> Self {
+        let safe: String = key
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+            .collect();
+        self.dep_cache = Some(format!("{DEP_CACHE_VOLUME_PREFIX}{safe}"));
+        self
+    }
+
     /// Remove leftovers of dead backend instances (call at startup).
     pub fn purge_stale() {
+        runner::purge_stale_sessions();
         state::purge_stale_dirs();
         state::purge_stale_state();
         state::purge_orphan_state_files();
@@ -372,16 +408,101 @@ impl Sandbox {
             image: &image,
             cache_tag: cache_tag.as_deref(),
             extra_mounts,
+            dep_cache: self.dep_cache.as_deref(),
+            context_file: Some(self.context_path()),
         };
-        runner::run_container(
-            &self.root(),
-            &cwd_rel,
-            cmd,
-            limits,
-            network,
-            &spec,
-            extra_env,
-        )
+        // Extra mounts cannot be added to a running container: one-shot.
+        let session = if extra_mounts.is_empty() {
+            self.session_for(network, limits, &spec)
+        } else {
+            None
+        };
+        let output = match session {
+            Some(name) => runner::exec_session(&name, &image, &cwd_rel, cmd, limits, extra_env)
+                .map_err(|e| {
+                    if let runner::RunError::ContainerGone(_) = e {
+                        self.forget_session(&name);
+                    }
+                    Error::from(e)
+                })?,
+            None => runner::run_container(
+                &self.root(),
+                &cwd_rel,
+                cmd,
+                limits,
+                network,
+                &spec,
+                extra_env,
+            )?,
+        };
+        self.check_work_tree_size(limits, &output)?;
+        Ok(output)
+    }
+
+    /// The session container for `network`, starting (or replacing) it as
+    /// needed. `None` → it could not start; the caller runs one-shot.
+    fn session_for(
+        &self,
+        network: NetworkPolicyChoice,
+        limits: &SandboxLimits,
+        spec: &runner::ContainerSpec<'_>,
+    ) -> Option<String> {
+        let mut slot = self.session.lock().ok()?;
+        match slot.as_ref() {
+            Some(s) if s.network == network => return Some(s.name.clone()),
+            Some(s) => runner::stop_session(&s.name, spec.cache_tag),
+            None => {}
+        }
+        *slot = None;
+        match runner::start_session(&self.root(), limits, network, spec) {
+            Ok(name) => {
+                *slot = Some(Session {
+                    name: name.clone(),
+                    network,
+                });
+                Some(name)
+            }
+            Err(e) => {
+                eprintln!("sandbox: {e}; running one-shot");
+                None
+            }
+        }
+    }
+
+    /// Drop the session record after its container was removed.
+    fn forget_session(&self, name: &str) {
+        if let Ok(mut slot) = self.session.lock()
+            && slot.as_ref().is_some_and(|s| s.name == name)
+        {
+            *slot = None;
+        }
+    }
+
+    /// Stop the session container (committing into the cache tag when set).
+    fn stop_session(&self) {
+        let Some(s) = self.session.lock().ok().and_then(|mut slot| slot.take()) else {
+            return;
+        };
+        let tag = self.cache_tag.read().ok().and_then(|t| t.clone());
+        runner::stop_session(&s.name, tag.as_deref());
+    }
+
+    /// Fail the command when the work tree outgrew its cap, keeping the
+    /// command's output so the agent sees both. The files stay: the next
+    /// command can delete them (it passes once the tree is back under).
+    fn check_work_tree_size(&self, limits: &SandboxLimits, output: &str) -> Result<(), Error> {
+        let Some(cap) = limits.max_work_tree_bytes else {
+            return Ok(());
+        };
+        let used = super::util::dir_size(&self.root());
+        if used <= cap {
+            return Ok(());
+        }
+        Err(Error::other(format!(
+            "{output}\n<error> work tree is {} MiB, over the {} MiB cap — delete files before running more commands",
+            used / MIB,
+            cap / MIB
+        )))
     }
 
     pub fn push_context(&self, role: Role, content: impl Into<String>) {
@@ -421,9 +542,9 @@ impl Sandbox {
         self.save()
     }
 
-    /// Full teardown: blocks until in-flight runs finish, then deletes the
-    /// workspace and state file. Per-run containers are `--rm`; the timeout
-    /// path force-removes strays, so no container teardown is needed here.
+    /// Full teardown: blocks until in-flight runs finish, stops the session
+    /// container (committing it into the cache tag when set), then deletes
+    /// the workspace and state file.
     pub fn purge(&self) {
         let Ok(_gate) = self.run_gate.write() else {
             return;
@@ -431,6 +552,7 @@ impl Sandbox {
         if let Ok(mut lc) = self.lifecycle.write() {
             *lc = Lifecycle::Purging;
         }
+        self.stop_session();
         let _ = fs::remove_dir_all(&self.root);
         let _ = fs::remove_file(&self.state_file);
         if let Ok(mut lc) = self.lifecycle.write() {
@@ -456,7 +578,37 @@ impl Sandbox {
             .clone();
         let raw =
             serde_json::to_string_pretty(&snapshot).map_err(|e| Error::other(e.to_string()))?;
-        fs::write(&self.state_file, raw)
+        fs::write(&self.state_file, raw)?;
+        self.write_context(&snapshot)
+    }
+
+    /// Rewrite `context.md` in place (same inode, so the read-only bind
+    /// mount in a running session container sees the new text).
+    fn write_context(&self, state: &SandboxState) -> Result<(), Error> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        fs::write(
+            self.context_path(),
+            super::context::render(&self.sandbox_id, state, now),
+        )
+    }
+
+    /// Host path of this sandbox's `context.md` (beside the workspace, not
+    /// in it — the agent reads it at `/context.md` but cannot rewrite it).
+    pub fn context_path(&self) -> PathBuf {
+        self.root.join(super::context::CONTEXT_FILE)
+    }
+
+    /// Copy `context.md` to `dest` (parents created) before a teardown, so
+    /// the session's context outlives its work tree.
+    pub fn archive_context(&self, dest: &Path) -> Result<PathBuf, Error> {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::copy(self.context_path(), dest)?;
+        Ok(dest.to_path_buf())
     }
 }
 
@@ -491,7 +643,10 @@ impl SandboxLayer for Sandbox {
 }
 
 impl Drop for Sandbox {
+    /// The session container always goes; the work tree stays when the
+    /// owner keeps it (`keep_on_drop`) or a run is still in flight.
     fn drop(&mut self) {
+        self.stop_session();
         if self.keep_on_drop || self.run_gate.try_write().is_err() {
             return;
         }

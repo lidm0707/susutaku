@@ -6446,13 +6446,15 @@ section:first-child > .inbox-h {
   gap: 0.6rem;
   margin-bottom: 0.75rem;
 }
-.artifacts-filters .seg {
+.artifacts-filters .seg,
+.agent-sessions .seg {
   display: inline-flex;
   border: 1px solid #2a2a33;
   border-radius: 999px;
   overflow: hidden;
 }
-.artifacts-filters .seg button {
+.artifacts-filters .seg button,
+.agent-sessions .seg button {
   background: transparent;
   border: 0;
   border-radius: 0;
@@ -6460,7 +6462,8 @@ section:first-child > .inbox-h {
   font-size: 0.78rem;
   padding: 0.25rem 0.75rem;
 }
-.artifacts-filters .seg button[aria-checked="true"] {
+.artifacts-filters .seg button[aria-checked="true"],
+.agent-sessions .seg button[aria-checked="true"] {
   background: #23232b;
   color: #e6e6ea;
 }
@@ -6715,4 +6718,32 @@ section:first-child > .inbox-h {
 .overlay-box button.inbox-reply-send:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+/* --- agent sessions (sandbox page) --- */
+.agent-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0 1rem 1rem;
+}
+.agent-sessions-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.agent-sessions-head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.9rem;
+  margin: 0;
+}
+.session-context-md {
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  margin-top: 0.75rem;
 }

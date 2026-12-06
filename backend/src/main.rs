@@ -77,9 +77,21 @@ async fn main() {
         Err(err) => tracing::warn!("stale run recovery failed: {err}"),
     }
     let model = Arc::new(local_model());
+    // Owner-set sandbox limits (setting.json `sandbox`) before any command runs.
+    backend::infra::settings::sandbox::apply_saved();
     let sandbox = Arc::new(AgentSandbox::restore().expect("agent sandbox init"));
     let codex_workspace = sandbox.root();
     let manager = Manager::new();
+    // One session registry for every agent sandbox (card slots + chat).
+    match task_store.sessions_interrupt_running().await {
+        Ok(n) if n > 0 => tracing::info!("marked {n} agent session(s) interrupted after restart"),
+        Ok(_) => {}
+        Err(err) => tracing::warn!("agent session recovery failed: {err}"),
+    }
+    let sessions: Arc<dyn manager_rs::session::SessionObserver> = Arc::new(
+        backend::infra::agent_sessions::DbSessionObserver::spawn((*task_store).clone()),
+    );
+    manager.set_observer(sessions.clone());
     // One registry turns an agent's `provider:model` into an engine.
     let providers = Arc::new(backend::infra::providers::ProviderRegistry::new(
         model.clone(),
@@ -117,7 +129,9 @@ async fn main() {
         .with_agent_run(Arc::new(backend::infra::manager_run::ManagerRun::new(
             manager.clone(),
         )))
-        .with_thread_envs(Arc::new(backend::infra::thread_env::ThreadEnvManager::new()))
+        .with_thread_envs(Arc::new(
+            backend::infra::thread_env::ThreadEnvManager::new().with_observer(sessions.clone()),
+        ))
         .with_mem_notes(Arc::new(backend::infra::mem_notes::MemNotes::new()))
         .with_skills(skills)
         // plain /api/chat turns wait for answers the UI finds by polling

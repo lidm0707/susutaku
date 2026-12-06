@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Box, Trash2 } from "lucide-react";
 import { fetch_sandboxes, purge_sandbox, sweep_sandboxes, type SandboxDir } from "../lib.js";
+import AgentSessions from "../features/sandbox/AgentSessions.tsx";
 
 export default function Sandbox() {
   const [dirs, setDirs] = useState<SandboxDir[]>([]);
@@ -57,7 +58,8 @@ export default function Sandbox() {
       </header>
       {status && <p className="saved-mark" style={{ textAlign: "center" }}>{status}</p>}
       {error && <p className="error">{error}</p>}
-      <section className="log">
+      <AgentSessions />
+      <section className="log" aria-label="sandbox dirs">
         {dirs.length === 0 && <p className="empty">No sandbox dirs found.</p>}
         {dirs.map((d) => (
           <button

@@ -553,7 +553,13 @@ impl ChatUseCase {
             project_id: cmd.project_id,
         };
         let mut kept = 0usize;
+        // One row per path per turn: later mentions reuse the stored id.
+        let mut by_path: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         for artifact in tools.iter_mut().flat_map(|t| t.artifacts.iter_mut()) {
+            if let Some(&id) = by_path.get(&artifact.path) {
+                artifact.stored_id = Some(id);
+                continue;
+            }
             if kept >= task_rs::ARTIFACT_MAX_PER_RUN {
                 break;
             }
@@ -568,6 +574,7 @@ impl ChatUseCase {
             match store.add(new).await {
                 Ok(id) => {
                     artifact.stored_id = Some(id);
+                    by_path.insert(artifact.path.clone(), id);
                     kept += 1;
                 }
                 Err(e) => tracing::warn!("artifact {} not kept: {e}", artifact.path),

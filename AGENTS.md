@@ -114,6 +114,18 @@ susutaku/
 - Nested rootless podman inside the backend container (deploy stack):
   required compose flags, storage/cgroup fixes, image lifecycle, and a
   verification checklist — see `docs/podman-sandbox.md`.
+- Resource limits keep the host alive (not a network wall): nested podman
+  has cgroups disabled, so `--pids-limit`/`--memory` do nothing — limits
+  are bash rlimits (`SandboxLimits::shell_prelude`: `ulimit -d/-t/-f/-u`)
+  plus a work-tree size cap checked after each command. Defaults in
+  `core-agent/src/podman/limits.rs`; owner override `setting.json`
+  `sandbox` via `GET/PUT /api/settings/sandbox` (Settings → sandbox tab).
+- One long-lived session container per sandbox: commands `podman exec`
+  into it (container state survives between commands); replaced on a
+  network change or timeout, committed into the agent cache once when it
+  stops. Deploy storage defaults to overlay (fuse-overlayfs) with an
+  automatic vfs fallback (`SUSUTAKU_PODMAN_STORAGE`). Details:
+  `docs/podman-sandbox.md`.
 
 ## Playwright e2e
 
@@ -224,6 +236,18 @@ susutaku/
   work tree deleted at the end of the turn. No silent fallback to the shared
   sandbox (`backend/src/app/chat.rs` `TurnEnv`). Card runs in sandbox mode
   use `work/agents/<agent>#<card>`, torn down after the run.
+- Agent sessions: ONE registry (`agent_sessions` table) for every sandbox
+  an agent works in — chat thread, one-turn chat, card slot, AGENT_RUN.
+  Owners (manager-rs `Manager`, `ThreadEnvManager`) report start / each
+  command / finish to a `manager_rs::session::SessionObserver`
+  (`backend/src/infra/agent_sessions.rs` queues the writes); rows still
+  running at startup become `interrupted`. `GET /api/agent-sessions`
+  (running count per kind + list), `GET /api/agent-sessions/{id}/context`
+  (any role); the sandbox page shows them.
+- `context.md`: each sandbox's transcript as Markdown beside (not inside)
+  its workspace, mounted read-only at `/context.md` (`cat /context.md`
+  gives an agent its current context back); archived to `work/history/` on
+  finish; a new run of the same card slot is primed with the last one.
 - MEMORY tool (tool kind `memory`): `TOOL: MEMORY share|own <name> | <text>`
   or an `<invoke name="memory">` block (scope, name, text) for multi-line
   Markdown. `share` → `mem_share/<project id>/<name>.md` (kept; `global/`

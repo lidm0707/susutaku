@@ -1732,6 +1732,80 @@ export async function test_search_engine(query: string): Promise<SearchHit[]> {
   ).json();
 }
 
+// ── Sandbox limits (owner): keep the host alive ──
+
+/** Sizes in MiB; 0 = unlimited (not allowed for max_processes). */
+export interface SandboxLimitsValues {
+  max_memory_mb?: number;
+  max_cpu_seconds?: number;
+  max_file_size_mb?: number;
+  max_work_tree_mb?: number;
+  max_processes?: number;
+}
+
+export interface SandboxLimitsView {
+  /** What setting.json holds (missing field = built-in default). */
+  saved: SandboxLimitsValues;
+  /** What every new sandbox command runs with now. */
+  effective: Required<SandboxLimitsValues>;
+}
+
+export async function fetch_sandbox_limits(): Promise<SandboxLimitsView> {
+  return (await api("/api/settings/sandbox", {}, true)).json();
+}
+
+export async function save_sandbox_limits(values: SandboxLimitsValues): Promise<SandboxLimitsView> {
+  return (
+    await api("/api/settings/sandbox", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    })
+  ).json();
+}
+
+// ── Agent sessions: every sandbox an agent works in (chat + card runs) ──
+
+export type AgentSessionStatus = "running" | "finished" | "interrupted";
+export type AgentSessionKind = "chat" | "one_turn" | "card" | "agent_run";
+
+export interface AgentSession {
+  id: number;
+  kind: AgentSessionKind;
+  key: string;
+  agent: string;
+  work_tree: string;
+  status: AgentSessionStatus;
+  runs: number;
+  last_cmd: string | null;
+  context_path: string;
+  started_at: string;
+  updated_at: string;
+  finished_at: string | null;
+}
+
+export interface AgentSessionList {
+  running: number;
+  by_kind: Partial<Record<AgentSessionKind, number>>;
+  sessions: AgentSession[];
+}
+
+export async function fetch_agent_sessions(
+  status: AgentSessionStatus | null = null,
+  limit?: number,
+): Promise<AgentSessionList> {
+  const q = new URLSearchParams();
+  if (status) q.set("status", status);
+  if (limit) q.set("limit", String(limit));
+  const qs = q.toString();
+  return (await api(`/api/agent-sessions${qs ? `?${qs}` : ""}`)).json();
+}
+
+/** The session's context.md (live while running, archived after). */
+export async function fetch_agent_session_context(id: number): Promise<string> {
+  return (await api(`/api/agent-sessions/${id}/context`, {}, true)).text();
+}
+
 // ── Artifacts: images + HTML pages agents produced (chat + card runs) ──
 
 export type ArtifactKind = "image" | "html";

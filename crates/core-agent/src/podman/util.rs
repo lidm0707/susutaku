@@ -44,3 +44,26 @@ pub(crate) fn cwd_mount_path(rel: &str) -> String {
         format!("{CONTAINER_WORKSPACE}/{}", rel.trim_start_matches('/'))
     }
 }
+
+/// Total bytes of regular files under `root`. Symlinks are never followed
+/// (a link to `/` must not count the host); unreadable entries are skipped.
+pub fn dir_size(root: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if ft.is_file()
+                && let Ok(meta) = entry.metadata()
+            {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}

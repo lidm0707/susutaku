@@ -101,10 +101,51 @@ allow-list, `--network=none` by default, rlimits, timeout kill).
 - nftables is installed in the image because podman *builds* use netavark
   + nftables for the build network (`podman run --network=none` does not
   need it).
-- The image bakes `/etc/containers/storage.conf` with `driver = "vfs"`:
-  nested overlay needs kernel mounts or `/dev/fuse`, both unreliable when
-  nested — vfs stores layers as plain directories. `fuse-overlayfs` stays
-  installed as the fallback storage driver (row 2 above).
+- Storage driver: the image bakes `driver = "vfs"` (always works), and the
+  entrypoint switches to **overlay + fuse-overlayfs** when
+  `SUSUTAKU_PODMAN_STORAGE=overlay` (the deploy default) and a probe
+  container actually runs; otherwise it falls back to vfs. The overlay
+  store lives at `/var/lib/containers/storage/overlay-root` (inside the
+  persisted volume, its own graphroot — podman refuses to reopen a store
+  with another driver). Measured nested (OrbStack, per container):
+
+  | | time |
+  |---|---|
+  | `podman run` on vfs | 2.8–5.4 s (copies the 1.8 GB image) |
+  | `podman run` on fuse-overlayfs | 0.22–0.36 s |
+  | `podman run` on native overlay | 0.20–0.23 s |
+  | `podman exec` into a session container (vfs) | 0.12–0.13 s |
+
+### Session containers (one per sandbox)
+
+Commands no longer get a fresh container each: the first command starts a
+long-lived container (`susutaku-sess-<sandbox>-<n>`, `sleep infinity`,
+same mounts/limits/network) and every command is a `podman exec` into it
+(`core-agent/src/podman/runner.rs`). Container state outside `/workspace`
+(installed packages, `/tmp`, background processes) survives between
+commands. It is replaced when the network choice changes or a command
+times out (the timeout force-removes it, killing everything inside), and
+stopped on purge/drop — committed into the agent cache tag once at that
+point (not per command). Runs with extra bind mounts (codex) still use a
+one-shot `podman run`, as does an image that cannot run `sleep`. Each
+container is labelled with a per-process instance id; `purge_stale` at
+startup removes session containers of other (dead) instances.
+
+Manager slots (card runs, `AGENT_RUN`) also mount per-agent dependency
+caches: volume `susutaku-deps-<agent>-misc` at `/cache`
+(`npm_config_cache`, `PIP_CACHE_DIR`) and `susutaku-deps-<agent>-cargo` at
+`/usr/local/cargo/registry`. Per agent, so one agent cannot poison
+another's cache.
+
+### context.md
+
+Every sandbox keeps `context.md` beside its workspace (`<work tree>/sandbox/context.md`,
+never inside `/workspace`): the token-budgeted transcript as Markdown,
+rewritten after each command. It is mounted read-only at `/context.md`,
+so an agent can `cat /context.md` to get its current context back but
+cannot rewrite its history. On finish it is archived to
+`work/history/<key>-<ms>.md`, and the next run of the same card slot is
+primed with its tail (`card_run::previous_session_context`).
 - **codex in the sandbox** (`.plans/62-codex-in-podman.md`): the sandbox
   image pre-inits the codex CLI (node + `@openai/codex` in the
   Containerfile). Per run, `core_agent::podman::codex` bind-mounts the
@@ -122,6 +163,29 @@ allow-list, `--network=none` by default, rlimits, timeout kill).
 - `NetworkPolicyChoice::Enabled` gives the agent outbound internet via
   rootless slirp4netns — works on hosts; inside the deploy container it
   requires the privileged setup above.
+
+### Resource limits (keep the host alive)
+
+The sandbox's job is to stop a runaway command from taking the machine
+down, not to be a network wall. With `cgroups = "disabled"` (nested),
+`--pids-limit` / `--memory` are **ignored** (verified: 30 of 30 processes
+start under `--pids-limit 10`), so every limit is a bash rlimit run before
+the command (`SandboxLimits::shell_prelude`, `core-agent/src/podman/limits.rs`):
+
+| limit | rlimit | default | notes |
+|---|---|---|---|
+| memory | `ulimit -d` (RLIMIT_DATA) | 2048 MiB | per process; not `-v`, which breaks node/V8/Go that reserve address space |
+| CPU time | `ulimit -t` | 600 s | per process; the 30 s wall timeout still applies |
+| file size | `ulimit -f` | 1024 MiB | per file |
+| processes | `ulimit -u` | 64 | counts **every** process of the rootless uid, so concurrent sandboxes share it; a very low value (16) cannot even start a pipe |
+| work tree | size walk after each command | 4096 MiB | over the cap the command errors (output kept); the next command passes once files are deleted |
+
+Owner override: `setting.json` `sandbox` section, `GET/PUT /api/settings/sandbox`
+(owner only), sizes in MiB, a missing field keeps the default, `0` lifts a
+limit (`max_processes` cannot be lifted, max 4096). Applied process-wide
+at startup and on save. Not covered without cgroups: total memory across
+processes (per-process × `max_processes`) and disk filled faster than the
+30 s timeout before the post-command check.
 
 ## Verification checklist
 

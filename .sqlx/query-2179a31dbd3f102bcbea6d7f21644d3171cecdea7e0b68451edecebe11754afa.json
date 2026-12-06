@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_sessions\n               SET status = $2, finished_at = now(), updated_at = now()\n               WHERE key = $1 AND status = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2179a31dbd3f102bcbea6d7f21644d3171cecdea7e0b68451edecebe11754afa"
+}

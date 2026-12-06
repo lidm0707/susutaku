@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_sessions\n               SET status = $2, finished_at = now(), updated_at = now(),\n                   context_path = COALESCE($3, context_path)\n               WHERE key = $1 AND status = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d17f27c15710edddbbe8e2d17390763f51453ef306ab378e58cfc83d949dbd97"
+}

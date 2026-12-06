@@ -26,6 +26,7 @@ import CodexLogin from "../components/CodexLogin.tsx";
 import ClaudeLogin from "../components/ClaudeLogin.tsx";
 import McpConnections from "../features/connections/McpConnections.tsx";
 import SearchEngineSettings from "../features/search/SearchEngineSettings.tsx";
+import SandboxLimitsSettings from "../features/sandbox/SandboxLimitsSettings.tsx";
 import {
   fetch_users,
   register_user,
@@ -66,7 +67,8 @@ type Tab =
   | "users"
   | "envvars"
   | "connections"
-  | "search";
+  | "search"
+  | "sandbox";
 
 const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"] as const;
 
@@ -75,6 +77,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "providers", label: "ai providers" },
   { id: "connections", label: "MCP" },
   { id: "search", label: "web search" },
+  { id: "sandbox", label: "sandbox" },
   { id: "alerts", label: "alerts" },
   { id: "timezone", label: "timezone" },
   { id: "users", label: "users" },
@@ -110,6 +113,7 @@ export default function Settings() {
         {tab === "envvars" && <EnvVarsTab />}
         {tab === "connections" && <McpConnections />}
         {tab === "search" && <SearchEngineSettings />}
+        {tab === "sandbox" && <SandboxLimitsSettings />}
       </section>
     </main>
   );

@@ -37,6 +37,7 @@
 //!   (override with `SUSUTAKU_SANDBOX_IMAGE`).
 
 pub mod codex;
+pub mod context;
 pub mod image;
 pub mod install;
 pub mod limits;

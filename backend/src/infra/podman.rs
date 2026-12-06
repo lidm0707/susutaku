@@ -7,9 +7,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 const STEP_PREFIX: &str = "step";
 
+/// Called after each command with the command text (session registry).
+pub type RunHook = Box<dyn Fn(&str) + Send + Sync>;
+
 pub struct AgentSandbox {
     inner: Sandbox,
     step: AtomicUsize,
+    on_run: Option<RunHook>,
 }
 
 impl AgentSandbox {
@@ -30,6 +34,7 @@ impl AgentSandbox {
         Ok(Self {
             inner,
             step: AtomicUsize::new(0),
+            on_run: None,
         })
     }
 
@@ -42,7 +47,24 @@ impl AgentSandbox {
         Ok(Self {
             inner,
             step: AtomicUsize::new(0),
+            on_run: None,
         })
+    }
+
+    /// Report every command to `hook` (after it ran, success or not).
+    pub fn with_on_run(mut self, hook: RunHook) -> Self {
+        self.on_run = Some(hook);
+        self
+    }
+
+    /// Host path of the live `context.md` (beside the workspace).
+    pub fn context_path(&self) -> PathBuf {
+        self.inner.context_path()
+    }
+
+    /// Copy `context.md` to `dest` before the work tree is deleted.
+    pub fn archive_context(&self, dest: &std::path::Path) -> Option<PathBuf> {
+        self.inner.archive_context(dest).ok()
     }
 
     /// Workspace root of the underlying macOS sandbox.
@@ -82,7 +104,11 @@ impl Runner for AgentSandbox {
         if let Err(e) = self.inner.snapshot(&format!("{STEP_PREFIX}-{step:04}")) {
             eprintln!("sandbox: pre-step snapshot failed: {e}");
         }
-        self.inner.run(cmd).map_err(|e| e.to_string())
+        let result = self.inner.run(cmd).map_err(|e| e.to_string());
+        if let Some(hook) = &self.on_run {
+            hook(cmd);
+        }
+        result
     }
 
     fn write_file(&self, path: &str, content: &str) -> Result<(), String> {

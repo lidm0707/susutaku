@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM artifacts\n               WHERE path = $1 AND data = $2 AND source = $3\n                 AND thread_id IS NOT DISTINCT FROM $4\n                 AND card_id IS NOT DISTINCT FROM $5\n                 AND project_id IS NOT DISTINCT FROM $6\n               ORDER BY id DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ffebd59b24516a5e6d81973a862e29f5dc09719b047242427e843bcb5ee6e475"
+}
