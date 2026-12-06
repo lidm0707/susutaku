@@ -20,6 +20,8 @@ use crate::sandbox_abstract_layer::{Guarantee, SandboxLayer};
 pub use crate::sandbox_abstract_layer::{HistoryEntry, Role, SandboxState};
 
 const MAX_CONTEXT_TOKENS_ENV: &str = "SUSUTAKU_MAX_CONTEXT_TOKENS";
+/// Bytes per MiB, for human-readable size messages.
+const MIB: u64 = 1024 * 1024;
 
 /// Token budget for the per-agent transcript. Settable via
 /// [`MAX_CONTEXT_TOKENS_ENV`], read once per process.
@@ -373,7 +375,7 @@ impl Sandbox {
             cache_tag: cache_tag.as_deref(),
             extra_mounts,
         };
-        runner::run_container(
+        let output = runner::run_container(
             &self.root(),
             &cwd_rel,
             cmd,
@@ -381,7 +383,27 @@ impl Sandbox {
             network,
             &spec,
             extra_env,
-        )
+        )?;
+        self.check_work_tree_size(limits, &output)?;
+        Ok(output)
+    }
+
+    /// Fail the command when the work tree outgrew its cap, keeping the
+    /// command's output so the agent sees both. The files stay: the next
+    /// command can delete them (it passes once the tree is back under).
+    fn check_work_tree_size(&self, limits: &SandboxLimits, output: &str) -> Result<(), Error> {
+        let Some(cap) = limits.max_work_tree_bytes else {
+            return Ok(());
+        };
+        let used = super::util::dir_size(&self.root());
+        if used <= cap {
+            return Ok(());
+        }
+        Err(Error::other(format!(
+            "{output}\n<error> work tree is {} MiB, over the {} MiB cap — delete files before running more commands",
+            used / MIB,
+            cap / MIB
+        )))
     }
 
     pub fn push_context(&self, role: Role, content: impl Into<String>) {

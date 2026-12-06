@@ -114,6 +114,12 @@ susutaku/
 - Nested rootless podman inside the backend container (deploy stack):
   required compose flags, storage/cgroup fixes, image lifecycle, and a
   verification checklist — see `docs/podman-sandbox.md`.
+- Resource limits keep the host alive (not a network wall): nested podman
+  has cgroups disabled, so `--pids-limit`/`--memory` do nothing — limits
+  are bash rlimits (`SandboxLimits::shell_prelude`: `ulimit -d/-t/-f/-u`)
+  plus a work-tree size cap checked after each command. Defaults in
+  `core-agent/src/podman/limits.rs`; owner override `setting.json`
+  `sandbox` via `GET/PUT /api/settings/sandbox`.
 
 ## Playwright e2e
 

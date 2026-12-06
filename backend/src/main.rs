@@ -77,6 +77,8 @@ async fn main() {
         Err(err) => tracing::warn!("stale run recovery failed: {err}"),
     }
     let model = Arc::new(local_model());
+    // Owner-set sandbox limits (setting.json `sandbox`) before any command runs.
+    backend::infra::settings::sandbox::apply_saved();
     let sandbox = Arc::new(AgentSandbox::restore().expect("agent sandbox init"));
     let codex_workspace = sandbox.root();
     let manager = Manager::new();

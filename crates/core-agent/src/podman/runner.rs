@@ -13,8 +13,6 @@ use super::util::{cwd_mount_path, drain, truncate_bytes};
 const PODMAN_BIN: &str = "podman";
 const RUN_NAME_PREFIX: &str = "susutaku-run";
 const CONTAINER_WORKSPACE: &str = "/workspace";
-const NOFILE: u64 = 64;
-const STACK_KB: u64 = 8 * 1024;
 const ERR_REPORT_CAP: usize = 4096;
 const POLL_INTERVAL_MS: u64 = 20;
 
@@ -63,6 +61,8 @@ pub(crate) fn run_container(
     if spec.cache_tag.is_none() {
         command.arg("--rm");
     }
+    // Enforced only where podman has cgroups; nested (`cgroups = "disabled"`)
+    // ignores it and the `ulimit -u` prelude is the real process cap.
     command
         .arg("--pids-limit")
         .arg(limits.max_processes.to_string());
@@ -95,7 +95,7 @@ pub(crate) fn run_container(
     }
     command.arg(spec.image);
     command.arg(SHELL).arg(RUN_FLAG);
-    command.arg(format!("{}{cmd}", ulimit_prelude(limits)));
+    command.arg(format!("{}{cmd}", limits.shell_prelude()));
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -171,24 +171,6 @@ pub(crate) fn run_container(
     let mut text = String::from_utf8_lossy(&out_buf).into_owned();
     truncate_bytes(&mut text, limits.max_output_bytes);
     Ok(text)
-}
-
-/// Shell rlimit prelude applied before each command (bash builtins).
-fn ulimit_prelude(limits: &SandboxLimits) -> String {
-    let mut pre = format!(
-        "ulimit -u {}; ulimit -n {NOFILE}; ulimit -s {STACK_KB}; ",
-        limits.max_processes.max(1)
-    );
-    if let Some(mem) = limits.max_memory_bytes {
-        pre.push_str(&format!("ulimit -v {}; ", mem / 1024));
-    }
-    if let Some(cpu) = limits.max_cpu_seconds {
-        pre.push_str(&format!("ulimit -t {cpu}; "));
-    }
-    if let Some(fsz) = limits.max_file_size_bytes {
-        pre.push_str(&format!("ulimit -f {}; ", fsz / 1024));
-    }
-    pre
 }
 
 /// For a linked worktree workspace: the shared repo dir its `.git` file

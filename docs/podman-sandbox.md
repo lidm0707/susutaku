@@ -123,6 +123,29 @@ allow-list, `--network=none` by default, rlimits, timeout kill).
   rootless slirp4netns — works on hosts; inside the deploy container it
   requires the privileged setup above.
 
+### Resource limits (keep the host alive)
+
+The sandbox's job is to stop a runaway command from taking the machine
+down, not to be a network wall. With `cgroups = "disabled"` (nested),
+`--pids-limit` / `--memory` are **ignored** (verified: 30 of 30 processes
+start under `--pids-limit 10`), so every limit is a bash rlimit run before
+the command (`SandboxLimits::shell_prelude`, `core-agent/src/podman/limits.rs`):
+
+| limit | rlimit | default | notes |
+|---|---|---|---|
+| memory | `ulimit -d` (RLIMIT_DATA) | 2048 MiB | per process; not `-v`, which breaks node/V8/Go that reserve address space |
+| CPU time | `ulimit -t` | 600 s | per process; the 30 s wall timeout still applies |
+| file size | `ulimit -f` | 1024 MiB | per file |
+| processes | `ulimit -u` | 64 | counts **every** process of the rootless uid, so concurrent sandboxes share it; a very low value (16) cannot even start a pipe |
+| work tree | size walk after each command | 4096 MiB | over the cap the command errors (output kept); the next command passes once files are deleted |
+
+Owner override: `setting.json` `sandbox` section, `GET/PUT /api/settings/sandbox`
+(owner only), sizes in MiB, a missing field keeps the default, `0` lifts a
+limit (`max_processes` cannot be lifted, max 4096). Applied process-wide
+at startup and on save. Not covered without cgroups: total memory across
+processes (per-process × `max_processes`) and disk filled faster than the
+30 s timeout before the post-command check.
+
 ## Verification checklist
 
 ```sh

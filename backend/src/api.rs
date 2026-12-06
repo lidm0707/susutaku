@@ -391,6 +391,10 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/settings/search/test", post(test_search_engine))
         .route(
+            "/api/settings/sandbox",
+            get(get_sandbox_limits).put(put_sandbox_limits),
+        )
+        .route(
             "/api/mcp/servers",
             get(list_mcp_servers).put(put_mcp_server),
         )
@@ -5800,6 +5804,39 @@ async fn test_mcp_server(
             )
         })?;
     Ok(Json(mcp_view(&reg, &server)))
+}
+
+// ── sandbox resource limits (owner only: they guard the host) ──
+
+/// Saved overrides plus the limits now in force (sizes in MiB, 0 = none).
+#[derive(Serialize)]
+struct SandboxLimitsView {
+    saved: crate::infra::settings::sandbox::SandboxLimitsSetting,
+    effective: crate::infra::settings::sandbox::SandboxLimitsSetting,
+}
+
+fn sandbox_limits_view() -> SandboxLimitsView {
+    use crate::infra::settings::sandbox::{SandboxLimitsSetting, setting};
+    SandboxLimitsView {
+        saved: setting(),
+        effective: SandboxLimitsSetting::from_limits(&core_agent::podman::SandboxLimits::default()),
+    }
+}
+
+async fn get_sandbox_limits(user: AuthUser) -> Result<Json<SandboxLimitsView>, ApiError> {
+    require_owner(&user)?;
+    Ok(Json(sandbox_limits_view()))
+}
+
+/// Replace the saved overrides (an omitted field = built-in default).
+async fn put_sandbox_limits(
+    user: AuthUser,
+    Json(req): Json<crate::infra::settings::sandbox::SandboxLimitsSetting>,
+) -> Result<Json<SandboxLimitsView>, ApiError> {
+    require_owner(&user)?;
+    crate::infra::settings::sandbox::save(&req)
+        .map_err(|e| ApiError(e, StatusCode::BAD_REQUEST))?;
+    Ok(Json(sandbox_limits_view()))
 }
 
 // ── web search engine (owner only: it holds an API key) ──
