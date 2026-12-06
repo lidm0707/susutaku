@@ -5,7 +5,7 @@
 # Inference is external: the backend's Local provider talks to
 # SUSUTAKU_LOCAL_MODEL_URL — any OpenAI-compatible server (llama.cpp :8080,
 # LM Studio :1234), or configure cloud providers in Settings.
-# Only the web UI is published, loopback-only.
+# Only the web UI is published (all interfaces; WEB_BIND=127.0.0.1 for loopback).
 name: susutaku-deploy
 
 services:
@@ -75,8 +75,8 @@ services:
       context: ../..
       dockerfile: docker/web/Dockerfile.web
     ports:
-      # Loopback-only UI; pg / backend publish nothing.
-      - "127.0.0.1:3334:80"
+      # LAN-reachable UI; pg / backend publish nothing.
+      - "${WEB_BIND:-0.0.0.0}:3334:80"
     environment:
       BACKEND_URL: http://backend:8991
     depends_on:
