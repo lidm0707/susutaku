@@ -42,6 +42,9 @@ services:
       # setting.json (zai keys, system prompt, client env) on a volume so
       # settings survive redeploys.
       SUSUTAKU_SETTINGS: /data/settings/setting.json
+      # Nested podman storage: overlay (fast, needs /dev/fuse; falls back to
+      # vfs automatically when it cannot run a container) or vfs.
+      SUSUTAKU_PODMAN_STORAGE: ${SUSUTAKU_PODMAN_STORAGE:-overlay}
     ports:
       # OAuth loopback callback for `codex login`: the browser's redirect to
       # http://localhost:1455 must reach the CLI listener inside the container.

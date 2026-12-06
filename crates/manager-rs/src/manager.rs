@@ -15,6 +15,8 @@ use core_agent::podman::{
 use core_agent::sandbox_abstract_layer::{Role, SandboxState};
 use serde::Serialize;
 
+use crate::session::{SessionKind, SessionObserver, SessionStart, history_path};
+
 /// Root directory holding every agent work tree.
 pub const AGENTS_ROOT: &str = "work/agents";
 /// Separator between agent name and task id in a composite slot key.
@@ -62,13 +64,27 @@ struct AgentSlot {
 
 pub struct Manager {
     agents: RwLock<HashMap<String, Arc<AgentSlot>>>,
+    /// Told about every slot start / command / finish (session registry).
+    observer: RwLock<Option<Arc<dyn SessionObserver>>>,
 }
 
 impl Manager {
     pub fn new() -> Arc<Self> {
         Arc::new(Self {
             agents: RwLock::new(HashMap::new()),
+            observer: RwLock::new(None),
         })
+    }
+
+    /// Report slot lifecycle events to `observer` from now on.
+    pub fn set_observer(&self, observer: Arc<dyn SessionObserver>) {
+        if let Ok(mut slot) = self.observer.write() {
+            *slot = Some(observer);
+        }
+    }
+
+    fn observer(&self) -> Option<Arc<dyn SessionObserver>> {
+        self.observer.read().ok().and_then(|o| o.clone())
     }
 
     /// Spawns (or reuses) the sandboxed work tree for `agent`. A stale
@@ -125,7 +141,8 @@ impl Manager {
             None => resolve_image(agent),
         };
         let sandbox = Sandbox::new_in_with_image(&work_tree, &base, Some(cache))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .with_dep_cache(agent);
         let mut agents = self
             .agents
             .write()
@@ -133,8 +150,9 @@ impl Manager {
         if let Some(slot) = agents.get(&key) {
             return Ok(slot.work_tree.clone());
         }
+        let context = sandbox.context_path();
         agents.insert(
-            key,
+            key.clone(),
             Arc::new(AgentSlot {
                 sandbox,
                 work_tree: work_tree.clone(),
@@ -142,6 +160,20 @@ impl Manager {
                 last_result: RwLock::new(None),
             }),
         );
+        drop(agents);
+        if let Some(obs) = self.observer() {
+            obs.started(SessionStart {
+                kind: if task.is_some() {
+                    SessionKind::Card
+                } else {
+                    SessionKind::AgentRun
+                },
+                key,
+                agent: agent.to_owned(),
+                work_tree: work_tree.clone(),
+                context,
+            });
+        }
         Ok(work_tree)
     }
 
@@ -164,10 +196,15 @@ impl Manager {
         network: NetworkPolicyChoice,
     ) -> Result<String, String> {
         let slot = self.slot(agent)?;
-        let output = slot
+        let result = slot
             .sandbox
             .run_with(cmd, &SandboxLimits::default(), network)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string());
+        // Every command counts in the registry, failed ones included.
+        if let Some(obs) = self.observer() {
+            obs.ran(agent, cmd);
+        }
+        let output = result?;
         slot.sandbox
             .push_context(Role::Agent, format!("$ {cmd}\n{output}"));
         slot.runs.fetch_add(1, Ordering::Relaxed);
@@ -202,10 +239,15 @@ impl Manager {
             state,
             work_tree: slot.work_tree.clone(),
         };
+        // The context outlives the work tree: archive it before teardown.
+        let archived = slot.sandbox.archive_context(&history_path(agent)).ok();
         slot.sandbox.purge();
         let _ = fs::remove_dir_all(&slot.work_tree);
         if let Ok(mut agents) = self.agents.write() {
             agents.remove(agent);
+        }
+        if let Some(obs) = self.observer() {
+            obs.finished(agent, archived);
         }
         Ok(outcome)
     }

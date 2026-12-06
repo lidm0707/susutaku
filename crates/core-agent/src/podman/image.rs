@@ -100,7 +100,7 @@ pub(crate) fn commit_and_remove(name: &str, tag: &str) -> Result<(), Error> {
         )));
     }
     let _ = Command::new(PODMAN_BIN)
-        .args(["rm", "-f", name])
+        .args(["rm", "-f", "-t", "0", name])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
