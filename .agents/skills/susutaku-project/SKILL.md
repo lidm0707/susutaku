@@ -76,4 +76,6 @@ Write benchmark and coverage summaries to `bench/`.
 3. `PIPELINE_CREATE` (+ spec JSON) then `CARD_LINK`.
 4. `CARD_ROUTINE <card_id> <cron>` for recurring runs (host scheduler),
    `CARD_ROUTINE_CLEAR` to stop, `CARD_RUN <card_id>` to run once now.
-Permission kinds: board/card/pipeline/routine — checked per agent allow-list.
+Every call passes the agent's permission policy (`{mode, allow, ask, deny}`,
+see AGENTS.md "Agent permissions"); unattended card runs never get bypass —
+use the `yolo` preset (allow all, deny system commands) to run without asks.

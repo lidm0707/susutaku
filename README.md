@@ -30,6 +30,10 @@ routine / task card ──▶ agent (persona · tools · permission policy)
   sandbox (no internet unless the agent's policy allows `Network`). Every tool
   call passes a Claude Code-style permission gate: allow / ask / deny rules such
   as `Shell(cargo test*)` or `Fetch(domain:github.com)`, deny always wins.
+  Agent settings offers presets: `read-only`, `researcher`, `coder`, and
+  `yolo` — every tool allowed (internet too) so a card run left on its own
+  never stops to ask, with system commands (`sudo`, `chmod`, `shutdown`, …)
+  denied. Bypass mode does not cover card runs; allow rules do.
 - **Search the web** — pure-Rust search: DuckDuckGo results (no key, the
   default), Brave Search (API key) or your own SearXNG; pick it in Settings →
   web search. See `docs/web-search.md`.

@@ -187,7 +187,14 @@ susutaku/
   `Card(CARD_RUN)`, `Agent(builder)`.
 - Order: **deny wins**, then ask, then allow; unmatched → mode default.
   Modes: `default` (read-only tools run, rest ask), `acceptEdits`, `plan`
-  (read-only only), `bypassPermissions` (owner-only; never for unattended runs).
+  (read-only only), `bypassPermissions` (owner-only; never for unattended runs —
+  card runs and routines fall back to `default`).
+- UI presets (`PERMISSION_PRESETS` in `web_ui/src/features/agents/AgentSettings.tsx`):
+  `read-only`, `researcher`, `coder`, `yolo`. `yolo` = `acceptEdits` + every
+  tool in allow (incl. `Network`) + deny rules for system commands (`sudo`,
+  `su`, `chmod`, `chown`, `dd`, `mkfs`, `shutdown`, `reboot`, `systemctl`,
+  `mount`, `rm -rf /…`/`~…`, `Coding(*.env)`) — the way to run unattended
+  without asks, since bypass never applies there.
   Shell rules are matched per chained segment; command substitution never
   matches an allow rule.
 - `Network` (no pattern — podman networking is all-or-nothing): sandbox card
