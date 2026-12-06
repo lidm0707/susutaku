@@ -100,6 +100,11 @@ susutaku/
   `SUSUTAKU_LOCAL_MODEL_URL` (default `http://127.0.0.1:8080`, llama.cpp). In a
   container point it at the host server (`http://host.docker.internal:8080`).
 - `DATABASE_URL` must point at the postgres service (not `localhost:5434`).
+- Listen address: the backend binds `127.0.0.1:8991` by default; the image
+  sets `SUSUTAKU_BIND_ADDR=0.0.0.0` so the web container can reach it. Every
+  compose `ports:` entry is loopback-only (`127.0.0.1:…`) — nothing is
+  published to the LAN. A host-run backend behind a Linux web container
+  (`host.docker.internal` = docker0 gateway) needs `SUSUTAKU_BIND_ADDR=0.0.0.0`.
 - Agent sandbox network defaults to `--network=none`: agent commands have no
   internet unless a run explicitly enables it (e.g. card runs fetching dependencies);
   `claude`/`codex` CLIs must be baked into the image to be usable.

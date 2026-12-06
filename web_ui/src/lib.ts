@@ -50,7 +50,6 @@ export interface ChatReply {
   tokenizer?: string;
   status?: string;
   tools?: ChatToolUse[];
-  memories?: string[];
   [key: string]: unknown;
 }
 

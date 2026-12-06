@@ -98,7 +98,6 @@ async fn search_failure_does_not_abort_chat() {
         Arc::new(NoShell),
         Arc::new(ToolThenReplyEngine),
         Arc::new(NoModels),
-        None,
         Arc::new(DenyBoard),
         Arc::new(backend::port::outbound::MockAgentConfigRepo::new()),
     );

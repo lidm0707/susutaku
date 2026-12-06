@@ -175,7 +175,6 @@ fn harness(tag: &str, fail_envs: bool, lines: Vec<&'static str>) -> Harness {
             prompts: prompts.clone(),
         }),
         Arc::new(NoModels),
-        None,
         Arc::new(DenyBoard),
         Arc::new(backend::port::outbound::MockAgentConfigRepo::new()),
     )

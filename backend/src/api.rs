@@ -39,7 +39,7 @@ use crate::infra::zai::chat::{STREAM_EVENT_CAPACITY, StreamEvent, ZaiEngine};
 use crate::infra::zai::settings::{SettingsState, ZaiSettings};
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentRun, BoardOps, ChatMemory, Fetcher, Inference, ModelEndpoint,
+    AgentConfigRepo, AgentRun, BoardOps, Fetcher, Inference, ModelEndpoint,
     ModelEngines, ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
 use prompt_sys::{MAX_PROMPT_CHARS, PromptBuilder, Role as PromptRole};
@@ -54,7 +54,6 @@ struct ZaiChatDeps {
     fetcher: Arc<dyn Fetcher>,
     runner: Arc<dyn Runner>,
     models: Arc<dyn ModelSwitch>,
-    memory: Option<Arc<dyn ChatMemory>>,
     board: Arc<dyn BoardOps>,
     agents: Arc<dyn AgentConfigRepo>,
     settings: Arc<SettingsState>,
@@ -145,8 +144,6 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         fetcher: Arc::new(PageFetcher),
         runner,
         models: models as Arc<dyn ModelSwitch>,
-        memory: crate::infra::qdant::chat_memory::from_env()
-            .map(|m| Arc::new(m) as Arc<dyn ChatMemory>),
         board: Arc::new(BoardService::new(
             task_store.clone(),
             engine,
@@ -1172,7 +1169,6 @@ async fn chat<T: ChatHandling>(
         reply: outcome.text,
         searched: outcome.searched,
         tools,
-        memories: outcome.memories,
         prompt_tokens: outcome.stats.prompt_tokens,
         prompt_tps: outcome.stats.prompt_tps(),
         decode_tokens: outcome.stats.decode_tokens,
@@ -1300,7 +1296,6 @@ async fn chat_codex(
         reply,
         searched: false,
         tools: Vec::new(),
-        memories: Vec::new(),
         prompt_tokens: 0,
         prompt_tps: ZERO_TPS,
         decode_tokens: 0,
@@ -1844,7 +1839,6 @@ async fn chat_zai(
         deps.runner.clone(),
         Arc::new(engine),
         deps.models.clone(),
-        deps.memory.clone(),
         deps.board.clone(),
         deps.agents.clone(),
     )
@@ -1900,7 +1894,6 @@ async fn chat_zai(
         reply: outcome.text,
         searched: outcome.searched,
         tools,
-        memories: outcome.memories,
         prompt_tokens: outcome.stats.prompt_tokens,
         prompt_tps: ZERO_TPS,
         decode_tokens: outcome.stats.decode_tokens,
@@ -1974,7 +1967,6 @@ async fn chat_zai_stream(
         deps.runner.clone(),
         Arc::new(engine),
         deps.models.clone(),
-        deps.memory.clone(),
         deps.board.clone(),
         deps.agents.clone(),
     )
@@ -2031,7 +2023,6 @@ async fn chat_zai_stream(
                     reply: outcome.text,
                     searched: outcome.searched,
                     tools,
-                    memories: outcome.memories,
                     prompt_tokens: outcome.stats.prompt_tokens,
                     prompt_tps: ZERO_TPS,
                     decode_tokens: outcome.stats.decode_tokens,
@@ -2230,7 +2221,6 @@ async fn compact_chat_thread(
         deps.runner.clone(),
         Arc::new(engine),
         deps.models.clone(),
-        deps.memory.clone(),
         deps.board.clone(),
         deps.agents.clone(),
     );
@@ -2366,7 +2356,6 @@ async fn chat_claude(
         reply,
         searched: false,
         tools: Vec::new(),
-        memories: Vec::new(),
         prompt_tokens: 0,
         prompt_tps: ZERO_TPS,
         decode_tokens: 0,
@@ -4747,7 +4736,7 @@ struct ChatRequest {
     /// Model override for this turn: `provider:model` (e.g. `claude:sonnet`).
     #[serde(default)]
     model: Option<String>,
-    /// Chat thread id; scopes long-term memory recall/remember to the thread.
+    /// Chat thread id; keeps the thread's own work tree across turns.
     thread_id: Option<i64>,
     /// Target task card: tool artifacts produced this turn (written files,
     /// images, text output) are attached to it as card resources.
@@ -4806,8 +4795,6 @@ struct ChatReply {
     searched: bool,
     /// Tool calls made this turn, in order (shell, search, fetch, board).
     tools: Vec<ToolUseDto>,
-    /// Recalled memory lines used as context; empty = memory not used.
-    memories: Vec<String>,
     prompt_tokens: usize,
     prompt_tps: f64,
     decode_tokens: usize,

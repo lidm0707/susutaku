@@ -44,6 +44,10 @@ RUN chmod +x /usr/local/bin/docker-entrypoint
 COPY --from=build /app/target/release/backend /usr/local/bin/backend
 COPY --from=build /app/target/release/susutaku-mcp /usr/local/bin/susutaku-mcp
 WORKDIR /app
+# The host-run backend binds 127.0.0.1; in the image it must listen on all
+# container interfaces so the web container can reach it. Host exposure is
+# decided by the compose `ports:` entry (loopback only).
+ENV SUSUTAKU_BIND_ADDR=0.0.0.0
 EXPOSE 8991
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint"]
 

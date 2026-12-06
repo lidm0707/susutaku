@@ -493,7 +493,6 @@ interface Msg {
   /// task card created in this turn (agent tool call or board action)
   card?: CardEvent;
   tools?: ChatToolUse[];
-  memories?: string[];
   /// tool call waiting for the user's yes/no (live turns only)
   approval?: { id: string; call: PendingCall };
 }
@@ -1213,7 +1212,6 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
         prompt_tps: data.prompt_tps,
         tps: data.decode_tps,
         tools: data.tools,
-        memories: data.memories,
       });
     });
     if (failures) {
@@ -1452,16 +1450,6 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
                             </div>
                           )}
                         </li>
-                      ))}
-                    </ul>
-                  </details>
-                )}
-                {m.memories && m.memories.length > 0 && (
-                  <details className="thinking memory-trace">
-                    <summary><Brain size={12} /> memory ({m.memories.length})</summary>
-                    <ul>
-                      {m.memories.map((mem, i) => (
-                        <li key={i}><pre>{mem}</pre></li>
                       ))}
                     </ul>
                   </details>

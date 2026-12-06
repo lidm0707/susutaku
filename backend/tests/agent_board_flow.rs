@@ -15,7 +15,7 @@ const MARK_CARD_CREATED: &str = "card 2 created";
 const MARK_AGENT_ASSIGNED: &str = "agent nightly assigned";
 const MARK_TOOL_OFFER: &str = "TOOL:";
 const MARK_CLASSIFY: &str = "YES/NO classifier";
-const MARK_CRON_SET: &str = "routine set";
+const MARK_CRON_SET: &str = "routine 1 created";
 
 /// The bound `nightly` agent: its policy lets the board tools run unasked.
 const NIGHTLY_POLICY: &str =
@@ -160,8 +160,8 @@ impl BoardOps for RecordingBoard {
             BoardOp::AssignAgent { card_id, agent } => {
                 format!("{MARK_AGENT_ASSIGNED} to card {card_id}: {agent}")
             }
-            BoardOp::SetCron { card_id, .. } => {
-                format!("card {card_id} {MARK_CRON_SET}: `0 */5 * * *`")
+            BoardOp::SetRoutine { card_id, cron } => {
+                format!("{MARK_CRON_SET} from card {card_id}: `{cron}`")
             }
             _ => "ok".to_string(),
         };
@@ -183,7 +183,6 @@ async fn agent_creates_card_then_assigns_agent() {
         Arc::new(NoShell),
         Arc::new(BoardFlowEngine),
         Arc::new(NoModels),
-        None,
         Arc::clone(&board) as Arc<dyn BoardOps>,
         Arc::new(nightly_agents()),
     );
@@ -234,7 +233,6 @@ fn auto_card_use_case(board: Arc<dyn BoardOps>) -> ChatUseCase {
         Arc::new(NoShell),
         Arc::new(AutoCardEngine),
         Arc::new(NoModels),
-        None,
         board,
         Arc::new(agents),
     )
@@ -329,7 +327,6 @@ async fn scheduled_card_is_not_auto_run() {
         Arc::new(NoShell),
         Arc::new(RoutineEngine),
         Arc::new(NoModels),
-        None,
         Arc::clone(&board) as Arc<dyn BoardOps>,
         Arc::new(agents),
     );
@@ -358,7 +355,7 @@ async fn scheduled_card_is_not_auto_run() {
     );
     let ops = board.0.lock().expect("lock");
     assert_eq!(ops.len(), 3, "create + agent + routine, no run");
-    assert!(matches!(&ops[2], BoardOp::SetCron { .. }));
+    assert!(matches!(&ops[2], BoardOp::SetRoutine { .. }));
 }
 
 #[tokio::test]
@@ -389,7 +386,6 @@ async fn unknown_agent_gets_the_default_policy_and_cannot_create_cards() {
         Arc::new(NoShell),
         Arc::new(BoardFlowEngine),
         Arc::new(NoModels),
-        None,
         Arc::clone(&board) as Arc<dyn BoardOps>,
         Arc::new(agents),
     );

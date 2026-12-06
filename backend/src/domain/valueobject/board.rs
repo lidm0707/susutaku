@@ -13,8 +13,13 @@ pub enum BoardOp {
     AssignAgent { card_id: i64, agent: String },
     /// Set (or clear with None) the card's sandbox image.
     SetImage { card_id: i64, image: Option<String> },
-    /// Set (or clear with None) a 5-field UTC cron on a card.
-    SetCron { card_id: i64, cron: Option<String> },
+    /// Create (or update the cron of) the standalone routine built from a
+    /// card: name = card title, agent = card agent, instruction = card
+    /// description. 5-field UTC cron. Owner only.
+    SetRoutine { card_id: i64, cron: String },
+    /// Delete the routine built from a card (matched by the card title).
+    /// Owner only.
+    ClearRoutine { card_id: i64 },
     /// Run the card's assigned agent once, right now.
     RunCard { card_id: i64 },
     /// Projects/cards summary with ids.

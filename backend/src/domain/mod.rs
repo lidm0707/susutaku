@@ -19,7 +19,7 @@ pub use service::{
 pub use valueobject::TOOL_SUMMARY_MAX;
 pub use valueobject::{
     ApprovalAnswer, Artifact, ArtifactKind, BoardOp, BoardRequest, BoardResult, CancelFlag,
-    ChatCmd, ChatOutcome, GenReply, GenStats, INTERRUPTED_NOTE, McpToolEntry, MemoryHit, ModelRef, PendingCall,
+    ChatCmd, ChatOutcome, GenReply, GenStats, INTERRUPTED_NOTE, McpToolEntry, ModelRef, PendingCall,
     ProviderKind, ReplyRx, SearchMode, SearchResult, TOOL_KIND_NAMES, ToolEvent, ToolKind, ToolSet,
     ToolUse,
 };

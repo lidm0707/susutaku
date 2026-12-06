@@ -1,4 +1,4 @@
-# Daily stack: postgres + web UI (+ qdrant for chat memory). The backend runs
+# Daily stack: postgres + web UI. The backend runs
 # on the host (`make backend`); models come from the providers configured in
 # Settings -> providers (cloud APIs, Claude/Codex OAuth, or a Local
 # OpenAI-compatible server such as llama.cpp `llama-server` or LM Studio).
@@ -10,23 +10,13 @@ services:
   postgres:
     image: postgres:17-alpine
     ports:
-      - "5434:5432"
+      - "127.0.0.1:5434:5432"
     environment:
       POSTGRES_USER: susutaku
       POSTGRES_PASSWORD: susutaku
       POSTGRES_DB: susutaku
     volumes:
       - susutaku-pgdata:/var/lib/postgresql/data
-    restart: unless-stopped
-
-  # Vector store for Qdrant chat memory (plan 34). Memory itself stays
-  # disabled unless SUSUTAKU_EMBEDDINGS_URL is set (host ollama etc.).
-  qdrant:
-    image: qdrant/qdrant:latest
-    ports:
-      - "127.0.0.1:6333:6333"
-    volumes:
-      - susutaku-qdrant:/qdrant/storage
     restart: unless-stopped
 
   # Adminer: browse the DB at http://localhost:8081 — `make adminer` to start
@@ -47,7 +37,7 @@ services:
       context: ../..
       dockerfile: docker/web/Dockerfile.web
     ports:
-      - "3334:80"
+      - "127.0.0.1:3334:80"
     environment:
       BACKEND_URL: http://${BACKEND_HOST:-host.docker.internal}:8991
     extra_hosts:
@@ -64,20 +54,12 @@ services:
       - ../models:/app/models:ro
       - ../setting.json:/app/setting.json
     ports:
-      - "8991:8991"
+      - "127.0.0.1:8991:8991"
     environment:
       DATABASE_URL: postgres://susutaku:susutaku@postgres:5432/susutaku
-      QDRANT_URL: http://qdrant:6333
-      QDRANT_COLLECTION: ${QDRANT_COLLECTION:-chat_memory}
-      # Unset by default: chat memory off. Point at any OpenAI-compatible
-      # embeddings endpoint, e.g. http://host.docker.internal:11434/v1/embeddings
-      SUSUTAKU_EMBEDDINGS_URL: ${SUSUTAKU_EMBEDDINGS_URL:-}
-      QDRANT_API_KEY: ${QDRANT_API_KEY:-}
     depends_on:
       - postgres
-      - qdrant
     restart: unless-stopped
 
 volumes:
   susutaku-pgdata:
-  susutaku-qdrant:
