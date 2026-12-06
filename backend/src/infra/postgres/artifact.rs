@@ -14,7 +14,30 @@ pub struct ArtifactData {
 }
 
 impl Store {
+    /// Insert `a`, or return the id of an existing row with the same origin,
+    /// path and bytes — a file mentioned by several tool calls (write, `ls`,
+    /// `cat`, …) or re-listed in a later turn is kept once, not per mention.
     pub async fn add_artifact(&self, a: &ArtifactNew) -> Result<i64, StoreError> {
+        let existing = sqlx::query_scalar!(
+            r#"SELECT id FROM artifacts
+               WHERE path = $1 AND data = $2 AND source = $3
+                 AND thread_id IS NOT DISTINCT FROM $4
+                 AND card_id IS NOT DISTINCT FROM $5
+                 AND project_id IS NOT DISTINCT FROM $6
+               ORDER BY id DESC
+               LIMIT 1"#,
+            a.path,
+            a.data,
+            a.source.as_str(),
+            a.thread_id,
+            a.card_id,
+            a.project_id,
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        if let Some(id) = existing {
+            return Ok(id);
+        }
         let size = i64::try_from(a.data.len()).unwrap_or(i64::MAX);
         let rec = sqlx::query!(
             r#"INSERT INTO artifacts
