@@ -108,7 +108,8 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
   const [activity_open, set_activity_open] = useState(false);
   const [quota_open, set_quota_open] = useState(false);
   const [inbox_open, set_inbox_open] = useState(false);
-  const [inbox, refresh_inbox] = use_inbox();
+  const inbox = use_inbox();
+  const inbox_count = inbox.items.length + inbox.unread;
   const [latest_activity, set_latest_activity] = useState(0);
   const [seen_activity, set_seen_activity] = useState(read_seen_activity_id);
   const has_new_activity = latest_activity > seen_activity;
@@ -194,14 +195,14 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
         </button>
         <button
           type="button"
-          className={`chat-dock-btn inbox-dock-btn ${inbox.length > 0 ? "waiting" : ""}`}
+          className={`chat-dock-btn inbox-dock-btn ${inbox.items.length > 0 ? "waiting" : inbox.unread > 0 ? "unread" : ""}`}
           onClick={() => set_inbox_open(true)}
-          title={inbox.length > 0 ? `${inbox.length} waiting on you` : "nothing waiting on you"}
-          aria-label={`approvals inbox, ${inbox.length} waiting`}
+          title={inbox_count > 0 ? `${inbox.items.length} waiting on you, ${inbox.unread} finished` : "nothing waiting on you"}
+          aria-label={`inbox, ${inbox.items.length} waiting, ${inbox.unread} finished`}
           aria-haspopup="dialog"
         >
           <ShieldAlert size={16} />
-          {inbox.length > 0 && <span className="inbox-count">{inbox.length}</span>}
+          {inbox_count > 0 && <span className="inbox-count">{inbox_count}</span>}
         </button>
         <button
           type="button"
@@ -265,8 +266,7 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
       <ApprovalsInbox
         open={inbox_open}
         on_close={() => set_inbox_open(false)}
-        items={inbox}
-        refresh={refresh_inbox}
+        inbox={inbox}
       />
     </nav>
   );

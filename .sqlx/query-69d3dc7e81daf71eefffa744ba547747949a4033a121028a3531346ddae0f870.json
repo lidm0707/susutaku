@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE notifications SET read = TRUE WHERE read = FALSE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "69d3dc7e81daf71eefffa744ba547747949a4033a121028a3531346ddae0f870"
+}

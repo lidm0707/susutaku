@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
-import { KanbanSquare, MessageSquareText } from "lucide-react";
+import { CalendarClock, CheckCircle2, KanbanSquare, MessageSquareText, XCircle } from "lucide-react";
 import { SlideOver } from "../ui/Overlay.js";
 import ApprovalPrompt from "./ApprovalPrompt.js";
 import {
   answer_approval,
   answer_card_approval,
+  connect_events,
   fetch_inbox,
+  fetch_notifications,
+  read_all_notifications,
+  read_notification,
+  type FinishNote,
   type InboxItem,
 } from "../lib.js";
 import { toast } from "../ui/Toast.js";
@@ -13,58 +18,151 @@ import { toast } from "../ui/Toast.js";
 /// How often the dock refreshes the "waiting on you" count.
 export const INBOX_POLL_MS = 5000;
 
-/// Polls the approvals inbox; the dock badge and the panel share it.
-export function use_inbox(): [InboxItem[], () => Promise<void>] {
+export interface Inbox {
+  /// Approvals waiting on the user.
+  items: InboxItem[];
+  /// Finished card and routine runs, newest first.
+  notes: FinishNote[];
+  unread: number;
+  refresh: () => Promise<void>;
+}
+
+/// Polls the inbox (approvals + finish notifications); the dock badge and
+/// the panel share it. A `notification` board event refreshes at once.
+export function use_inbox(): Inbox {
   const [items, set_items] = useState<InboxItem[]>([]);
+  const [notes, set_notes] = useState<FinishNote[]>([]);
   async function refresh() {
-    set_items(await fetch_inbox().catch(() => []));
+    const [i, n] = await Promise.all([
+      fetch_inbox().catch(() => []),
+      fetch_notifications().catch(() => []),
+    ]);
+    set_items(i);
+    set_notes(n);
   }
   useEffect(() => {
     void refresh();
     const t = window.setInterval(() => void refresh(), INBOX_POLL_MS);
-    return () => window.clearInterval(t);
+    const off = connect_events((e) => {
+      if (e.kind === "notification") void refresh();
+    });
+    return () => {
+      window.clearInterval(t);
+      off();
+    };
   }, []);
-  return [items, refresh];
+  const unread = notes.filter((n) => !n.read).length;
+  return { items, notes, unread, refresh };
+}
+
+function NoteSource({ note }: { note: FinishNote }) {
+  const what =
+    note.kind === "card_run" ? `task #${note.card_id} · ${note.title}` : `routine · ${note.title}`;
+  return (
+    <p className="inbox-source">
+      {note.kind === "card_run" ? <KanbanSquare size={13} /> : <CalendarClock size={13} />}
+      {what}
+    </p>
+  );
+}
+
+/// One finished run: status, what ran, a summary; click marks it read.
+function NoteItem({ note, refresh }: { note: FinishNote; refresh: () => Promise<void> }) {
+  const ok = note.status === "ok";
+  return (
+    <li className={`inbox-item inbox-note ${note.read ? "read" : "unread"}`}>
+      <button
+        type="button"
+        className="inbox-note-btn"
+        disabled={note.read}
+        title={note.read ? "read" : "mark read"}
+        onClick={async () => {
+          await read_notification(note.id);
+          await refresh();
+        }}
+      >
+        <NoteSource note={note} />
+        <p className={`inbox-note-status ${ok ? "ok" : "failed"}`}>
+          {ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+          {ok ? "finished" : "failed"}
+          <time dateTime={note.created_at}>{new Date(note.created_at).toLocaleString()}</time>
+        </p>
+        {note.summary && <p className="inbox-note-summary">{note.summary}</p>}
+      </button>
+    </li>
+  );
 }
 
 /// Everything waiting on the user — live chat calls and cards parked in
-/// review — answered in one place.
+/// review — answered in one place, then finished runs to catch up on.
 export default function ApprovalsInbox({
   open,
   on_close,
-  items,
-  refresh,
+  inbox,
 }: {
   open: boolean;
   on_close: () => void;
-  items: InboxItem[];
-  refresh: () => Promise<void>;
+  inbox: Inbox;
 }) {
+  const { items, notes, unread, refresh } = inbox;
   return (
-    <SlideOver open={open} on_close={on_close} title={`waiting on you (${items.length})`}>
-      {items.length === 0 ? (
-        <p className="inbox-empty">Nothing is waiting on you. Agents run on their own until a call needs your approval.</p>
-      ) : (
-        <ul className="inbox-list">
-          {items.map((it) => (
-            <li key={it.kind === "chat" ? it.id : `card-${it.card_id}`} className="inbox-item">
-              <p className="inbox-source">
-                {it.kind === "chat" ? <MessageSquareText size={13} /> : <KanbanSquare size={13} />}
-                {it.kind === "chat" ? it.title : `task #${it.card_id} · ${it.title}`}
-              </p>
-              <ApprovalPrompt
-                call={it.call}
-                on_answer={async (decision, rule) => {
-                  if (it.kind === "chat") await answer_approval(it.id, decision, rule);
-                  else if (it.card_id != null) await answer_card_approval(it.card_id, decision, rule);
-                  if (it.kind === "card" && decision !== "deny") toast(`task #${it.card_id}: approved — run resumed`);
-                  await refresh();
-                }}
-              />
-            </li>
-          ))}
-        </ul>
-      )}
+    <SlideOver open={open} on_close={on_close} title={`inbox (${items.length + unread})`}>
+      <section aria-labelledby="inbox-approvals-h">
+        <h3 id="inbox-approvals-h" className="inbox-h">
+          waiting on you ({items.length})
+        </h3>
+        {items.length === 0 ? (
+          <p className="inbox-empty">Nothing is waiting on you. Agents run on their own until a call needs your approval.</p>
+        ) : (
+          <ul className="inbox-list">
+            {items.map((it) => (
+              <li key={it.kind === "chat" ? it.id : `card-${it.card_id}`} className="inbox-item">
+                <p className="inbox-source">
+                  {it.kind === "chat" ? <MessageSquareText size={13} /> : <KanbanSquare size={13} />}
+                  {it.kind === "chat" ? it.title : `task #${it.card_id} · ${it.title}`}
+                </p>
+                <ApprovalPrompt
+                  call={it.call}
+                  on_answer={async (decision, rule) => {
+                    if (it.kind === "chat") await answer_approval(it.id, decision, rule);
+                    else if (it.card_id != null) await answer_card_approval(it.card_id, decision, rule);
+                    if (it.kind === "card" && decision !== "deny") toast(`task #${it.card_id}: approved — run resumed`);
+                    await refresh();
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+      <section aria-labelledby="inbox-finished-h">
+        <header className="inbox-h-row">
+          <h3 id="inbox-finished-h" className="inbox-h">
+            finished ({unread} new)
+          </h3>
+          {unread > 0 && (
+            <button
+              type="button"
+              className="inbox-read-all"
+              onClick={async () => {
+                await read_all_notifications();
+                await refresh();
+              }}
+            >
+              mark all read
+            </button>
+          )}
+        </header>
+        {notes.length === 0 ? (
+          <p className="inbox-empty">No finished runs yet. Card and routine runs show up here when they end.</p>
+        ) : (
+          <ul className="inbox-list">
+            {notes.map((n) => (
+              <NoteItem key={n.id} note={n} refresh={refresh} />
+            ))}
+          </ul>
+        )}
+      </section>
     </SlideOver>
   );
 }

@@ -3,7 +3,8 @@
 //! `card` = task_cards, `run` = run_records, `activity`, `comment`,
 //! `resource`, `agent`, `skill`, `chat`, `user` = users+auth_sessions,
 //! `agent_token` = agent_run_tokens, `routine` = routines+routine_runs,
-//! `attachment` = card_attachments.
+//! `attachment` = card_attachments,
+//! `notification` = notifications.
 
 pub mod activity;
 pub mod agent;
@@ -12,6 +13,7 @@ pub mod attachment;
 pub mod card;
 pub mod chat;
 pub mod comment;
+pub mod notification;
 pub mod resource;
 pub mod routine;
 pub mod run;
@@ -361,6 +363,24 @@ SET permissions = json_build_object(
     'deny', '[]'::json
 )::text
 WHERE permissions IS NULL;
+"#,
+    // Finish notifications for the inbox: one row per finished card run or
+    // routine run, kept until read (the row goes with its card/routine).
+    r#"
+CREATE TABLE IF NOT EXISTS notifications (
+    id         BIGSERIAL PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    card_id    BIGINT REFERENCES task_cards(id) ON DELETE CASCADE,
+    routine_id BIGINT REFERENCES routines(id) ON DELETE CASCADE,
+    title      TEXT NOT NULL,
+    status     TEXT NOT NULL,
+    summary    TEXT NOT NULL DEFAULT '',
+    read       BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS notifications_id_idx ON notifications (id DESC);
 "#,
 ];
 
