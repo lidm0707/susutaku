@@ -4,6 +4,7 @@
 //! [`ENV_TTL_SECS`] are swept (map entry + directory).
 
 use crate::infra::podman::AgentSandbox;
+use manager_rs::session::{SessionKind, SessionObserver, SessionStart, history_path};
 use crate::port::outbound::{Runner, ThreadEnvs};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -37,7 +38,18 @@ impl EnvEntry {
 pub struct ThreadEnvManager {
     root: PathBuf,
     envs: RwLock<HashMap<String, EnvEntry>>,
+    /// Session registry: told about every env start / command / end.
+    observer: Option<Arc<dyn SessionObserver>>,
 }
+
+/// Session key of a thread env (`chat:<key>`), so it never collides with a
+/// manager slot key.
+fn session_key(key: &str) -> String {
+    format!("{CHAT_KEY_PREFIX}{key}")
+}
+
+/// Prefix of chat session keys in the registry.
+const CHAT_KEY_PREFIX: &str = "chat:";
 
 fn now_secs() -> u64 {
     SystemTime::now()
@@ -61,7 +73,25 @@ impl ThreadEnvManager {
         Self {
             root,
             envs: RwLock::new(HashMap::new()),
+            observer: None,
         }
+    }
+
+    /// Report env lifecycle events to the session registry.
+    pub fn with_observer(mut self, observer: Arc<dyn SessionObserver>) -> Self {
+        self.observer = Some(observer);
+        self
+    }
+
+    /// Archive the env's context and report it finished. Call before the
+    /// work tree is deleted.
+    fn end_session(&self, key: &str, entry: &EnvEntry) {
+        let Some(obs) = &self.observer else {
+            return;
+        };
+        let skey = session_key(key);
+        let archived = entry.runner.archive_context(&history_path(&skey));
+        obs.finished(&skey, archived);
     }
 
     /// Removes environments idle beyond the TTL (map entry + directory) and
@@ -75,6 +105,7 @@ impl ThreadEnvManager {
             .collect();
         for id in stale {
             if let Some(e) = now_map.remove(&id) {
+                self.end_session(&id, &e);
                 let _ = std::fs::remove_dir_all(self.root.join(sanitize(&id)));
                 drop(e);
             }
@@ -107,7 +138,7 @@ impl ThreadEnvs for ThreadEnvManager {
     fn runner_for(
         &self,
         thread_id: &str,
-        _agent: Option<&str>,
+        agent: Option<&str>,
     ) -> Result<Arc<dyn Runner>, String> {
         let key = sanitize(thread_id);
         if key.is_empty() {
@@ -123,7 +154,24 @@ impl ThreadEnvs for ThreadEnvManager {
             return Ok(entry.runner.clone());
         }
         let work_tree = self.root.join(&key);
-        let runner = Arc::new(AgentSandbox::for_work_tree(&work_tree)?);
+        let mut sandbox = AgentSandbox::for_work_tree(&work_tree)?;
+        if let Some(obs) = &self.observer {
+            let skey = session_key(&key);
+            obs.started(SessionStart {
+                kind: if key.starts_with(crate::app::chat::ONE_TURN_PREFIX) {
+                    SessionKind::OneTurn
+                } else {
+                    SessionKind::Chat
+                },
+                key: skey.clone(),
+                agent: agent.unwrap_or_default().to_owned(),
+                work_tree: work_tree.clone(),
+                context: sandbox.context_path(),
+            });
+            let obs = Arc::clone(obs);
+            sandbox = sandbox.with_on_run(Box::new(move |cmd| obs.ran(&skey, cmd)));
+        }
+        let runner = Arc::new(sandbox);
         map.insert(
             key,
             EnvEntry {
@@ -139,8 +187,10 @@ impl ThreadEnvs for ThreadEnvManager {
         if key.is_empty() {
             return;
         }
-        if let Ok(mut map) = self.envs.write() {
-            map.remove(&key);
+        if let Ok(mut map) = self.envs.write()
+            && let Some(entry) = map.remove(&key)
+        {
+            self.end_session(&key, &entry);
         }
         let _ = std::fs::remove_dir_all(self.root.join(&key));
     }

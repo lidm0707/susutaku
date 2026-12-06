@@ -4,10 +4,12 @@
 //! `resource`, `agent`, `skill`, `chat`, `user` = users+auth_sessions,
 //! `agent_token` = agent_run_tokens, `routine` = routines+routine_runs,
 //! `attachment` = card_attachments,
-//! `notification` = notifications, `artifact` = artifacts.
+//! `notification` = notifications, `artifact` = artifacts,
+//! `agent_session` = agent_sessions.
 
 pub mod activity;
 pub mod agent;
+pub mod agent_session;
 pub mod agent_token;
 pub mod artifact;
 pub mod attachment;
@@ -410,6 +412,30 @@ CREATE TABLE IF NOT EXISTS artifacts (
 "#,
     r#"
 CREATE INDEX IF NOT EXISTS artifacts_project_idx ON artifacts (project_id, id DESC);
+"#,
+    // Agent sessions: one row per sandbox an agent works in (all owners).
+    r#"
+CREATE TABLE IF NOT EXISTS agent_sessions (
+    id           BIGSERIAL PRIMARY KEY,
+    kind         TEXT NOT NULL,
+    key          TEXT NOT NULL,
+    agent        TEXT NOT NULL DEFAULT '',
+    work_tree    TEXT NOT NULL DEFAULT '',
+    status       TEXT NOT NULL DEFAULT 'running',
+    runs         BIGINT NOT NULL DEFAULT 0,
+    last_cmd     TEXT,
+    context_path TEXT NOT NULL DEFAULT '',
+    started_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at  TIMESTAMPTZ
+);
+"#,
+    r#"
+CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_running_key
+    ON agent_sessions (key) WHERE status = 'running';
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS agent_sessions_id_idx ON agent_sessions (id DESC);
 "#,
 ];
 

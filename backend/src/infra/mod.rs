@@ -1,6 +1,7 @@
 //! Infrastructure adapters: model/chat providers, persistence, client nodes,
 //! sandbox, web search, settings and alerts.
 
+pub mod agent_sessions;
 pub mod alerts;
 pub mod claude;
 pub mod client;

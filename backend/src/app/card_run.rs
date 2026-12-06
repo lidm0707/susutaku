@@ -105,6 +105,13 @@ pub const RUN_EVENT_FINAL: &str = "final";
 /// Retry-with-context: a fresh run primed with the prior run's event stream.
 pub const CONTEXT_HEADING: &str = "PREVIOUS ATTEMPT CONTEXT: a prior run of this card produced the events below (its final failure included). Use them as context and continue or complete the task.\n";
 pub const CONTEXT_LABEL: &str = "previous run";
+/// Transcript label for the archived context of this card's last session.
+pub const SESSION_CONTEXT_LABEL: &str = "previous session context";
+/// Most of a previous session's context.md fed into a new run (chars,
+/// kept from the end — the latest steps matter most).
+pub const SESSION_CONTEXT_MAX_CHARS: usize = 8000;
+/// Prompt line telling the agent where its live context is.
+pub const CONTEXT_FILE_HINT: &str = "CONTEXT: /context.md (read-only) holds this sandbox's commands and results so far — `cat /context.md` to re-read it.\n";
 pub const CONTEXT_EVENT_MAX: usize = 1500;
 pub const RETRY_CONTEXT_EVENTS: i64 = 40;
 
@@ -500,6 +507,20 @@ fn with_context(base: String, context: Option<&str>) -> String {
     }
 }
 
+/// The archived `context.md` of the last finished session of this card's
+/// slot (same agent + card), tail-capped — a fresh run picks up where the
+/// last one left off.
+pub async fn previous_session_context(app: &TaskApp, slot: &str) -> Option<String> {
+    let path = app.store.latest_session_context(slot).await.ok().flatten()?;
+    let text = tokio::fs::read_to_string(&path).await.ok()?;
+    let total = text.chars().count();
+    let tail: String = text
+        .chars()
+        .skip(total.saturating_sub(SESSION_CONTEXT_MAX_CHARS))
+        .collect();
+    (!tail.trim().is_empty()).then_some(tail)
+}
+
 /// Tail of the card's prior run events, trimmed per event — the context a
 /// "retry" run is primed with.
 pub async fn prior_context(app: &TaskApp, card_id: i64) -> Option<String> {
@@ -534,6 +555,7 @@ pub fn work_prompt(
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
     prompt.push_str(TOOL_HINT);
+    prompt.push_str(CONTEXT_FILE_HINT);
     prompt.push_str(CARD_MEMORY_HINT);
     prompt.push_str(memory);
     prompt.push_str(&mcp_offer(cfg));
@@ -760,6 +782,11 @@ async fn execute_work(
         network: policy.network_allowed(),
         ..run
     };
+    // Read before spawning: the spawn tears down any leftover slot.
+    let previous = match ctx.context.filter(|c| !c.trim().is_empty()) {
+        Some(_) => None,
+        None => previous_session_context(app, &run.slot).await,
+    };
     // Files touched from here on are this run's outputs (artifact scan).
     let started = std::time::SystemTime::now();
     let work_tree = match wt
@@ -778,6 +805,9 @@ async fn execute_work(
     let mut ran_out = true;
     if let Some(c) = ctx.context.filter(|c| !c.trim().is_empty()) {
         append_tool(&mut transcript, CONTEXT_LABEL, c);
+    }
+    if let Some(prev) = previous.as_deref() {
+        append_tool(&mut transcript, SESSION_CONTEXT_LABEL, prev);
     }
     for round in 0..CARD_TOOL_ROUNDS {
         if ctx.cancel.is_cancelled() {

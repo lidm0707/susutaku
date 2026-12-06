@@ -401,6 +401,8 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
         .route("/api/mcp/servers/{name}/test", post(test_mcp_server))
         .route("/api/activity", get(list_activity))
+        .route("/api/agent-sessions", get(list_agent_sessions))
+        .route("/api/agent-sessions/{id}/context", get(agent_session_context))
         .route("/api/artifacts", get(list_artifacts))
         .route("/api/artifacts/{id}", delete(delete_artifact))
         .route("/api/artifacts/{id}/raw", get(artifact_raw))
@@ -3742,6 +3744,78 @@ impl From<task_rs::ArtifactRow> for ArtifactRowDto {
             created_at: r.created_at,
         }
     }
+}
+
+// ── agent sessions: every sandbox an agent works in (chat + card runs) ──
+
+/// Root every session work tree and archived context lives under.
+const SESSION_FILES_ROOT: &str = "work";
+
+#[derive(Deserialize)]
+struct AgentSessionQuery {
+    /// running | finished | interrupted; omitted = all.
+    status: Option<String>,
+    limit: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct AgentSessionList {
+    #[serde(flatten)]
+    counts: task_rs::SessionCounts,
+    sessions: Vec<task_rs::AgentSessionRow>,
+}
+
+/// Running count (total + per kind) and the newest sessions.
+async fn list_agent_sessions(
+    State(state): State<TaskStore>,
+    _user: AuthUser,
+    Query(q): Query<AgentSessionQuery>,
+) -> Result<Json<AgentSessionList>, ApiError> {
+    let status = match q.status.as_deref().filter(|s| !s.is_empty()) {
+        None => None,
+        Some(s) => Some(task_rs::SessionStatus::parse(s).ok_or_else(|| {
+            ApiError(
+                format!("unknown status {s:?} (running|finished|interrupted)"),
+                StatusCode::BAD_REQUEST,
+            )
+        })?),
+    };
+    let filter = task_rs::AgentSessionFilter {
+        status,
+        limit: q.limit,
+    };
+    let sessions = state.store.list_sessions(&filter).await.map_err(store_err)?;
+    let counts = task_rs::SessionCounts::from_pairs(
+        state.store.running_session_counts().await.map_err(store_err)?,
+    );
+    Ok(Json(AgentSessionList { counts, sessions }))
+}
+
+/// The session's `context.md` (live while running, archived after). Only
+/// files under `work/` are served, whatever the row says.
+async fn agent_session_context(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    _user: AuthUser,
+) -> Result<Response, ApiError> {
+    let row = state
+        .store
+        .get_session(id)
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| ApiError::not_found(ApiError::NOT_FOUND_MSG))?;
+    let gone = || ApiError::not_found("context not available (work tree removed)");
+    let root = std::fs::canonicalize(SESSION_FILES_ROOT).map_err(|_| gone())?;
+    let path = std::fs::canonicalize(&row.context_path).map_err(|_| gone())?;
+    if !path.starts_with(&root) {
+        return Err(gone());
+    }
+    let text = tokio::fs::read_to_string(&path).await.map_err(|_| gone())?;
+    Ok((
+        [(http::header::CONTENT_TYPE, "text/markdown; charset=utf-8")],
+        text,
+    )
+        .into_response())
 }
 
 #[derive(Deserialize)]
