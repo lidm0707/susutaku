@@ -14,6 +14,8 @@ pub enum EventKind {
     Card,
     Cron,
     Attachment,
+    /// A card or routine run finished: the inbox has a new notification.
+    Notification,
 }
 
 #[derive(Debug, Clone, Serialize)]

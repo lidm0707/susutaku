@@ -396,6 +396,9 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
         .route("/api/mcp/servers/{name}/test", post(test_mcp_server))
         .route("/api/activity", get(list_activity))
+        .route("/api/notifications", get(list_notifications))
+        .route("/api/notifications/read-all", post(read_all_notifications))
+        .route("/api/notifications/{id}/read", post(read_notification))
         .route("/api/events", get(events_ws))
         .route(
             "/api/attachments",
@@ -3580,6 +3583,104 @@ async fn list_activity(
     Ok(Json(rows.into_iter().map(ActivityDto::from).collect()))
 }
 
+// ---- Notifications: inbox finish alerts for card and routine runs ----
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct NotificationDto {
+    id: i64,
+    /// `card_run` or `routine_run`.
+    kind: &'static str,
+    card_id: Option<i64>,
+    routine_id: Option<i64>,
+    /// Card title or routine name.
+    title: String,
+    /// `ok` or `failed`.
+    status: &'static str,
+    summary: String,
+    read: bool,
+    created_at: String,
+}
+
+impl From<task_rs::NotificationRow> for NotificationDto {
+    fn from(r: task_rs::NotificationRow) -> Self {
+        Self {
+            id: r.id,
+            kind: r.kind.as_str(),
+            card_id: r.card_id,
+            routine_id: r.routine_id,
+            title: r.title,
+            status: r.status.as_str(),
+            summary: r.summary,
+            read: r.read,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ReadAllDto {
+    marked: u64,
+}
+
+/// Newest finish notifications first (`?limit=`, default 50, max 200).
+#[utoipa::path(
+    get,
+    path = "/api/notifications",
+    responses((status = 200, body = [NotificationDto]))
+)]
+async fn list_notifications(
+    State(state): State<TaskStore>,
+    _user: AuthUser,
+    Query(params): Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<NotificationDto>>, ApiError> {
+    let limit = params
+        .get("limit")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(task_rs::NOTIFICATION_LIST_DEFAULT)
+        .clamp(1, task_rs::NOTIFICATION_LIST_MAX);
+    let rows = state
+        .store
+        .list_notifications(limit)
+        .await
+        .map_err(store_err)?;
+    Ok(Json(rows.into_iter().map(NotificationDto::from).collect()))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/notifications/{id}/read",
+    responses((status = 200, body = String))
+)]
+async fn read_notification(
+    State(state): State<TaskStore>,
+    _user: AuthUser,
+    Path(id): Path<i64>,
+) -> Result<&'static str, ApiError> {
+    state
+        .store
+        .mark_notification_read(id)
+        .await
+        .map_err(store_err)?;
+    Ok("ok")
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/notifications/read-all",
+    responses((status = 200, body = ReadAllDto))
+)]
+async fn read_all_notifications(
+    State(state): State<TaskStore>,
+    _user: AuthUser,
+) -> Result<Json<ReadAllDto>, ApiError> {
+    let marked = state
+        .store
+        .mark_all_notifications_read()
+        .await
+        .map_err(store_err)?;
+    Ok(Json(ReadAllDto { marked }))
+}
+
 // ---- Routines: recurring automation, separate from tasks (owner-handled) ----
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -4549,6 +4650,9 @@ struct StoredOutcome {
         add_comment,
         cancel_card_run,
         list_activity,
+        list_notifications,
+        read_notification,
+        read_all_notifications,
         login,
         logout,
         bootstrap,
@@ -4612,6 +4716,8 @@ struct StoredOutcome {
         UpdateCardRequest,
         CommentDto,
         ActivityDto,
+        NotificationDto,
+        ReadAllDto,
         AddCommentRequest,
         LoginRequest,
         LoginReply,

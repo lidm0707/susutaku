@@ -159,6 +159,11 @@ susutaku/
   `PUT/DELETE /api/routines/{id}`, `POST /api/routines/{id}/run` (owner role
   only), `GET /api/routines/{id}/runs` (any role). The scheduler scans
   enabled routines only; card cron is no longer scheduled.
+  Finish notifications (`notifications` table): every finished card run
+  (ok/failed, not `needs_approval` — that is already an approval) and
+  routine run writes one row; the dock inbox lists them under the
+  approvals. `GET /api/notifications?limit=`, `POST /api/notifications/{id}/read`,
+  `POST /api/notifications/read-all` (any role; the read flag is shared).
   A task (card) belongs to exactly one project; deleting a workspace cascades
   to its projects and tasks.
 - Agent run terminal output: posted to the run's card as a comment (slot key

@@ -7,6 +7,7 @@ pub mod attachment;
 pub mod board;
 pub mod card;
 pub mod chat;
+pub mod notification;
 pub mod permission;
 pub mod resource;
 pub mod routine;
@@ -30,6 +31,10 @@ pub use card::{
     transition_allowed,
 };
 pub use chat::{ChatMessageRow, ChatThreadRow, ROLE_ASSISTANT, ROLE_USER};
+pub use notification::{
+    NOTIFICATION_LIST_DEFAULT, NOTIFICATION_LIST_MAX, NOTIFICATION_SUMMARY_MAX_CHARS,
+    NotificationKind, NotificationNew, NotificationRow, NotificationStatus,
+};
 pub use permission::{
     Decision, PermTool, PermissionMode, Permissions, PermissionsDoc, Request as PermRequest, Rule,
     Verdict,

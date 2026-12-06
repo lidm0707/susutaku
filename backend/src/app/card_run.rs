@@ -715,8 +715,26 @@ async fn persist(
         RunStatus::NeedsApproval => TaskStatus::Review,
     };
     move_to_column(app, card_id, &card.column_id, target).await?;
+    notify_finished(app, card_id, card, &record).await;
     crate::app::events::publish(crate::app::events::EventKind::Card);
     Ok(record)
+}
+
+/// Inbox finish alert for a finished run. A run parked on approval is
+/// already in the inbox as an approval, so it gets no notification.
+/// Best effort: a failed write never fails the run.
+async fn notify_finished(app: &TaskApp, card_id: i64, card: &CardRow, record: &RunRecord) {
+    let ok = match record.status {
+        RunStatus::Ok => true,
+        RunStatus::Failed => false,
+        RunStatus::NeedsApproval => return,
+    };
+    let summary = record.output.as_deref().unwrap_or_default();
+    let note = task_rs::NotificationNew::card_run(card_id, &card.title, ok, summary);
+    if let Err(e) = app.store.add_notification(&note).await {
+        tracing::warn!("card {card_id}: finish notification not stored: {e}");
+    }
+    crate::app::events::publish(crate::app::events::EventKind::Notification);
 }
 
 async fn execute_work(

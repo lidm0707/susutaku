@@ -39,9 +39,19 @@ pub async fn run_routine(
 ) -> Result<RoutineRun, StoreError> {
     let outcome = execute(app, engine, engines, routine).await;
     let ok = outcome.status == RoutineRunStatus::Ok;
+    let summary = summarize(&outcome);
     store
-        .record_routine_run(routine.id, trigger, ok, &summarize(&outcome))
+        .record_routine_run(routine.id, trigger, ok, &summary)
         .await?;
+    // Inbox finish alert; best effort, never fails the run.
+    let note = task_rs::NotificationNew::routine_run(routine.id, &routine.name, ok, &summary);
+    if let Err(e) = store.add_notification(&note).await {
+        tracing::warn!(
+            "routine {}: finish notification not stored: {e}",
+            routine.id
+        );
+    }
+    crate::app::events::publish(crate::app::events::EventKind::Notification);
     Ok(outcome)
 }
 

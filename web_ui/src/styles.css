@@ -5966,6 +5966,84 @@ select.agent-multi {
   line-height: 16px;
   text-align: center;
 }
+.dock-out .chat-dock-btn.inbox-dock-btn.unread {
+  color: #8fc7a0;
+  border-color: #3f7a52;
+}
+.inbox-h-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.inbox-h {
+  margin: 1rem 0 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #bbb;
+  text-transform: lowercase;
+}
+section:first-child > .inbox-h {
+  margin-top: 0;
+}
+.inbox-read-all {
+  background: none;
+  border: none;
+  color: #8ab4f8;
+  font-size: 0.75rem;
+  cursor: pointer;
+  padding: 0;
+}
+.inbox-note-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 1px solid #333;
+  border-radius: 6px;
+  padding: 0.5rem 0.6rem;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.inbox-note-btn:disabled {
+  cursor: default;
+}
+.inbox-note.unread .inbox-note-btn {
+  border-color: #4a6a8a;
+}
+.inbox-note.read {
+  opacity: 0.6;
+}
+.inbox-note-status {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  font-size: 0.75rem;
+}
+.inbox-note-status.ok {
+  color: #8fc7a0;
+}
+.inbox-note-status.failed {
+  color: #f2b8b8;
+}
+.inbox-note-status time {
+  margin-left: auto;
+  color: #888;
+}
+.inbox-note-summary {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #ccc;
+  white-space: pre-wrap;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
 .inbox-empty {
   color: #888;
   font-size: 0.85rem;

@@ -321,7 +321,7 @@ export function clear_token(): void {
 }
 
 export interface BoardEvent {
-  kind: "card" | "cron" | "attachment";
+  kind: "card" | "cron" | "attachment" | "notification";
 }
 
 const WS_RECONNECT_MS = 5000;
@@ -763,6 +763,32 @@ export interface InboxItem {
 /// Everything waiting on the user (editor+). Silent: polled by the dock.
 export async function fetch_inbox(): Promise<InboxItem[]> {
   return (await api("/api/approvals/inbox", {}, true)).json();
+}
+
+/// A finished card run or routine run, kept in the inbox until read.
+export interface FinishNote {
+  id: number;
+  kind: "card_run" | "routine_run";
+  card_id: number | null;
+  routine_id: number | null;
+  title: string;
+  status: "ok" | "failed";
+  summary: string;
+  read: boolean;
+  created_at: string;
+}
+
+/// Newest finish notifications. Silent: polled by the dock.
+export async function fetch_notifications(): Promise<FinishNote[]> {
+  return (await api("/api/notifications", {}, true)).json();
+}
+
+export async function read_notification(id: number): Promise<void> {
+  await api(`/api/notifications/${id}/read`, { method: "POST" });
+}
+
+export async function read_all_notifications(): Promise<void> {
+  await api("/api/notifications/read-all", { method: "POST" });
 }
 
 export interface RuleError {
