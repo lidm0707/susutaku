@@ -1,6 +1,6 @@
 ---
 name: susutaku-project
-description: How to work in the susutaku workspace — build/run commands, crate map, docker stacks, e2e tests, task/pipeline/chat APIs, and where plans and benchmarks go. Use when doing any task in this repo.
+description: How to work in the susutaku workspace — build/run commands, crate map, docker stacks, e2e tests, task/routine/chat APIs, and where plans and benchmarks go. Use when doing any task in this repo.
 ---
 
 # Working in susutaku
@@ -50,7 +50,8 @@ docker compose -f docker/compose/base.yml up -d postgres
 
 ## E2E (playwright)
 
-Pipeline editor walkthrough: `playwright/tests/pipeline-run.spec.ts`.
+Specs live in `playwright/tests/` (auth, board, card detail/run, chat, review,
+settings, …); the old pipeline-editor spec is gone.
 Isolated stack (artifacts land in `check_pipe/`):
 
 ```sh
