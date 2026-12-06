@@ -142,6 +142,34 @@ const PERMISSION_PRESETS: {
     ask: ["Shell(git push*)"],
     deny: ["Shell(rm -rf *)", "Coding(*.env)"],
   },
+  {
+    // Bypass mode never applies to unattended card runs, so "run without
+    // asking" is spelled out as allow rules; deny (which always wins) keeps
+    // system-level commands out.
+    name: "yolo",
+    hint: "runs everything without asking, even in unattended card runs; system commands (sudo, chmod, shutdown…) are denied",
+    mode: "acceptEdits",
+    allow: ["Search", "Board", "Fetch", "Shell", "Coding", "Card", "Routine", "Agent", "Network", "Mcp", "Memory", "MemoryShare"],
+    ask: [],
+    deny: [
+      "Shell(sudo *)",
+      "Shell(su *)",
+      "Shell(doas *)",
+      "Shell(rm -rf /*)",
+      "Shell(rm -rf ~*)",
+      "Shell(chmod *)",
+      "Shell(chown *)",
+      "Shell(mkfs*)",
+      "Shell(dd *)",
+      "Shell(shutdown*)",
+      "Shell(reboot*)",
+      "Shell(kill -9 1*)",
+      "Shell(systemctl *)",
+      "Shell(mount *)",
+      "Shell(umount *)",
+      "Coding(*.env)",
+    ],
+  },
 ];
 
 /// Tools the "test a command" box can try.
