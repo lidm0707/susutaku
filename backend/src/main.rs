@@ -8,14 +8,17 @@ use backend::app::board::BoardService;
 use backend::infra::model_client::RemoteModel;
 use backend::infra::podman::AgentSandbox;
 use backend::infra::postgres::connect;
-use backend::infra::qdant::chat_memory;
 use backend::infra::search::{PageFetcher, WebSearch};
 use backend::infra::settings::local;
-use backend::port::outbound::ChatMemory;
 use manager_rs::manager::Manager;
 use tracing_subscriber::EnvFilter;
 
 const PORT: u16 = 8991;
+/// Listen address: loopback only by default so the API is never reachable
+/// from the LAN. The backend image sets `0.0.0.0` (the web container must
+/// reach it over the compose network).
+const BIND_ADDR_ENV: &str = "SUSUTAKU_BIND_ADDR";
+const BIND_ADDR_DEFAULT: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
 const DEFAULT_LOG_LEVEL: &str = "info";
 /// Local OpenAI-compatible server (llama.cpp `llama-server` default port;
 /// LM Studio uses :1234). Overridden by the saved Local provider endpoint.
@@ -34,10 +37,6 @@ fn local_model() -> RemoteModel {
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| env_or(SERVER_URL_ENV, SERVER_URL));
     RemoteModel::new(&url).with_api_key(&saved.api_key)
-}
-
-fn chat_memory() -> Option<Arc<dyn ChatMemory>> {
-    chat_memory::from_env().map(|m| Arc::new(m) as Arc<dyn ChatMemory>)
 }
 
 fn init_tracing() {
@@ -110,7 +109,6 @@ async fn main() {
             sandbox.clone(),
             model.clone(),
             model.clone(),
-            chat_memory(),
             board,
             agents,
         )
@@ -129,7 +127,11 @@ async fn main() {
     );
 
     spawn_health_log(manager.clone());
-    let addr = SocketAddr::from(([0, 0, 0, 0], PORT));
+    let ip = std::env::var(BIND_ADDR_ENV)
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        .unwrap_or(BIND_ADDR_DEFAULT);
+    let addr = SocketAddr::new(ip, PORT);
     let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
     // MCP connections: agents call their tools as `TOOL: MCP server.tool {..}`
     let mcp = backend::infra::mcp::registry();

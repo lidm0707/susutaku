@@ -167,7 +167,6 @@ async fn chat_with(
         Arc::clone(&shell) as Arc<dyn Runner>,
         Arc::new(ShellOnceEngine::default()),
         Arc::new(NoModels),
-        None,
         Arc::new(NoBoard),
         Arc::new(default_agent_repo()),
     );

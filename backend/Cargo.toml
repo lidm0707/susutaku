@@ -21,7 +21,6 @@ libc = "0.2"
 core-agent = { workspace = true }
 mcp-client = { workspace = true }
 ureq = { workspace = true }
-fastembed = "5"
 codex-cli = { path = "../crates/agent_3th_cli/codex_cli" }
 claude-cli = { path = "../crates/agent_3th_cli/claude_cli" }
 zai-api = { path = "../crates/cloud_model_api/zai_api" }

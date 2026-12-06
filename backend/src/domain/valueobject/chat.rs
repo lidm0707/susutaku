@@ -66,7 +66,5 @@ pub struct ChatOutcome {
     pub searched: bool,
     /// Tool calls made this turn, in order (denied calls included).
     pub tools: Vec<ToolUse>,
-    /// Recalled memory lines prepended to the context; empty = none used.
-    pub memories: Vec<String>,
     pub stats: super::GenStats,
 }

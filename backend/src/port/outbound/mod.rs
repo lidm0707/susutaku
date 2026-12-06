@@ -4,7 +4,6 @@
 mod agent_run;
 mod approvals;
 mod board;
-mod chat_memory;
 mod inference;
 mod mcp;
 mod mem_notes;
@@ -17,7 +16,6 @@ mod thread_envs;
 pub use agent_run::AgentRun;
 pub use approvals::Approvals;
 pub use board::BoardOps;
-pub use chat_memory::ChatMemory;
 pub use inference::Inference;
 pub use mcp::{McpTools, install_mcp, mcp_tools};
 pub use mem_notes::MemNoteStore;

@@ -3,17 +3,17 @@
 
 use std::sync::Arc;
 
+use crate::domain::valueobject::{MemName, MemScope};
 use crate::domain::{
     ArtifactKind, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, GenStats,
     INTERRUPTED_NOTE, PermissionGate, Prompt, ResourceService, SearchMode, SearchResult,
     SkillService, TOOL_DENIED, TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall,
     ToolEvent, ToolKind, ToolSet, ToolUse,
 };
-use crate::domain::valueobject::{MemName, MemScope};
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::ModelEngines;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentRun, Approvals, BoardOps, ChatMemory, Fetcher, Inference, MemNoteStore,
+    AgentConfigRepo, AgentRun, Approvals, BoardOps, Fetcher, Inference, MemNoteStore,
     ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
 use std::path::PathBuf;
@@ -21,8 +21,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use task_rs::resource::UpsertResource;
 use task_rs::{Decision, Permissions, ThinkLevel};
 
-const MEMORY_RECALL_TOP_K: usize = 5;
-const MEMORY_CONTEXT_HEADER: &str = "Earlier relevant conversation:\n";
 const PROJECT_SKILLS_HEADER: &str =
     "PROJECT SKILLS (how to work in this project; follow when relevant):\n";
 const THINK_HINT_LOW: &str = "THINKING: think briefly before answering; keep reasoning short.\n";
@@ -93,7 +91,10 @@ enum TurnEnv {
     /// The thread's own work tree, kept between turns (idle sweep removes it).
     Thread(Arc<dyn Runner>),
     /// A work tree for this turn only; released when the turn ends.
-    OneTurn { key: String, runner: Arc<dyn Runner> },
+    OneTurn {
+        key: String,
+        runner: Arc<dyn Runner>,
+    },
     /// No thread environments are wired.
     Shared(Arc<dyn Runner>),
     /// Environments are wired but this one could not be created: file
@@ -164,7 +165,6 @@ pub struct ChatUseCase {
     runner: Arc<dyn Runner>,
     engine: Arc<dyn Inference>,
     models: Arc<dyn ModelSwitch>,
-    memory: Option<Arc<dyn ChatMemory>>,
     board: Arc<dyn BoardOps>,
     agents: Arc<dyn AgentConfigRepo>,
     /// Card-resource store; when present (with a card id on the turn),
@@ -198,7 +198,6 @@ impl ChatUseCase {
         runner: Arc<dyn Runner>,
         engine: Arc<dyn Inference>,
         models: Arc<dyn ModelSwitch>,
-        memory: Option<Arc<dyn ChatMemory>>,
         board: Arc<dyn BoardOps>,
         agents: Arc<dyn AgentConfigRepo>,
     ) -> Self {
@@ -208,7 +207,6 @@ impl ChatUseCase {
             runner,
             engine,
             models,
-            memory,
             board,
             agents,
             resources: None,
@@ -523,12 +521,11 @@ impl ChatUseCase {
         last_good: (String, String, GenStats),
         searched: bool,
         tools: Vec<ToolUse>,
-        memories: Vec<String>,
     ) -> ChatOutcome {
         if let Some(card_id) = cmd.card_id {
             self.persist_artifacts(runner, card_id, &tools).await;
         }
-        self.outcome(last_good, searched, tools, memories)
+        self.outcome(last_good, searched, tools)
     }
 
     /// Files a successful shell call left behind: tokens in its output that
@@ -605,7 +602,6 @@ impl ChatUseCase {
         last_good: (String, String, GenStats),
         searched: bool,
         tools: Vec<ToolUse>,
-        memories: Vec<String>,
     ) -> ChatOutcome {
         let (text, model, stats) = last_good;
         let text = if ToolCall::offers(&text) {
@@ -618,7 +614,6 @@ impl ChatUseCase {
             text,
             searched,
             tools,
-            memories,
             stats,
         }
     }
@@ -642,14 +637,13 @@ impl ChatUseCase {
                 card_id: *card_id,
                 image: image.clone(),
             }),
-            ToolCall::CardSchedule { card_id, cron } => Some(BoardOp::SetCron {
+            ToolCall::CardSchedule { card_id, cron } => Some(BoardOp::SetRoutine {
                 card_id: *card_id,
-                cron: Some(cron.clone()),
+                cron: cron.clone(),
             }),
-            ToolCall::CardRoutineClear { card_id } => Some(BoardOp::SetCron {
-                card_id: *card_id,
-                cron: None,
-            }),
+            ToolCall::CardRoutineClear { card_id } => {
+                Some(BoardOp::ClearRoutine { card_id: *card_id })
+            }
             ToolCall::CardRun { card_id } => Some(BoardOp::RunCard { card_id: *card_id }),
             ToolCall::BoardList => Some(BoardOp::Summary),
             ToolCall::CardFind { query } => Some(BoardOp::FindCards {
@@ -679,34 +673,6 @@ impl ChatUseCase {
             Ok(out) => out,
             Err(e) => format!("error: {e}"),
         }
-    }
-
-    /// Recalls similar past exchanges; memory problems degrade to empty.
-    async fn recall_blocking(&self, thread: &str, query: &str) -> Vec<String> {
-        let Some(memory) = self.memory.as_ref().map(Arc::clone) else {
-            return Vec::new();
-        };
-        let owned = query.to_string();
-        let thread = thread.to_string();
-        let recalled = tokio::task::spawn_blocking(move || {
-            memory.recall(&thread, &owned, MEMORY_RECALL_TOP_K)
-        })
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .unwrap_or_default();
-        recalled
-            .iter()
-            .map(|hit| format!("{}: {}", hit.role, hit.text))
-            .collect()
-    }
-
-    async fn remember_blocking(&self, thread: &str, role: &str, text: &str) {
-        let Some(memory) = self.memory.as_ref().map(Arc::clone) else {
-            return;
-        };
-        let (thread, role, text) = (thread.to_string(), role.to_string(), text.to_string());
-        let _ = tokio::task::spawn_blocking(move || memory.remember(&thread, &role, &text)).await;
     }
 }
 
@@ -801,17 +767,6 @@ impl ChatUseCase {
         let base_runner = env.runner();
 
         let mut context = self.memory_context(env, cmd.project_id).await;
-        let mut memories: Vec<String> = Vec::new();
-        if let Some(thread) = cmd.thread_id.as_deref() {
-            memories = self.recall_blocking(thread, &cmd.message).await;
-            if !memories.is_empty() {
-                context.push_str(MEMORY_CONTEXT_HEADER);
-                for line in &memories {
-                    context.push_str(line);
-                    context.push('\n');
-                }
-            }
-        }
         let agent_skills = self.agent_skills(cmd.agent.as_deref()).await;
         // The bound agent's name must reach the model: CARD_AGENT needs it and
         // otherwise the model stalls asking "which agent?".
@@ -907,7 +862,7 @@ impl ChatUseCase {
                         Err(e) => {
                             tracing::warn!("chat malformed-tool retry inference failed: {e}");
                             return Ok(self
-                                .finish(&base_runner, &cmd, last_good, searched, trace, memories)
+                                .finish(&base_runner, &cmd, last_good, searched, trace)
                                 .await);
                         }
                     };
@@ -1092,7 +1047,7 @@ impl ChatUseCase {
                 Err(e) => {
                     tracing::warn!("chat tool round {rounds} inference failed: {e}");
                     return Ok(self
-                        .finish(&base_runner, &cmd, last_good, searched, trace, memories)
+                        .finish(&base_runner, &cmd, last_good, searched, trace)
                         .await);
                 }
             };
@@ -1140,16 +1095,10 @@ impl ChatUseCase {
                 Err(e) => {
                     tracing::warn!("chat final answer inference failed: {e}");
                     return Ok(self
-                        .finish(&base_runner, &cmd, last_good, searched, trace, memories)
+                        .finish(&base_runner, &cmd, last_good, searched, trace)
                         .await);
                 }
             };
-        }
-
-        if let Some(thread) = cmd.thread_id.as_deref() {
-            self.remember_blocking(thread, "user", &cmd.message).await;
-            self.remember_blocking(thread, "assistant", &reply.text)
-                .await;
         }
 
         Ok(self
@@ -1159,7 +1108,6 @@ impl ChatUseCase {
                 (reply.text, reply.model, reply.stats),
                 searched,
                 trace,
-                memories,
             )
             .await)
     }
