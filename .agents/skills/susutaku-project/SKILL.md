@@ -69,13 +69,20 @@ Gotchas:
 
 Write benchmark and coverage summaries to `bench/`.
 
-## Chat → card → pipeline → routine flow (as built)
+## Chat → card → routine flow (as built)
 
-1. Model emits `TOOL: CARD_FIND <words>` → ranked search over cards.
-2. Found → reuse id; not found → `CARD_CREATE`.
-3. `PIPELINE_CREATE` (+ spec JSON) then `CARD_LINK`.
-4. `CARD_ROUTINE <card_id> <cron>` for recurring runs (host scheduler),
-   `CARD_ROUTINE_CLEAR` to stop, `CARD_RUN <card_id>` to run once now.
+Pipelines are gone: a card runs its assigned agent directly
+(`backend/src/app/card_run.rs`). Tools: `backend/src/domain/service/tool_call.rs`,
+prompt text: `BOARD_TOOL_INSTRUCTION` in `backend/src/domain/service/prompt.rs`.
+
+1. Model emits `TOOL: CARD_FIND <words>` → ranked search over cards
+   (`BOARD_LIST` lists projects, cards and routines with ids).
+2. Found → reuse id; not found → `CARD_CREATE <project_id> <title> | <description>`.
+3. `CARD_AGENT <card_id> <agent>` — every card needs an agent before it can run;
+   optional `CARD_IMAGE <card_id> <image|clear>` pins a sandbox image.
+4. `CARD_RUN <card_id>` runs it once now; `CARD_ROUTINE <card_id> <cron>`
+   creates a real routine from the card (separate `routines` entity, owner
+   only, 5-field UTC cron), `CARD_ROUTINE_CLEAR <card_id>` deletes it.
 Every call passes the agent's permission policy (`{mode, allow, ask, deny}`,
 see AGENTS.md "Agent permissions"); unattended card runs never get bypass —
 use the `yolo` preset (allow all, deny system commands) to run without asks.
