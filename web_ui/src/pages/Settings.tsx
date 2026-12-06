@@ -73,7 +73,7 @@ const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-fl
 const TABS: { id: Tab; label: string }[] = [
   { id: "client", label: "client env" },
   { id: "providers", label: "ai providers" },
-  { id: "connections", label: "connections" },
+  { id: "connections", label: "MCP" },
   { id: "search", label: "web search" },
   { id: "alerts", label: "alerts" },
   { id: "timezone", label: "timezone" },
@@ -402,7 +402,9 @@ function AlertsProvider() {
     <section className="provider-section" aria-label="alerts">
       <h3>discord webhook alerts</h3>
       <p className="sub">
-        {webhookSet ? "webhook set" : "no webhook — agent finish events stay in-app"}
+        {webhookSet
+          ? "webhook set — agent finishes and routine finishes post here (each routine sets its own mention on the routines page)"
+          : "no webhook — agent and routine finish events stay in-app"}
       </p>
       <form onSubmit={submit}>
         <div className="form-row">

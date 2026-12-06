@@ -114,9 +114,11 @@ type SlideOverProps = {
   title: ReactNode;
   on_close: () => void;
   children: ReactNode;
+  /// Two-pane width (list + detail), e.g. the inbox with an item open.
+  wide?: boolean;
 };
 
-export function SlideOver({ open, title, on_close, children }: SlideOverProps) {
+export function SlideOver({ open, title, on_close, children, wide }: SlideOverProps) {
   const box = use_overlay(open, on_close);
   const mounted = use_closing(open);
   if (!mounted) return null;
@@ -125,7 +127,7 @@ export function SlideOver({ open, title, on_close, children }: SlideOverProps) {
     <div className={`overlay${open ? "" : " closing"}`} onMouseDown={(e) => e.target === e.currentTarget && on_close()}>
       <div
         ref={box}
-        className={`overlay-box slideover${open ? "" : " closing"}`}
+        className={`overlay-box slideover${wide ? " wide" : ""}${open ? "" : " closing"}`}
         role="dialog"
         aria-modal="true"
         tabIndex={-1}

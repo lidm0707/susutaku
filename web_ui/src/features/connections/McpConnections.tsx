@@ -161,7 +161,7 @@ export default function McpConnections() {
     return (
       <section className="provider-section" aria-label="mcp connections">
         <h3>
-          <Plug size={14} /> connections
+          <Plug size={14} /> MCP connections
         </h3>
         <p className="sub">Only the owner can manage MCP connections ({denied}).</p>
       </section>
@@ -173,7 +173,7 @@ export default function McpConnections() {
   return (
     <section className="provider-section mcp-connections" aria-label="mcp connections">
       <h3>
-        <Plug size={14} /> connections
+        <Plug size={14} /> MCP connections
       </h3>
       <p className="sub">
         Connect MCP servers — Gmail, Blender, GitHub, anything that speaks MCP. Agents with the <code>mcp</code> tool

@@ -28,9 +28,9 @@ test.describe("MCP connections", () => {
     await page.click('button[type="submit"]');
     await page.waitForURL("**/task");
 
-    // ── Settings → connections: add the server, see its tools ──
+    // ── Settings → MCP: add the server, see its tools ──
     await page.goto("/settings");
-    await page.getByRole("tab", { name: "connections" }).click();
+    await page.getByRole("tab", { name: "MCP" }).click();
     const section = page.locator('[aria-label="mcp connections"]');
     await section.getByRole("button", { name: "add server" }).click();
     await section.getByRole("textbox", { name: /^name/ }).fill(SERVER);
@@ -94,7 +94,7 @@ test.describe("MCP connections", () => {
     await page.screenshot({ path: "screenshots/mcp-chat.png" });
 
     await page.goto("/settings");
-    await page.getByRole("tab", { name: "connections" }).click();
+    await page.getByRole("tab", { name: "MCP" }).click();
     await expect(page.locator(`[aria-label="mcp server ${SERVER}"]`)).toBeVisible();
     await page.screenshot({ path: "screenshots/mcp-connections.png", fullPage: true });
   });

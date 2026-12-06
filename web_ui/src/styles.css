@@ -5163,6 +5163,8 @@ select.agent-multi {
   border: 1px solid #333;
   border-radius: 999px;
   padding: 0.25rem 0.75rem;
+  /* solid so the fixed background art never sits behind the label */
+  background: #16161b;
 }
 .agent-tool-toggle:has(input:checked) {
   border-color: #888;
@@ -5994,7 +5996,8 @@ section:first-child > .inbox-h {
   cursor: pointer;
   padding: 0;
 }
-.inbox-note-btn {
+/* .overlay-box prefix: must beat .overlay-box button[type="button"] (0,2,1) */
+.overlay-box button.inbox-note-btn {
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
@@ -6011,7 +6014,7 @@ section:first-child > .inbox-h {
 .inbox-note-btn:disabled {
   cursor: default;
 }
-.inbox-note.unread .inbox-note-btn {
+.overlay-box .inbox-note.unread button.inbox-note-btn {
   border-color: #4a6a8a;
 }
 .inbox-note.read {
@@ -6357,4 +6360,359 @@ section:first-child > .inbox-h {
   .agents-side {
     max-height: 30vh;
   }
+}
+
+/* ── artifacts: images + HTML pages agents produced ── */
+.artifact {
+  margin: 0;
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  background: #16161b;
+  overflow: hidden;
+}
+.artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.3rem 0.5rem;
+  font-size: 0.75rem;
+  border-bottom: 1px solid #2a2a33;
+}
+.artifact-name {
+  color: #e6e6ea;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.artifact-caption {
+  color: #777;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+.artifact-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+.artifact-download {
+  display: inline-flex;
+  color: #aaa;
+  padding: 0.2rem;
+}
+.artifact-download:hover {
+  color: #e6e6ea;
+}
+.artifact-image {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  margin: 0 auto;
+  object-fit: contain;
+}
+/* pages render on white like a normal browser tab */
+.artifact-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: #fff;
+}
+.artifact-loading,
+.artifact-error {
+  margin: 0;
+  padding: 0.6rem;
+  font-size: 0.75rem;
+  color: #888;
+}
+.artifact-error {
+  color: #e57373;
+}
+.artifact-expanded .artifact-image {
+  max-height: 75vh;
+}
+.chat-artifacts,
+.card-artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+}
+.artifacts-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+}
+.artifacts-filters .seg {
+  display: inline-flex;
+  border: 1px solid #2a2a33;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.artifacts-filters .seg button {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: #888;
+  font-size: 0.78rem;
+  padding: 0.25rem 0.75rem;
+}
+.artifacts-filters .seg button[aria-checked="true"] {
+  background: #23232b;
+  color: #e6e6ea;
+}
+.artifacts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.artifact-row-main {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  width: 100%;
+  text-align: left;
+  background: rgba(22, 22, 27, 0.85);
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  padding: 0.45rem 0.6rem;
+  color: #c8c8d0;
+  font-size: 0.8rem;
+}
+.artifact-row-main:hover {
+  border-color: #3b3b46;
+}
+.artifact-row-name {
+  color: #e6e6ea;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-row-meta {
+  margin-left: auto;
+  color: #777;
+  font-size: 0.72rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.artifact-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.8rem;
+}
+.artifact-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.8rem;
+  margin: 0;
+  font-size: 0.8rem;
+}
+.artifact-facts dt {
+  color: #777;
+}
+.artifact-facts dd {
+  margin: 0;
+}
+.artifact-detail-foot {
+  display: flex;
+  gap: 0.5rem;
+}
+
+/* visually hidden, still read by screen readers */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ── inbox: list + detail pane (issue-style) ── */
+.overlay-box.slideover.wide {
+  width: min(68rem, 96vw);
+}
+.inbox-split {
+  display: grid;
+  grid-template-columns: minmax(15rem, 20rem) 1fr;
+  gap: 1.25rem;
+  height: 100%;
+  min-height: 0;
+}
+.inbox-split > .inbox-pane {
+  min-height: 0;
+  overflow-y: auto;
+}
+.inbox-pane-detail {
+  border-left: 1px solid #2a2a33;
+  padding-left: 1.25rem;
+}
+@media (max-width: 760px) {
+  .inbox-split {
+    grid-template-columns: 1fr;
+  }
+  .inbox-split > .inbox-pane:first-child {
+    display: none;
+  }
+  .inbox-pane-detail {
+    border-left: 0;
+    padding-left: 0;
+  }
+}
+.inbox-note.selected {
+  opacity: 1;
+}
+.overlay-box .inbox-note.selected button.inbox-note-btn {
+  background: #1d1d24;
+  border-color: #3b6fd4;
+}
+.inbox-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  max-width: 46rem;
+}
+.inbox-detail-top {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.inbox-detail-actions {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 0.4rem;
+}
+.inbox-detail-top > .inbox-detail-link {
+  margin-left: auto;
+}
+.overlay-box button.inbox-detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  background: none;
+  border: 1px solid #2a2a33;
+  border-radius: 6px;
+  color: #aaa;
+  font-size: 0.75rem;
+  padding: 0.2rem 0.5rem;
+  cursor: pointer;
+}
+.overlay-box button.inbox-detail-link:hover:not(:disabled) {
+  color: #e6e6ea;
+  border-color: #3b3b46;
+}
+.inbox-detail-title {
+  margin: 0;
+  font-size: 1.35rem;
+  font-weight: 600;
+  color: #ececf0;
+  line-height: 1.3;
+}
+.inbox-detail-body {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  color: #d0d0d6;
+  white-space: pre-wrap;
+}
+.inbox-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  font-size: 0.78rem;
+  color: #888;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #2a2a33;
+}
+.inbox-detail-meta .inbox-note-status,
+.inbox-comment-meta .inbox-note-status {
+  display: inline-flex;
+}
+.inbox-activity h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #e6e6ea;
+}
+.inbox-comments {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.inbox-comment {
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  background: #16161b;
+  padding: 0.6rem 0.75rem;
+}
+.inbox-comment-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.35rem;
+  font-size: 0.75rem;
+  color: #888;
+}
+.inbox-comment-meta strong {
+  color: #e6e6ea;
+  font-weight: 600;
+}
+.inbox-comment-body {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.5;
+  color: #d0d0d6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.inbox-reply {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.4rem;
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  background: #16161b;
+  padding: 0.5rem;
+}
+.inbox-reply textarea {
+  flex: 1;
+  resize: vertical;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+}
+.inbox-reply textarea:focus {
+  outline: none;
+}
+.overlay-box button.inbox-reply-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.8rem;
+  height: 1.8rem;
+  border-radius: 999px;
+  border: 0;
+  background: #3b3b46;
+  color: #e6e6ea;
+  cursor: pointer;
+}
+.overlay-box button.inbox-reply-send:disabled {
+  opacity: 0.4;
+  cursor: default;
 }

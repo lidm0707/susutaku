@@ -24,7 +24,7 @@ pub use runner::Runner;
 pub use search::{Fetcher, Searcher};
 pub use task::{
     AgentConfigRepo, CardRepo, CardTx, CommentRepo, CommentTx, MockAgentConfigRepo, MockCardRepo,
-    MockCardTx, MockCommentRepo, MockCommentTx, MockProjectRepo, MockResourceRepo, MockSkillRepo,
-    MockWorkspaceRepo, ProjectRepo, ResourceRepo, SkillRepo, WorkspaceRepo,
+    MockCardTx, MockCommentRepo, MockCommentTx, MockProjectRepo, MockArtifactRepo, MockResourceRepo, MockSkillRepo,
+    MockWorkspaceRepo, ArtifactRepo, ProjectRepo, ResourceRepo, SkillRepo, WorkspaceRepo,
 };
 pub use thread_envs::ThreadEnvs;

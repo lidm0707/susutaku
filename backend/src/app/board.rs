@@ -363,9 +363,17 @@ impl BoardService {
             agent: card.agent_name.clone().unwrap_or_default(),
             instruction,
             enabled: true,
+            discord_notify: true,
+            discord_mention: String::new(),
         };
         let (id, verb) = match self.routine_for(&card.title).await? {
             Some(existing) => {
+                // Re-scheduling from the card keeps the alert choices made on the routine.
+                let draft = task_rs::RoutineDraft {
+                    discord_notify: existing.discord_notify,
+                    discord_mention: existing.discord_mention.clone(),
+                    ..draft.clone()
+                };
                 self.store
                     .update_routine(existing.id, &draft)
                     .await

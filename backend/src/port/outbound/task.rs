@@ -91,6 +91,13 @@ pub trait ResourceRepo: Send + Sync {
     async fn list(&self, card_id: i64) -> Result<Vec<ResourceRow>, StoreError>;
 }
 
+/// Keeps images/HTML an agent produced so they outlive the work tree.
+#[automock]
+#[async_trait]
+pub trait ArtifactRepo: Send + Sync {
+    async fn add(&self, artifact: task_rs::ArtifactNew) -> Result<i64, StoreError>;
+}
+
 #[automock]
 #[async_trait]
 pub trait AgentConfigRepo: Send + Sync {

@@ -16,6 +16,8 @@ pub enum EventKind {
     Attachment,
     /// A card or routine run finished: the inbox has a new notification.
     Notification,
+    /// An agent output (image/HTML) was kept as an artifact.
+    Artifact,
 }
 
 #[derive(Debug, Clone, Serialize)]

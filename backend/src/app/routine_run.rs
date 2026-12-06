@@ -51,8 +51,25 @@ pub async fn run_routine(
             routine.id
         );
     }
+    discord_alert(routine, ok, &summary);
     crate::app::events::publish(crate::app::events::EventKind::Notification);
     Ok(outcome)
+}
+
+/// Fire-and-forget Discord post when the routine opts in and a webhook is set.
+fn discord_alert(routine: &RoutineRow, ok: bool, summary: &str) {
+    if !routine.discord_notify {
+        return;
+    }
+    let Some(url) = crate::infra::alerts::read_webhook() else {
+        return;
+    };
+    // Stored mentions were validated on save; a bad row just pings nobody.
+    let mentions = task_rs::parse_discord_mentions(&routine.discord_mention).unwrap_or_default();
+    let (name, summary) = (routine.name.clone(), summary.to_owned());
+    tokio::task::spawn_blocking(move || {
+        crate::infra::alerts::notify_routine_finished(&url, &name, ok, &summary, &mentions);
+    });
 }
 
 /// Manual run from the API; returns the run plus the freshly stored row.

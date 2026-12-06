@@ -4,11 +4,12 @@
 //! `resource`, `agent`, `skill`, `chat`, `user` = users+auth_sessions,
 //! `agent_token` = agent_run_tokens, `routine` = routines+routine_runs,
 //! `attachment` = card_attachments,
-//! `notification` = notifications.
+//! `notification` = notifications, `artifact` = artifacts.
 
 pub mod activity;
 pub mod agent;
 pub mod agent_token;
+pub mod artifact;
 pub mod attachment;
 pub mod card;
 pub mod chat;
@@ -344,6 +345,13 @@ CREATE TABLE IF NOT EXISTS run_events (
     r#"
 CREATE INDEX IF NOT EXISTS run_events_card_idx ON run_events (card_id, id);
 "#,
+    // Discord finish alert per routine (webhook URL lives in setting.json).
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS discord_notify BOOLEAN NOT NULL DEFAULT TRUE;
+"#,
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS discord_mention TEXT NOT NULL DEFAULT '';
+"#,
     // Claude Code-style permission policy (JSON, see task_rs::permission).
     r#"
 ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS permissions TEXT;
@@ -381,6 +389,27 @@ CREATE TABLE IF NOT EXISTS notifications (
 "#,
     r#"
 CREATE INDEX IF NOT EXISTS notifications_id_idx ON notifications (id DESC);
+"#,
+    // Images + HTML pages agents made (chat turns and card runs).
+    r#"
+CREATE TABLE IF NOT EXISTS artifacts (
+    id         BIGSERIAL PRIMARY KEY,
+    kind       TEXT NOT NULL,
+    name       TEXT NOT NULL,
+    path       TEXT NOT NULL DEFAULT '',
+    mime       TEXT NOT NULL,
+    size       BIGINT NOT NULL,
+    data       BYTEA NOT NULL,
+    source     TEXT NOT NULL,
+    agent      TEXT NOT NULL DEFAULT '',
+    thread_id  TEXT,
+    card_id    BIGINT REFERENCES task_cards(id) ON DELETE SET NULL,
+    project_id BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS artifacts_project_idx ON artifacts (project_id, id DESC);
 "#,
 ];
 

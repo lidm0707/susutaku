@@ -3,6 +3,7 @@
 
 pub mod agent_cfg;
 pub mod agent_token;
+pub mod artifact;
 pub mod attachment;
 pub mod board;
 pub mod card;
@@ -39,10 +40,15 @@ pub use permission::{
     Decision, PermTool, PermissionMode, Permissions, PermissionsDoc, Request as PermRequest, Rule,
     Verdict,
 };
+pub use artifact::{
+    ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN,
+    ArtifactDisplay, ArtifactFilter, ArtifactMedia, ArtifactNew, ArtifactRow, ArtifactSource,
+};
 pub use resource::{ResourceRow, UpsertResource};
 pub use routine::{
-    ROUTINE_TRIGGER_CRON, ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineRow,
-    RoutineRunRow,
+    DISCORD_CONTENT_MAX_CHARS, DISCORD_MENTION_MAX_CHARS, DiscordMention, ROUTINE_TRIGGER_CRON,
+    ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineRow, RoutineRunRow,
+    parse_discord_mentions, routine_finish_message,
 };
 pub use skill::{NewSkill, SkillRow};
 pub use store::{
