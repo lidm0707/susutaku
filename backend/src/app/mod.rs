@@ -2,6 +2,7 @@
 //! services through ports, never touching infrastructure directly.
 
 pub mod approval;
+pub mod artifact;
 pub mod board;
 pub mod card_run;
 pub mod chat;

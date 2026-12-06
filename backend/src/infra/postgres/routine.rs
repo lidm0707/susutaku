@@ -7,7 +7,7 @@ use super::Store;
 impl Store {
     pub async fn list_routines(&self) -> Result<Vec<RoutineRow>, StoreError> {
         let rows = sqlx::query!(
-            r#"SELECT id, name, cron, agent, instruction, enabled,
+            r#"SELECT id, name, cron, agent, instruction, enabled, discord_notify, discord_mention,
                       to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "created_at!"
                FROM routines ORDER BY id"#
         )
@@ -22,6 +22,8 @@ impl Store {
                 agent: r.agent,
                 instruction: r.instruction,
                 enabled: r.enabled,
+                discord_notify: r.discord_notify,
+                discord_mention: r.discord_mention,
                 created_at: r.created_at,
             })
             .collect())
@@ -34,13 +36,15 @@ impl Store {
 
     pub async fn add_routine(&self, d: &RoutineDraft) -> Result<i64, StoreError> {
         let rec = sqlx::query!(
-            r#"INSERT INTO routines (name, cron, agent, instruction, enabled)
-               VALUES ($1, $2, $3, $4, $5) RETURNING id AS "id!""#,
+            r#"INSERT INTO routines (name, cron, agent, instruction, enabled, discord_notify, discord_mention)
+               VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id AS "id!""#,
             d.name,
             d.cron,
             d.agent,
             d.instruction,
             d.enabled,
+            d.discord_notify,
+            d.discord_mention,
         )
         .fetch_one(&self.pool)
         .await?;
@@ -50,7 +54,8 @@ impl Store {
     pub async fn update_routine(&self, id: i64, d: &RoutineDraft) -> Result<(), StoreError> {
         let res = sqlx::query!(
             r#"UPDATE routines
-               SET name = $2, cron = $3, agent = $4, instruction = $5, enabled = $6
+               SET name = $2, cron = $3, agent = $4, instruction = $5, enabled = $6,
+                   discord_notify = $7, discord_mention = $8
                WHERE id = $1"#,
             id,
             d.name,
@@ -58,6 +63,8 @@ impl Store {
             d.agent,
             d.instruction,
             d.enabled,
+            d.discord_notify,
+            d.discord_mention,
         )
         .execute(&self.pool)
         .await?;

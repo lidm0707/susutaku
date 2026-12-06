@@ -37,6 +37,8 @@ async fn routine_run_writes_notification() {
             agent: String::new(),
             instruction: "say hi".into(),
             enabled: false,
+            discord_notify: false,
+            discord_mention: String::new(),
         })
         .await
         .expect("add routine");

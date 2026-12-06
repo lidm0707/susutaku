@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, FileText, Flag, Hash, Image, Info, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, ShieldAlert, Sparkles, Tag, Terminal, Trash2, User, X, XCircle, Zap } from "lucide-react";
 import {
   clear_token,
@@ -41,7 +41,10 @@ import {
   type ActiveRun,
   type ChatStreamEvent,
   type RunEvent,
+  fetch_artifacts,
+  type ArtifactItem,
 } from "../lib.js";
+import ArtifactView from "../components/ArtifactView.js";
 import { Modal, SlideOver } from "../ui/Overlay.js";
 import ZedPane from "../components/ZedPane.js";
 import ApprovalPrompt from "../components/ApprovalPrompt.js";
@@ -149,7 +152,7 @@ export default function Task() {
   const [users, setUsers] = useState<string[]>([]);
   const [dComments, setDComments] = useState<Comment[]>([]);
   const [dCommentBody, setDCommentBody] = useState("");
-  const [dTab, setDTab] = useState<"comments" | "agent" | "history">("comments");
+  const [dTab, setDTab] = useState<"comments" | "agent" | "artifacts" | "history">("comments");
   const [dPriority, setDPriority] = useState<Priority>(PRIORITIES[1]);
   const [dDeadline, setDDeadline] = useState("");
   const [dLabel, setDLabel] = useState("");
@@ -198,45 +201,73 @@ export default function Task() {
     });
   }, [project_id]);
 
-  // Deep link ?project=<id>&card=<id>: switch to the card's project, then let
-  // the cards effect open the detail. The detail effect must not wipe the URL
-  // params before the cards load, hence the first-run skips below.
+  // Deep link ?project=<id>&card=<id>: switch to the card's project, then
+  // open the card once its cards are loaded. The card id is captured once at
+  // mount and stays pending until resolved, so the detail→URL sync below never
+  // wipes it early — not even when StrictMode runs effects twice in dev.
   const deep_project = useRef(query_param(PARAM_PROJECT));
-  const deep_done = useRef(deep_project.current == null);
-  const detail_touched = useRef(false);
+  const deep_card = useRef(query_param(PARAM_CARD));
+  /// True once the deep-link project switch is settled (or there was none).
+  const [deep_ready, set_deep_ready] = useState(deep_project.current == null);
+
+  // In-app navigation to /task?…&card= while this page is mounted (inbox,
+  // artifacts) does not remount it: re-arm the deep link on each navigation.
+  // `set_query_param` uses replaceState, so only real navigations land here.
+  const location = useLocation();
+  const seen_nav = useRef(location.key);
+  useEffect(() => {
+    if (seen_nav.current === location.key) return;
+    seen_nav.current = location.key;
+    const card = query_param(PARAM_CARD);
+    if (card == null) return;
+    deep_card.current = card;
+    deep_project.current = query_param(PARAM_PROJECT);
+    set_deep_ready(deep_project.current == null);
+  }, [location.key]);
 
   useEffect(() => {
-    if (deep_done.current || workspaces.length === 0) return;
+    if (deep_ready || workspaces.length === 0) return;
     const want = Number(deep_project.current);
+    let live = true;
     (async () => {
       for (const ws of workspaces) {
         const projects = await fetch_projects(ws.id).catch(() => []);
+        if (!live) return;
         if (projects.some((p) => p.id === want)) {
           pick_ws(ws.id);
           pick_project(want);
-          break;
+          set_deep_ready(true);
+          return;
         }
       }
-      deep_done.current = true;
+      if (!live) return;
+      // Stale link: the project is gone, so resolve the card in whatever is open.
+      deep_project.current = null;
+      set_deep_ready(true);
     })();
-  }, [workspaces]);
+    return () => {
+      live = false;
+    };
+  }, [workspaces, deep_ready]);
 
   useEffect(() => {
-    if (!detail_touched.current) {
-      detail_touched.current = true;
-      return;
-    }
+    // A deep-linked card that is not open yet keeps its URL param.
+    if (detail == null && deep_card.current != null) return;
     set_query_param(PARAM_CARD, detail ? String(detail.id) : null);
   }, [detail]);
 
   useEffect(() => {
-    if (cards.length === 0 || detail != null) return;
-    const id = query_param(PARAM_CARD);
-    if (id == null) return;
+    const id = deep_card.current;
+    if (id == null || !deep_ready || cards.length === 0 || detail != null) return;
+    // Cards of the previous project may still be showing right after the
+    // switch; wait for the deep-linked project's cards.
+    const want = deep_project.current == null ? project_id : Number(deep_project.current);
+    if (project_id !== want || cards.some((c) => c.project_id != null && c.project_id !== want)) return;
+    deep_card.current = null;
     const card = cards.find((c) => String(c.id) === id);
     if (card) open_detail(card);
-    else if (deep_done.current) set_query_param(PARAM_CARD, null);
-  }, [cards]);
+    else set_query_param(PARAM_CARD, null);
+  }, [cards, deep_ready, project_id, location.key]);
 
   async function refresh() {
     try {
@@ -1106,6 +1137,14 @@ export default function Task() {
               </button>
               <button
                 role="tab"
+                aria-selected={dTab === "artifacts"}
+                className={dTab === "artifacts" ? "active" : ""}
+                onClick={() => setDTab("artifacts")}
+              >
+                artifacts
+              </button>
+              <button
+                role="tab"
                 aria-selected={dTab === "history"}
                 className={dTab === "history" ? "active" : ""}
                 onClick={() => setDTab("history")}
@@ -1179,6 +1218,8 @@ export default function Task() {
                 card={detail ? cards.find((c) => c.id === detail.id) ?? detail : null}
                 live_text={dThinking ? dAgentLive : ""}
               />
+            ) : dTab === "artifacts" ? (
+              <CardArtifacts card_id={detail?.id ?? null} />
             ) : (
               <RunLive
                 card={detail ? cards.find((c) => c.id === detail.id) ?? detail : null}
@@ -1742,4 +1783,42 @@ function ActiveStrip({ runs, on_open }: { runs: ActiveRun[]; on_open: (card: Car
 function pending_of(card: Card) {
   const run = run_of(card);
   return run?.status === "needs_approval" ? (run.pending_approval ?? null) : null;
+}
+
+/// Images and HTML pages this card's runs (and chats aimed at it) produced.
+function CardArtifacts({ card_id }: { card_id: number | null }) {
+  const [items, set_items] = useState<ArtifactItem[] | null>(null);
+  useEffect(() => {
+    if (card_id == null) return;
+    let live = true;
+    const load = () =>
+      fetch_artifacts({ card_id })
+        .then((r) => live && set_items(r))
+        .catch(() => live && set_items([]));
+    void load();
+    const off = connect_events((e) => {
+      if (e.kind === "artifact") void load();
+    });
+    return () => {
+      live = false;
+      off();
+    };
+  }, [card_id]);
+  if (items === null) return <p className="empty">loading…</p>;
+  if (items.length === 0) {
+    return <p className="empty">no artifacts yet — images and HTML pages the agent makes show up here</p>;
+  }
+  return (
+    <div className="card-artifacts">
+      {items.map((a) => (
+        <ArtifactView
+          key={a.id}
+          id={a.id}
+          kind={a.kind}
+          name={a.name}
+          caption={`${a.agent || "agent"} · ${new Date(a.created_at).toLocaleString()}`}
+        />
+      ))}
+    </div>
+  );
 }

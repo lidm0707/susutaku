@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Bot, CalendarClock, Pencil, Play, Plus, Trash2, X } from "lucide-react";
+import { BellRing, Bot, CalendarClock, Pencil, Play, Plus, Trash2, X } from "lucide-react";
 import {
   create_routine,
   delete_routine,
@@ -10,21 +10,16 @@ import {
   update_routine,
   type Agent,
   type Routine,
+  type RoutineInput,
   type RoutineRun,
+  fetch_alert_settings,
 } from "../lib.js";
 import { Modal } from "../ui/Overlay.js";
 import { Button, IconButton } from "../ui/controls.js";
 import { toast } from "../ui/Toast.js";
 import { cron_valid, describe_cron, RoutineEditor } from "../components/RoutineEditor.js";
 
-interface Draft {
-  id: number | null;
-  name: string;
-  cron: string;
-  agent: string;
-  instruction: string;
-  enabled: boolean;
-}
+type Draft = RoutineInput & { id: number | null };
 
 const EMPTY: Draft = {
   id: null,
@@ -33,6 +28,8 @@ const EMPTY: Draft = {
   agent: "",
   instruction: "",
   enabled: true,
+  discord_notify: true,
+  discord_mention: "",
 };
 
 export default function Routines() {
@@ -42,6 +39,8 @@ export default function Routines() {
   const [runsFor, setRunsFor] = useState<Routine | null>(null);
   const [runs, setRuns] = useState<RoutineRun[] | null>(null);
   const [runningId, setRunningId] = useState<number | null>(null);
+  /// Whether Settings → alerts has a Discord webhook; null = unknown.
+  const [webhookSet, setWebhookSet] = useState<boolean | null>(null);
 
   const refresh = useCallback(async () => {
     setRoutines(await fetch_routines().catch(() => null));
@@ -52,6 +51,9 @@ export default function Routines() {
     fetch_agents()
       .then(setAgents)
       .catch(() => {});
+    fetch_alert_settings()
+      .then((s) => setWebhookSet(s.webhook_set))
+      .catch(() => setWebhookSet(null));
   }, [refresh]);
 
   const draft_valid = Boolean(draft && draft.name.trim() && cron_valid(draft.cron));
@@ -60,10 +62,19 @@ export default function Routines() {
     e.preventDefault();
     if (!draft || !draft_valid) return;
     try {
+      const input: RoutineInput = {
+        name: draft.name.trim(),
+        cron: draft.cron.trim(),
+        agent: draft.agent,
+        instruction: draft.instruction.trim(),
+        enabled: draft.enabled,
+        discord_notify: draft.discord_notify,
+        discord_mention: draft.discord_mention.trim(),
+      };
       if (draft.id == null) {
-        await create_routine(draft.name.trim(), draft.cron.trim(), draft.agent, draft.instruction.trim(), draft.enabled);
+        await create_routine(input);
       } else {
-        await update_routine(draft.id, draft.name.trim(), draft.cron.trim(), draft.agent, draft.instruction.trim(), draft.enabled);
+        await update_routine(draft.id, input);
       }
       setDraft(null);
       await refresh();
@@ -138,6 +149,11 @@ export default function Routines() {
                 </span>
               )}
               {!r.enabled && <span className="routine-off">paused</span>}
+              {r.discord_notify && (
+                <span className="routine-agent" title={r.discord_mention ? `discord · pings ${r.discord_mention}` : "discord"}>
+                  <BellRing size={12} /> discord
+                </span>
+              )}
             </div>
             <div className="routine-actions">
               <Button onClick={() => open_runs(r)}>runs</Button>
@@ -154,6 +170,8 @@ export default function Routines() {
                     agent: r.agent,
                     instruction: r.instruction,
                     enabled: r.enabled,
+                    discord_notify: r.discord_notify,
+                    discord_mention: r.discord_mention,
                   })
                 }
               >
@@ -233,6 +251,38 @@ export default function Routines() {
               <span className="routine-switch-knob" />
             </button>
           </div>
+
+          <div className="routine-field routine-field-toggle">
+            <label htmlFor="routine-discord">notify discord on finish</label>
+            <button
+              id="routine-discord"
+              type="button"
+              role="switch"
+              aria-checked={draft?.discord_notify ?? true}
+              className={`routine-switch ${draft?.discord_notify ?? true ? "on" : ""}`}
+              onClick={() => setDraft((d) => (d ? { ...d, discord_notify: !d.discord_notify } : d))}
+            >
+              <span className="routine-switch-knob" />
+            </button>
+          </div>
+
+          {draft?.discord_notify && (
+            <div className="routine-field">
+              <label htmlFor="routine-mention">mention</label>
+              <input
+                id="routine-mention"
+                value={draft.discord_mention}
+                onChange={(e) => setDraft((d) => (d ? { ...d, discord_mention: e.target.value } : d))}
+                placeholder="@here · user id · <@&role id> · role:123 (blank = no ping)"
+                aria-describedby="routine-mention-hint"
+              />
+              <p id="routine-mention-hint" className="cron-preview">
+                {webhookSet === false
+                  ? "no Discord webhook yet — set one in settings → alerts"
+                  : "ids come from Discord developer mode → right-click → copy id"}
+              </p>
+            </div>
+          )}
 
           <footer className="routine-modal-foot">
             <Button type="button" onClick={() => setDraft(null)}>

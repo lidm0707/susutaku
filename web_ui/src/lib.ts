@@ -67,6 +67,8 @@ export interface ChatArtifact {
   kind: string;
   /// Workspace-relative path.
   path: string;
+  /// Stored artifact id (images and HTML pages) — show it with `ArtifactView`.
+  id?: number | null;
 }
 
 export interface Agent {
@@ -320,7 +322,7 @@ export function clear_token(): void {
 }
 
 export interface BoardEvent {
-  kind: "card" | "cron" | "attachment" | "notification";
+  kind: "card" | "cron" | "attachment" | "notification" | "artifact";
 }
 
 const WS_RECONNECT_MS = 5000;
@@ -1389,6 +1391,10 @@ export interface Routine {
   agent: string;
   instruction: string;
   enabled: boolean;
+  /// Post finishes to the Discord alert webhook (Settings → alerts).
+  discord_notify: boolean;
+  /// Pings: @everyone, @here, user id, <@id>, <@&id>, role:id.
+  discord_mention: string;
   created_at: string;
 }
 
@@ -1406,45 +1412,25 @@ export async function fetch_routines(): Promise<Routine[]> {
   return (await api("/api/routines")).json();
 }
 
-function routine_body(
-  name: string,
-  cron: string,
-  agent: string,
-  instruction: string,
-  enabled: boolean
-): string {
-  return JSON.stringify({ name, cron, agent, instruction, enabled });
-}
+/// Create/update body; matches the backend `RoutineRequest`.
+export type RoutineInput = Omit<Routine, "id" | "created_at">;
 
-export async function create_routine(
-  name: string,
-  cron: string,
-  agent: string,
-  instruction: string,
-  enabled: boolean
-): Promise<Routine> {
+export async function create_routine(input: RoutineInput): Promise<Routine> {
   return (
     await api("/api/routines", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: routine_body(name, cron, agent, instruction, enabled),
+      body: JSON.stringify(input),
     })
   ).json();
 }
 
-export async function update_routine(
-  id: number,
-  name: string,
-  cron: string,
-  agent: string,
-  instruction: string,
-  enabled: boolean
-): Promise<Routine> {
+export async function update_routine(id: number, input: RoutineInput): Promise<Routine> {
   return (
     await api(`/api/routines/${id}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: routine_body(name, cron, agent, instruction, enabled),
+      body: JSON.stringify(input),
     })
   ).json();
 }
@@ -1744,4 +1730,76 @@ export async function test_search_engine(query: string): Promise<SearchHit[]> {
       body: JSON.stringify({ query }),
     })
   ).json();
+}
+
+// ── Artifacts: images + HTML pages agents produced (chat + card runs) ──
+
+export type ArtifactKind = "image" | "html";
+
+export interface ArtifactItem {
+  id: number;
+  kind: ArtifactKind;
+  name: string;
+  /// Path inside the work tree it came from.
+  path: string;
+  mime: string;
+  size: number;
+  source: "chat" | "card_run";
+  agent: string;
+  thread_id: string | null;
+  card_id: number | null;
+  project_id: number | null;
+  created_at: string;
+}
+
+export interface ArtifactQuery {
+  project_id?: number | null;
+  card_id?: number | null;
+  thread_id?: string | null;
+  limit?: number;
+}
+
+export async function fetch_artifacts(q: ArtifactQuery = {}): Promise<ArtifactItem[]> {
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(q)) {
+    if (v != null && v !== "") params.set(k, String(v));
+  }
+  const qs = params.toString();
+  return (await api(`/api/artifacts${qs ? `?${qs}` : ""}`)).json();
+}
+
+/// Bytes need the bearer token, so the UI fetches a blob instead of
+/// pointing <img>/<iframe> at the API.
+export async function fetch_artifact_blob(id: number): Promise<Blob> {
+  return (await api(`/api/artifacts/${id}/raw`, {}, true)).blob();
+}
+
+export async function delete_artifact(id: number): Promise<void> {
+  await api(`/api/artifacts/${id}`, { method: "DELETE" });
+}
+
+const HTML_EXT_RE = /\.html?$/i;
+
+/// Display kind of a chat tool artifact (the trace only knows its path).
+export function artifact_kind_of(path: string): ArtifactKind {
+  return HTML_EXT_RE.test(path) ? "html" : "image";
+}
+
+/// Tool artifacts that were kept (have an id), in order, without repeats.
+export function stored_artifacts(tools: ChatToolUse[] | undefined): (ChatArtifact & { id: number })[] {
+  const seen = new Set<number>();
+  const out: (ChatArtifact & { id: number })[] = [];
+  for (const t of tools ?? []) {
+    for (const a of t.artifacts ?? []) {
+      if (a.id == null || seen.has(a.id)) continue;
+      seen.add(a.id);
+      out.push({ ...a, id: a.id });
+    }
+  }
+  return out;
+}
+
+/// One task by id (any role).
+export async function fetch_task(id: number): Promise<Card> {
+  return (await api(`/api/tasks/${id}`)).json();
 }

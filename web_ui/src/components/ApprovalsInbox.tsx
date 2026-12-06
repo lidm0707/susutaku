@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { CalendarClock, CheckCircle2, KanbanSquare, MessageSquareText, XCircle } from "lucide-react";
 import { SlideOver } from "../ui/Overlay.js";
 import ApprovalPrompt from "./ApprovalPrompt.js";
+import InboxDetail from "./InboxDetail.js";
 import {
   answer_approval,
   answer_card_approval,
@@ -66,20 +67,26 @@ function NoteSource({ note }: { note: FinishNote }) {
   );
 }
 
-/// One finished run: status, what ran, a summary; click marks it read.
-function NoteItem({ note, refresh }: { note: FinishNote; refresh: () => Promise<void> }) {
+/// One finished run: status, what ran, a summary. Click opens its detail
+/// pane (and marks it read).
+function NoteItem({
+  note,
+  selected,
+  on_select,
+}: {
+  note: FinishNote;
+  selected: boolean;
+  on_select: () => void;
+}) {
   const ok = note.status === "ok";
   return (
-    <li className={`inbox-item inbox-note ${note.read ? "read" : "unread"}`}>
+    <li className={`inbox-item inbox-note ${note.read ? "read" : "unread"}${selected ? " selected" : ""}`}>
       <button
         type="button"
         className="inbox-note-btn"
-        disabled={note.read}
-        title={note.read ? "read" : "mark read"}
-        onClick={async () => {
-          await read_notification(note.id);
-          await refresh();
-        }}
+        aria-current={selected ? "true" : undefined}
+        title="open"
+        onClick={on_select}
       >
         <NoteSource note={note} />
         <p className={`inbox-note-status ${ok ? "ok" : "failed"}`}>
@@ -105,8 +112,24 @@ export default function ApprovalsInbox({
   inbox: Inbox;
 }) {
   const { items, notes, unread, refresh } = inbox;
+  const [selected_id, set_selected_id] = useState<number | null>(null);
+  const selected = notes.find((n) => n.id === selected_id) ?? null;
+  useEffect(() => {
+    if (!open) set_selected_id(null);
+  }, [open]);
+
+  async function select(note: FinishNote) {
+    set_selected_id(note.id);
+    if (!note.read) {
+      await read_notification(note.id).catch(() => {});
+      await refresh();
+    }
+  }
+
   return (
-    <SlideOver open={open} on_close={on_close} title={`inbox (${items.length + unread})`}>
+    <SlideOver open={open} on_close={on_close} title={`inbox (${items.length + unread})`} wide={selected != null}>
+      <div className={selected ? "inbox-split" : undefined}>
+      <div className="inbox-pane">
       <section aria-labelledby="inbox-approvals-h">
         <h3 id="inbox-approvals-h" className="inbox-h">
           waiting on you ({items.length})
@@ -158,11 +181,18 @@ export default function ApprovalsInbox({
         ) : (
           <ul className="inbox-list">
             {notes.map((n) => (
-              <NoteItem key={n.id} note={n} refresh={refresh} />
+              <NoteItem key={n.id} note={n} selected={n.id === selected_id} on_select={() => void select(n)} />
             ))}
           </ul>
         )}
       </section>
+      </div>
+      {selected && (
+        <div className="inbox-pane inbox-pane-detail">
+          <InboxDetail note={selected} on_leave={on_close} />
+        </div>
+      )}
+      </div>
     </SlideOver>
   );
 }

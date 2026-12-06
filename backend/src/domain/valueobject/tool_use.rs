@@ -19,6 +19,8 @@ pub struct Artifact {
     pub kind: ArtifactKind,
     /// Workspace-relative path of the produced file.
     pub path: String,
+    /// Stored artifact id once kept (image/HTML only) — see `task_rs::ArtifactMedia`.
+    pub stored_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +108,7 @@ impl ToolUse {
         self.artifacts.push(Artifact {
             kind: ArtifactKind::from_path(path),
             path: path.to_string(),
+            stored_id: None,
         });
         self
     }

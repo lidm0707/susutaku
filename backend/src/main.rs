@@ -113,6 +113,7 @@ async fn main() {
             agents,
         )
         .with_resources(resources)
+        .with_artifacts(Arc::new(backend::infra::postgres::PgTask::new(task_store.clone())))
         .with_agent_run(Arc::new(backend::infra::manager_run::ManagerRun::new(
             manager.clone(),
         )))

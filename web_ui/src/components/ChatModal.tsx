@@ -37,7 +37,10 @@ import {
   type CronJob,
   type ModelInfo,
   type PromptSection,
+  artifact_kind_of,
+  stored_artifacts,
 } from "../lib.js";
+import ArtifactView from "./ArtifactView.js";
 import { Modal } from "../ui/Overlay.js";
 import { use_projects } from "./ProjectContext.js";
 import GraphView from "./GraphView.tsx";
@@ -1453,6 +1456,19 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
                       ))}
                     </ul>
                   </details>
+                )}
+                {stored_artifacts(m.tools).length > 0 && (
+                  <div className="chat-artifacts">
+                    {stored_artifacts(m.tools).map((a) => (
+                      <ArtifactView
+                        key={a.id}
+                        id={a.id}
+                        kind={artifact_kind_of(a.path)}
+                        name={a.path.split("/").pop() || a.path}
+                        caption={a.path}
+                      />
+                    ))}
+                  </div>
                 )}
                 {m.image && (
                   <img

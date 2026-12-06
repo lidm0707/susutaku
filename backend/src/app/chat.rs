@@ -13,7 +13,7 @@ use crate::domain::{
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::ModelEngines;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentRun, Approvals, BoardOps, Fetcher, Inference, MemNoteStore,
+    AgentConfigRepo, AgentRun, Approvals, ArtifactRepo, BoardOps, Fetcher, Inference, MemNoteStore,
     ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
 use std::path::PathBuf;
@@ -170,6 +170,9 @@ pub struct ChatUseCase {
     /// Card-resource store; when present (with a card id on the turn),
     /// artifacts produced by tools are attached to the target card.
     resources: Option<Arc<ResourceService>>,
+    /// Artifact store: image/HTML tool outputs are kept here (with or
+    /// without a card) so the UI can show them inline and on the Artifacts page.
+    artifacts: Option<Arc<dyn ArtifactRepo>>,
     /// Runs commands inside a named agent's own sandbox; `None` disables
     /// the AGENT_RUN tool.
     agent_run: Option<Arc<dyn AgentRun>>,
@@ -210,6 +213,7 @@ impl ChatUseCase {
             board,
             agents,
             resources: None,
+            artifacts: None,
             agent_run: None,
             thread_envs: None,
             skills: None,
@@ -269,6 +273,12 @@ impl ChatUseCase {
     /// the card named by the turn's `card_id`.
     pub fn with_resources(mut self, resources: Arc<ResourceService>) -> Self {
         self.resources = Some(resources);
+        self
+    }
+
+    /// Keep image/HTML tool outputs as artifacts (see `app::artifact`).
+    pub fn with_artifacts(mut self, artifacts: Arc<dyn ArtifactRepo>) -> Self {
+        self.artifacts = Some(artifacts);
         self
     }
 
@@ -520,12 +530,52 @@ impl ChatUseCase {
         cmd: &ChatCmd,
         last_good: (String, String, GenStats),
         searched: bool,
-        tools: Vec<ToolUse>,
+        mut tools: Vec<ToolUse>,
     ) -> ChatOutcome {
         if let Some(card_id) = cmd.card_id {
             self.persist_artifacts(runner, card_id, &tools).await;
         }
+        self.keep_artifacts(runner, cmd, &mut tools).await;
         self.outcome(last_good, searched, tools)
+    }
+
+    /// Store every image/HTML tool output as an artifact and stamp its id on
+    /// the trace, so the reply can show it inline. Best effort.
+    async fn keep_artifacts(&self, runner: &Arc<dyn Runner>, cmd: &ChatCmd, tools: &mut [ToolUse]) {
+        let Some(store) = self.artifacts.as_ref() else {
+            return;
+        };
+        let root = runner.workspace_root();
+        let origin = crate::app::artifact::ArtifactOrigin {
+            agent: cmd.agent.clone().unwrap_or_default(),
+            thread_id: cmd.thread_id.clone(),
+            card_id: cmd.card_id,
+            project_id: cmd.project_id,
+        };
+        let mut kept = 0usize;
+        for artifact in tools.iter_mut().flat_map(|t| t.artifacts.iter_mut()) {
+            if kept >= task_rs::ARTIFACT_MAX_PER_RUN {
+                break;
+            }
+            let Some(new) = crate::app::artifact::read_artifact(
+                &root,
+                &artifact.path,
+                task_rs::ArtifactSource::Chat,
+                &origin,
+            ) else {
+                continue;
+            };
+            match store.add(new).await {
+                Ok(id) => {
+                    artifact.stored_id = Some(id);
+                    kept += 1;
+                }
+                Err(e) => tracing::warn!("artifact {} not kept: {e}", artifact.path),
+            }
+        }
+        if kept > 0 {
+            crate::app::events::publish(crate::app::events::EventKind::Artifact);
+        }
     }
 
     /// Files a successful shell call left behind: tokens in its output that

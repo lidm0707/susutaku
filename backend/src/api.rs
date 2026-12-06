@@ -64,6 +64,8 @@ struct ZaiChatDeps {
     mem_notes: Arc<dyn crate::port::outbound::MemNoteStore>,
     /// Persists tool artifacts onto the turn's target card.
     resources: Arc<ResourceService>,
+    /// Keeps image/HTML tool outputs (see `app::artifact`).
+    artifacts: Arc<dyn crate::port::outbound::ArtifactRepo>,
     /// Live chat runs keyed by client run id, for cancellation.
     cancels: CancelRegistry,
 }
@@ -158,6 +160,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         agent_run: Arc::new(crate::infra::manager_run::ManagerRun::new(manager)),
         thread_envs: Arc::new(crate::infra::thread_env::ThreadEnvManager::new()),
         mem_notes: Arc::new(crate::infra::mem_notes::MemNotes::new()),
+        artifacts: Arc::new(crate::infra::postgres::PgTask::new(task_store_for_resources.clone())),
         resources: Arc::new(ResourceService::new(Arc::new(
             crate::infra::postgres::PgTask::new(task_store_for_resources),
         ))),
@@ -356,6 +359,7 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/agent-results", post(agent_results))
         .route("/api/task/cards", get(list_cards).post(create_card))
         .route("/api/tasks", get(list_tasks).post(create_task))
+        .route("/api/tasks/{id}", get(get_task))
         .route("/api/tasks/{id}/status", patch(set_task_status))
         .route("/api/task/cards/{id}", delete(remove_card).put(update_card))
         .route("/api/task/cards/{id}/move", post(move_card))
@@ -393,6 +397,9 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
         .route("/api/mcp/servers/{name}/test", post(test_mcp_server))
         .route("/api/activity", get(list_activity))
+        .route("/api/artifacts", get(list_artifacts))
+        .route("/api/artifacts/{id}", delete(delete_artifact))
+        .route("/api/artifacts/{id}/raw", get(artifact_raw))
         .route("/api/notifications", get(list_notifications))
         .route("/api/notifications/read-all", post(read_all_notifications))
         .route("/api/notifications/{id}/read", post(read_notification))
@@ -1845,7 +1852,8 @@ async fn chat_zai(
     .with_agent_run(zai_deps_.agent_run.clone())
     .with_thread_envs(zai_deps_.thread_envs.clone())
     .with_mem_notes(zai_deps_.mem_notes.clone())
-    .with_resources(deps.resources.clone());
+    .with_resources(deps.resources.clone())
+    .with_artifacts(deps.artifacts.clone());
     let message = match build_system_message(&req.system)? {
         Some(sys) => format!("{}\n\n{}", sys.content, req.message),
         None => req.message.clone(),
@@ -1974,6 +1982,7 @@ async fn chat_zai_stream(
     .with_thread_envs(deps.thread_envs.clone())
     .with_mem_notes(deps.mem_notes.clone())
     .with_resources(deps.resources.clone())
+    .with_artifacts(deps.artifacts.clone())
     .with_tool_events(tool_tx)
     .with_approvals(Arc::new(crate::app::approval::StreamApprovals::new(
         crate::app::approval::global(),
@@ -2621,6 +2630,27 @@ async fn list_tasks(
     user: AuthUser,
 ) -> Result<Json<Vec<CardDto>>, ApiError> {
     list_cards(State(state), axum::extract::Query(query), user).await
+}
+
+/// One task by id (any role) — the inbox detail pane needs its project and text.
+#[utoipa::path(
+    get,
+    path = "/api/tasks/{id}",
+    params(("id" = i64, Path, description = "task id")),
+    responses((status = 200, body = CardDto), (status = 404, body = str))
+)]
+async fn get_task(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    _user: AuthUser,
+) -> Result<Json<CardDto>, ApiError> {
+    let row = state
+        .store
+        .get(id)
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| ApiError::not_found(ApiError::NOT_FOUND_MSG))?;
+    Ok(Json(CardDto::from(row)))
 }
 
 /// Create a Task from the Board (or chat, or any external source).
@@ -3670,6 +3700,136 @@ async fn read_all_notifications(
     Ok(Json(ReadAllDto { marked }))
 }
 
+// ---- Artifacts: images + HTML pages agents produced (chat + card runs) ----
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ArtifactRowDto {
+    id: i64,
+    /// "image" | "html"
+    kind: String,
+    name: String,
+    /// Path inside the work tree it came from.
+    path: String,
+    mime: String,
+    size: i64,
+    /// "chat" | "card_run"
+    source: String,
+    agent: String,
+    thread_id: Option<String>,
+    card_id: Option<i64>,
+    project_id: Option<i64>,
+    created_at: String,
+}
+
+impl From<task_rs::ArtifactRow> for ArtifactRowDto {
+    fn from(r: task_rs::ArtifactRow) -> Self {
+        Self {
+            id: r.id,
+            kind: r.kind,
+            name: r.name,
+            path: r.path,
+            mime: r.mime,
+            size: r.size,
+            source: r.source,
+            agent: r.agent,
+            thread_id: r.thread_id,
+            card_id: r.card_id,
+            project_id: r.project_id,
+            created_at: r.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ArtifactQuery {
+    project_id: Option<i64>,
+    card_id: Option<i64>,
+    thread_id: Option<String>,
+    limit: Option<i64>,
+}
+
+/// Sandbox applied when an HTML artifact is opened as a page on its own:
+/// scripts run, but in an opaque origin with no access to the app.
+const ARTIFACT_HTML_CSP: &str = "sandbox allow-scripts allow-forms allow-modals allow-popups";
+
+#[utoipa::path(
+    get,
+    path = "/api/artifacts",
+    params(
+        ("project_id" = Option<i64>, Query, description = "only this project"),
+        ("card_id" = Option<i64>, Query, description = "only this card"),
+        ("thread_id" = Option<String>, Query, description = "only this chat thread"),
+        ("limit" = Option<i64>, Query, description = "page size (default 60, max 200)"),
+    ),
+    responses((status = 200, body = Vec<ArtifactRowDto>))
+)]
+async fn list_artifacts(
+    State(state): State<TaskStore>,
+    _user: AuthUser,
+    Query(q): Query<ArtifactQuery>,
+) -> Result<Json<Vec<ArtifactRowDto>>, ApiError> {
+    let filter = task_rs::ArtifactFilter {
+        project_id: q.project_id,
+        card_id: q.card_id,
+        thread_id: q.thread_id.filter(|t| !t.is_empty()),
+        limit: q.limit,
+    };
+    let rows = state.store.list_artifacts(&filter).await.map_err(store_err)?;
+    Ok(Json(rows.into_iter().map(ArtifactRowDto::from).collect()))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/artifacts/{id}/raw",
+    params(("id" = i64, Path, description = "artifact id")),
+    responses((status = 200, body = Vec<u8>), (status = 404, body = str))
+)]
+async fn artifact_raw(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    _user: AuthUser,
+) -> Result<Response, ApiError> {
+    let a = state
+        .store
+        .artifact_data(id)
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| ApiError::not_found(ApiError::NOT_FOUND_MSG))?;
+    let mut res = (
+        [
+            (http::header::CONTENT_TYPE, a.mime),
+            (http::header::CONTENT_DISPOSITION, "inline".to_owned()),
+            (http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (http::header::CONTENT_SECURITY_POLICY, ARTIFACT_HTML_CSP.to_owned()),
+        ],
+        a.data,
+    )
+        .into_response();
+    if let Ok(v) = http::HeaderValue::from_str(&format!("inline; filename=\"{}\"", a.name.replace('"', ""))) {
+        res.headers_mut().insert(http::header::CONTENT_DISPOSITION, v);
+    }
+    Ok(res)
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/artifacts/{id}",
+    params(("id" = i64, Path, description = "artifact id")),
+    responses((status = 200, body = str), (status = 403, body = str), (status = 404, body = str))
+)]
+async fn delete_artifact(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+) -> Result<&'static str, ApiError> {
+    require_edit(&user)?;
+    if !state.store.delete_artifact(id).await.map_err(store_err)? {
+        return Err(ApiError::not_found(ApiError::NOT_FOUND_MSG));
+    }
+    crate::app::events::publish(crate::app::events::EventKind::Artifact);
+    Ok("ok")
+}
+
 // ---- Routines: recurring automation, separate from tasks (owner-handled) ----
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -3680,6 +3840,8 @@ struct RoutineDto {
     agent: String,
     instruction: String,
     enabled: bool,
+    discord_notify: bool,
+    discord_mention: String,
     created_at: String,
 }
 
@@ -3692,6 +3854,8 @@ impl From<task_rs::RoutineRow> for RoutineDto {
             agent: r.agent,
             instruction: r.instruction,
             enabled: r.enabled,
+            discord_notify: r.discord_notify,
+            discord_mention: r.discord_mention,
             created_at: r.created_at,
         }
     }
@@ -3734,6 +3898,12 @@ struct RoutineRequest {
     instruction: String,
     #[serde(default = "default_true")]
     enabled: bool,
+    /// Post finishes to the Discord alert webhook (Settings → alerts).
+    #[serde(default = "default_true")]
+    discord_notify: bool,
+    /// Pings: @everyone, @here, user id, <@id>, <@&id>, role:id.
+    #[serde(default)]
+    discord_mention: String,
 }
 
 impl RoutineRequest {
@@ -3744,6 +3914,8 @@ impl RoutineRequest {
             agent: self.agent.clone(),
             instruction: self.instruction.clone(),
             enabled: self.enabled,
+            discord_notify: self.discord_notify,
+            discord_mention: self.discord_mention.trim().to_owned(),
         }
     }
 }
@@ -3763,6 +3935,7 @@ async fn create_routine(
 ) -> Result<Json<RoutineDto>, ApiError> {
     require_owner(&user)?;
     validate_routine_cron(&req.cron)?;
+    validate_routine_mention(&req.discord_mention)?;
     let id = state
         .store
         .add_routine(&req.draft())
@@ -3791,6 +3964,7 @@ async fn update_routine(
 ) -> Result<Json<RoutineDto>, ApiError> {
     require_owner(&user)?;
     validate_routine_cron(&req.cron)?;
+    validate_routine_mention(&req.discord_mention)?;
     state
         .store
         .update_routine(id, &req.draft())
@@ -3854,6 +4028,12 @@ fn validate_routine_cron(expr: &str) -> Result<(), ApiError> {
     crate::domain::valueobject::cron::Cron::parse(expr)
         .map(|_| ())
         .map_err(|e| ApiError::bad_request(format!("invalid cron: {e}")))
+}
+
+fn validate_routine_mention(raw: &str) -> Result<(), ApiError> {
+    task_rs::parse_discord_mentions(raw)
+        .map(|_| ())
+        .map_err(ApiError::bad_request)
 }
 
 fn routine_not_found() -> ApiError {
@@ -4613,6 +4793,10 @@ struct StoredOutcome {
         set_system_prompt,
         get_client_env,
         set_client_env,
+        get_task,
+        list_artifacts,
+        artifact_raw,
+        delete_artifact,
         get_alert_settings,
         set_alert_settings,
         get_local_endpoint,
@@ -4773,6 +4957,7 @@ impl ToolUseDto {
                 .map(|a| ArtifactDto {
                     kind: a.kind.as_str().to_string(),
                     path: a.path.clone(),
+                    id: a.stored_id,
                 })
                 .collect(),
         }
@@ -4786,6 +4971,8 @@ struct ArtifactDto {
     kind: String,
     /// Workspace-relative path.
     path: String,
+    /// Stored artifact (`/api/artifacts/{id}/raw`) for images and HTML pages.
+    id: Option<i64>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]

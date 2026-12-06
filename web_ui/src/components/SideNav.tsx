@@ -15,6 +15,7 @@ import {
   Paperclip,
   Gauge,
   ShieldAlert,
+  Sparkles,
 } from "lucide-react";
 import { use_workspaces } from "./WorkspaceContext.tsx";
 import {
@@ -43,6 +44,7 @@ const ITEMS = [
   { to: "/task", title: "task", Icon: KanbanSquare },
   { to: "/routines", title: "routines", Icon: CalendarClock },
   { to: "/agents", title: "agents", Icon: Bot },
+  { to: "/artifacts", title: "artifacts", Icon: Sparkles },
   { to: "/settings", title: "settings", Icon: Settings },
 ];
 

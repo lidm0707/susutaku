@@ -760,6 +760,8 @@ async fn execute_work(
         network: policy.network_allowed(),
         ..run
     };
+    // Files touched from here on are this run's outputs (artifact scan).
+    let started = std::time::SystemTime::now();
     let work_tree = match wt
         .spawn_task(&run.agent, &run.slot, &run.task, Some(run.image.clone()))
         .await
@@ -828,7 +830,7 @@ async fn execute_work(
                             pending.tool, pending.subject
                         );
                         log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
-                        teardown(app, card.id, wt, &run.slot, &agent).await;
+                        teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
                         return RunRecord {
                             agent,
                             status: RunStatus::NeedsApproval,
@@ -852,7 +854,7 @@ async fn execute_work(
         }
     }
     let cancelled = ctx.cancel.is_cancelled();
-    teardown(app, card.id, wt, &run.slot, &agent).await;
+    teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
     if cancelled {
         return fail(&agent, NOTE_RUN_CANCELLED);
     }
@@ -918,7 +920,16 @@ async fn write_progress(app: &TaskApp, card_id: i64, progress: serde_json::Value
 
 /// Posts the run's terminal output (result + transcript tail) to the card as
 /// a comment, then tears the slot down. Runs on every sandbox exit path.
-async fn teardown(app: &TaskApp, card_id: i64, wt: &WorkTree, slot: &str, agent: &str) {
+async fn teardown(
+    app: &TaskApp,
+    card: &CardRow,
+    wt: &WorkTree,
+    slot: &str,
+    agent: &str,
+    (work_tree, started): (&Path, std::time::SystemTime),
+) {
+    let card_id = card.id;
+    keep_artifacts(app, card, agent, work_tree, started).await;
     match wt.finish(slot).await {
         Ok(out) => {
             let transcript = transcript_of(&out);
@@ -1341,4 +1352,48 @@ async fn infer_with_mcp(
         agent,
         &format!("{NOTE_ROUNDS_OUT}{NOTE_TRANSCRIPT}{}", tail(&transcript, TRANSCRIPT_TAIL_MAX)),
     )
+}
+
+/// Keep image/HTML files the run wrote, before the work tree is deleted.
+/// Best effort: a failure is logged and never fails the run.
+async fn keep_artifacts(
+    app: &TaskApp,
+    card: &CardRow,
+    agent: &str,
+    work_tree: &Path,
+    started: std::time::SystemTime,
+) {
+    let origin = crate::app::artifact::ArtifactOrigin {
+        agent: agent.to_owned(),
+        thread_id: None,
+        card_id: Some(card.id),
+        project_id: card.project_id,
+    };
+    let root = work_tree.to_path_buf();
+    let found = tokio::task::spawn_blocking(move || {
+        crate::app::artifact::scan_tree(&root, started)
+            .into_iter()
+            .filter_map(|rel| {
+                crate::app::artifact::read_artifact(
+                    &root,
+                    &rel,
+                    task_rs::ArtifactSource::CardRun,
+                    &origin,
+                )
+            })
+            .collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    let mut kept = 0usize;
+    for a in found {
+        let path = a.path.clone();
+        match app.store.add_artifact(&a).await {
+            Ok(_) => kept += 1,
+            Err(e) => tracing::warn!("card {}: artifact {path} not kept: {e}", card.id),
+        }
+    }
+    if kept > 0 {
+        crate::app::events::publish(crate::app::events::EventKind::Artifact);
+    }
 }
