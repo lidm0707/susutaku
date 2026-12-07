@@ -28,6 +28,7 @@ const OP_CARD_IMAGE: &str = "CARD_IMAGE";
 const OP_CARD_RUN: &str = "CARD_RUN";
 const OP_CARD_ROUTINE: &str = "CARD_ROUTINE";
 const OP_CARD_ROUTINE_CLEAR: &str = "CARD_ROUTINE_CLEAR";
+const OP_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
 
 /// Fed back to the model when a call is not run.
 pub const NOTE_DENIED: &str = "tool denied by the agent's permission rules";
@@ -184,7 +185,9 @@ impl PermissionGate {
             ToolCall::Coding { path, .. } => (PermTool::Coding, path.clone()),
             ToolCall::AgentRun { agent, .. } => (PermTool::Agent, agent.clone()),
             ToolCall::Mcp { server, tool, .. } => (PermTool::Mcp, format!("{server}:{tool}")),
-            ToolCall::Memory { scope, name, .. } => (Self::memory_tool(*scope), name.as_str().to_owned()),
+            ToolCall::Memory { scope, name, .. } => {
+                (Self::memory_tool(*scope), name.as_str().to_owned())
+            }
             ToolCall::BoardList => (PermTool::Board, OP_BOARD_LIST.to_owned()),
             ToolCall::CardFind { .. } => (PermTool::Board, OP_CARD_FIND.to_owned()),
             ToolCall::CardCreate { .. } => (PermTool::Card, OP_CARD_CREATE.to_owned()),
@@ -195,6 +198,7 @@ impl PermissionGate {
             ToolCall::CardRoutineClear { .. } => {
                 (PermTool::Routine, OP_CARD_ROUTINE_CLEAR.to_owned())
             }
+            ToolCall::RoutineAgent { .. } => (PermTool::Routine, OP_ROUTINE_AGENT.to_owned()),
         }
     }
 

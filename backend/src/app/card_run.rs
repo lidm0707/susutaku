@@ -336,11 +336,14 @@ pub async fn run_card(
     wt: Option<&WorkTree>,
     context: Option<&str>,
 ) -> Result<RunRecord, StoreError> {
-    let card = app
+    let mut card = app
         .cards
         .get(card_id)
         .await?
         .ok_or(StoreError::NoSuchCard)?;
+    // No agent pinned → the saved default agent runs it (the card itself
+    // keeps no agent; only this run uses the default).
+    card.agent_name = crate::infra::settings::default_agent::or_default(card.agent_name.as_deref());
     let agent = card.agent_name.clone().unwrap_or_default();
     if app.cards.set_run_start(card_id, &agent).await.is_ok() {
         crate::app::events::publish(crate::app::events::EventKind::Card);

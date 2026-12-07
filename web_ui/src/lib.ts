@@ -1761,6 +1761,24 @@ export async function test_search_engine(query: string): Promise<SearchHit[]> {
   ).json();
 }
 
+// ── Default agent: runs cards / routines / chat turns that name none ──
+
+export async function fetch_default_agent(): Promise<string | null> {
+  return ((await api("/api/settings/default-agent")).json() as Promise<{ agent: string | null }>).then(
+    (v) => v.agent,
+  );
+}
+
+/// `null` clears the default.
+export async function save_default_agent(agent: string | null): Promise<string | null> {
+  const res = await api("/api/settings/default-agent", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent }),
+  });
+  return ((await res.json()) as { agent: string | null }).agent;
+}
+
 // ── Sandbox limits (owner): keep the host alive ──
 
 /** Sizes in MiB; 0 = unlimited (not allowed for max_processes). */

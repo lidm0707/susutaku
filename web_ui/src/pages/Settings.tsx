@@ -27,6 +27,7 @@ import ClaudeLogin from "../components/ClaudeLogin.tsx";
 import McpConnections from "../features/connections/McpConnections.tsx";
 import SearchEngineSettings from "../features/search/SearchEngineSettings.tsx";
 import SandboxLimitsSettings from "../features/sandbox/SandboxLimitsSettings.tsx";
+import DefaultAgentSettings from "../features/agents/DefaultAgentSettings.tsx";
 import {
   fetch_users,
   register_user,
@@ -61,6 +62,7 @@ import {
 
 type Tab =
   | "client"
+  | "agent"
   | "providers"
   | "alerts"
   | "timezone"
@@ -74,6 +76,7 @@ const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-fl
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "client", label: "client env" },
+  { id: "agent", label: "default agent" },
   { id: "providers", label: "ai providers" },
   { id: "connections", label: "MCP" },
   { id: "search", label: "web search" },
@@ -114,6 +117,7 @@ export default function Settings() {
           ))}
         </div>
         {tab === "client" && <ClientEnvTab />}
+        {tab === "agent" && <DefaultAgentSettings />}
         {tab === "providers" && <ProvidersTab />}
         {tab === "alerts" && <AlertsTab />}
         {tab === "timezone" && <TimezoneTab />}

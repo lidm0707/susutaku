@@ -395,6 +395,10 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/settings/search/test", post(test_search_engine))
         .route(
+            "/api/settings/default-agent",
+            get(get_default_agent).put(put_default_agent),
+        )
+        .route(
             "/api/settings/sandbox",
             get(get_sandbox_limits).put(put_sandbox_limits),
         )
@@ -5989,6 +5993,53 @@ async fn put_sandbox_limits(
     crate::infra::settings::sandbox::save(&req)
         .map_err(|e| ApiError(e, StatusCode::BAD_REQUEST))?;
     Ok(Json(sandbox_limits_view()))
+}
+
+// ── default agent: runs cards / routines / chat turns that name none ──
+
+#[derive(Serialize, Deserialize)]
+struct DefaultAgentView {
+    /// `None` = no default (agentless cards fail as before).
+    agent: Option<String>,
+}
+
+async fn get_default_agent(_user: AuthUser) -> Json<DefaultAgentView> {
+    Json(DefaultAgentView {
+        agent: crate::infra::settings::default_agent::get(),
+    })
+}
+
+async fn put_default_agent(
+    State(state): State<TaskStore>,
+    user: AuthUser,
+    Json(req): Json<DefaultAgentView>,
+) -> Result<Json<DefaultAgentView>, ApiError> {
+    require_owner(&user)?;
+    let name = req
+        .agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if let Some(name) = name {
+        let known = state
+            .app
+            .agents
+            .by_name(name)
+            .await
+            .map_err(cfg_err)?
+            .is_some();
+        if !known {
+            return Err(ApiError(
+                format!("no such agent {name:?}"),
+                StatusCode::BAD_REQUEST,
+            ));
+        }
+    }
+    crate::infra::settings::default_agent::save(name)
+        .map_err(|e| ApiError(e, StatusCode::INTERNAL_SERVER_ERROR))?;
+    Ok(Json(DefaultAgentView {
+        agent: name.map(str::to_owned),
+    }))
 }
 
 // ── web search engine (owner only: it holds an API key) ──
