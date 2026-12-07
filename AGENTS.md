@@ -174,8 +174,13 @@ susutaku/
   conflict, done, failed.
 - Routines (owner-handled, separate from tasks): `GET/POST /api/routines`,
   `PUT/DELETE /api/routines/{id}`, `POST /api/routines/{id}/run` (owner role
-  only), `GET /api/routines/{id}/runs` (any role). The scheduler scans
-  enabled routines only; card cron is no longer scheduled.
+  only), `GET /api/routines/{id}/runs?limit=&offset=` (any role; paged,
+  newest first → `{runs, total, limit, offset}`, default 10, max 100). The
+  scheduler scans enabled routines only; card cron is no longer scheduled.
+  Routines are never built from or linked to a card: chat makes them with
+  `ROUTINE_CREATE <cron> <agent> <name> | <instruction>` and changes them by
+  routine id (`ROUTINE_CRON`, `ROUTINE_AGENT`, `ROUTINE_DELETE`; owner only);
+  `CARD_AGENT` touches the card only.
   Finish notifications (`notifications` table): every finished card run
   (ok/failed, not `needs_approval` — that is already an approval) and
   routine run writes one row; the dock inbox lists them under the

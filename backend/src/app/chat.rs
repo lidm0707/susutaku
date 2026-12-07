@@ -694,16 +694,27 @@ impl ChatUseCase {
                 card_id: *card_id,
                 image: image.clone(),
             }),
-            ToolCall::CardSchedule { card_id, cron } => Some(BoardOp::SetRoutine {
-                card_id: *card_id,
+            ToolCall::RoutineCreate {
+                cron,
+                agent,
+                name,
+                instruction,
+            } => Some(BoardOp::CreateRoutine {
+                name: name.clone(),
+                cron: cron.clone(),
+                agent: agent.clone(),
+                instruction: instruction.clone(),
+            }),
+            ToolCall::RoutineCron { routine_id, cron } => Some(BoardOp::SetRoutineCron {
+                routine_id: *routine_id,
                 cron: cron.clone(),
             }),
-            ToolCall::CardRoutineClear { card_id } => {
-                Some(BoardOp::ClearRoutine { card_id: *card_id })
-            }
             ToolCall::RoutineAgent { routine_id, agent } => Some(BoardOp::SetRoutineAgent {
                 routine_id: *routine_id,
                 agent: agent.clone(),
+            }),
+            ToolCall::RoutineDelete { routine_id } => Some(BoardOp::DeleteRoutine {
+                routine_id: *routine_id,
             }),
             ToolCall::CardRun { card_id } => Some(BoardOp::RunCard { card_id: *card_id }),
             ToolCall::BoardList => Some(BoardOp::Summary),
@@ -722,9 +733,10 @@ impl ChatUseCase {
             | ToolCall::CardAgent { .. }
             | ToolCall::CardImage { .. }
             | ToolCall::CardRun { .. } => Some(ToolKind::Card),
-            ToolCall::CardSchedule { .. }
-            | ToolCall::CardRoutineClear { .. }
-            | ToolCall::RoutineAgent { .. } => Some(ToolKind::Routine),
+            ToolCall::RoutineCreate { .. }
+            | ToolCall::RoutineCron { .. }
+            | ToolCall::RoutineAgent { .. }
+            | ToolCall::RoutineDelete { .. } => Some(ToolKind::Routine),
             _ => None,
         }
     }
@@ -864,7 +876,7 @@ impl ChatUseCase {
         let mut created_card: Option<i64> = None;
         let mut card_assigned = false;
         let mut card_ran = false;
-        let mut card_scheduled = false;
+        let mut routine_made = false;
         // stream every finished tool call to the UI as it happens
         let emit_tool = |u: &ToolUse| {
             if let Some(tx) = &self.tools_tx {
@@ -1069,7 +1081,7 @@ impl ChatUseCase {
                                 card_ran = true;
                                 created_card = None;
                             }
-                            ToolCall::CardSchedule { .. } => card_scheduled = true,
+                            ToolCall::RoutineCreate { .. } => routine_made = true,
                             _ => {}
                         }
                         let ok = !out.starts_with(BOARD_ERROR_PREFIX);
@@ -1128,9 +1140,9 @@ impl ChatUseCase {
 
         // The model created + assigned a card but dropped CARD_RUN: run it
         // here so a work turn always ends in an executed card. Skipped when
-        // the card is on a schedule (it will run when due).
+        // the turn set up a routine instead (recurring work runs when due).
         if let (Some(card_id), true, false, false) =
-            (created_card, card_assigned, card_ran, card_scheduled)
+            (created_card, card_assigned, card_ran, routine_made)
             && PermissionGate::allows(&policy, &ToolCall::CardRun { card_id }, false)
         {
             let run = self

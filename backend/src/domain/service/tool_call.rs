@@ -17,13 +17,6 @@ pub enum ToolCall {
         title: String,
         description: Option<String>,
     },
-    CardSchedule {
-        card_id: i64,
-        cron: String,
-    },
-    CardRoutineClear {
-        card_id: i64,
-    },
     CardRun {
         card_id: i64,
     },
@@ -35,10 +28,27 @@ pub enum ToolCall {
         card_id: i64,
         image: Option<String>,
     },
+    /// Create a standalone routine (never tied to a card).
+    /// `agent` = `default` means the saved default agent.
+    RoutineCreate {
+        cron: String,
+        agent: String,
+        name: String,
+        instruction: String,
+    },
+    /// Change a routine's 5-field UTC cron.
+    RoutineCron {
+        routine_id: i64,
+        cron: String,
+    },
     /// Change the agent that runs a routine (routine id, not a card id).
     RoutineAgent {
         routine_id: i64,
         agent: String,
+    },
+    /// Delete a routine by its routine id.
+    RoutineDelete {
+        routine_id: i64,
     },
     BoardList,
     CardFind {
@@ -78,12 +88,13 @@ const XML_CODING: &str = "coding";
 const XML_CODING_ALIAS: &str = "write_file";
 const XML_CARD_CREATE: &str = "card_create";
 const XML_CARD_CREATE_ALIAS: &str = "create_card";
-const XML_CARD_ROUTINE: &str = "card_routine";
-const XML_CARD_ROUTINE_CLEAR: &str = "card_routine_clear";
 const XML_CARD_RUN: &str = "card_run";
 const XML_CARD_AGENT: &str = "card_agent";
 const XML_CARD_IMAGE: &str = "card_image";
+const XML_ROUTINE_CREATE: &str = "routine_create";
+const XML_ROUTINE_CRON: &str = "routine_cron";
 const XML_ROUTINE_AGENT: &str = "routine_agent";
+const XML_ROUTINE_DELETE: &str = "routine_delete";
 const XML_BOARD_LIST: &str = "board_list";
 const XML_CARD_FIND: &str = "card_find";
 const XML_CARD_FIND_ALIAS: &str = "find_card";
@@ -95,12 +106,15 @@ const TOOL_SEARCH: &str = "SEARCH";
 const TOOL_FETCH: &str = "FETCH";
 const TOOL_SHELL: &str = "SHELL";
 const TOOL_CARD_CREATE: &str = "CARD_CREATE";
-const TOOL_CARD_ROUTINE: &str = "CARD_ROUTINE";
-const TOOL_CARD_ROUTINE_CLEAR: &str = "CARD_ROUTINE_CLEAR";
 const TOOL_CARD_RUN: &str = "CARD_RUN";
 const TOOL_CARD_AGENT: &str = "CARD_AGENT";
 const TOOL_CARD_IMAGE: &str = "CARD_IMAGE";
+const TOOL_ROUTINE_CREATE: &str = "ROUTINE_CREATE";
+const TOOL_ROUTINE_CRON: &str = "ROUTINE_CRON";
 const TOOL_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
+const TOOL_ROUTINE_DELETE: &str = "ROUTINE_DELETE";
+/// Fields of a cron expression (`m h dom mon dow`).
+const CRON_FIELDS: usize = 5;
 const TOOL_BOARD_LIST: &str = "BOARD_LIST";
 const TOOL_CARD_FIND: &str = "CARD_FIND";
 const TOOL_AGENT_RUN: &str = "AGENT_RUN";
@@ -108,7 +122,8 @@ const TOOL_MCP: &str = "MCP";
 /// `server.tool` separator in `TOOL: MCP server.tool {json}`.
 const MCP_SEP: char = '.';
 const EMPTY_ARGS: &str = "{}";
-const CRON_CLEAR: &str = "clear";
+/// `CARD_IMAGE <id> clear` removes the image.
+const IMAGE_CLEAR: &str = "clear";
 
 impl ToolCall {
     /// True when the reply offers a tool (TOOL: line or XML call) even if the
@@ -187,20 +202,13 @@ impl ToolCall {
                     description,
                 })
             }
-            TOOL_CARD_ROUTINE => {
-                let (card_id, cron) = arg.split_once(' ')?;
-                if cron.eq_ignore_ascii_case(CRON_CLEAR) {
-                    return Some(Self::CardRoutineClear {
-                        card_id: card_id.parse().ok()?,
-                    });
-                }
-                Some(Self::CardSchedule {
-                    card_id: card_id.parse().ok()?,
-                    cron: cron.to_string(),
-                })
+            TOOL_ROUTINE_CREATE => Self::parse_routine_create(arg),
+            TOOL_ROUTINE_CRON => {
+                let (routine_id, cron) = arg.split_once(' ')?;
+                Self::routine_cron(routine_id, cron)
             }
-            TOOL_CARD_ROUTINE_CLEAR => Some(Self::CardRoutineClear {
-                card_id: arg.parse().ok()?,
+            TOOL_ROUTINE_DELETE => Some(Self::RoutineDelete {
+                routine_id: arg.parse().ok()?,
             }),
             TOOL_CARD_RUN => Some(Self::CardRun {
                 card_id: arg.parse().ok()?,
@@ -230,7 +238,7 @@ impl ToolCall {
             TOOL_CARD_IMAGE => {
                 let (card_id, image) = arg.split_once(' ')?;
                 let image = image.trim();
-                let clear = image.eq_ignore_ascii_case(CRON_CLEAR);
+                let clear = image.eq_ignore_ascii_case(IMAGE_CLEAR);
                 if image.is_empty() && !clear {
                     return None;
                 }
@@ -295,12 +303,15 @@ impl ToolCall {
                 title: p(PARAM_TITLE).or_else(|| p(PARAM_TITLE_ALIAS))?.to_string(),
                 description: p("description").map(str::to_string),
             }),
-            XML_CARD_ROUTINE => Some(Self::CardSchedule {
-                card_id: p("card_id")?.trim().parse().ok()?,
-                cron: p("cron")?.to_string(),
-            }),
-            XML_CARD_ROUTINE_CLEAR => Some(Self::CardRoutineClear {
-                card_id: p("card_id")?.trim().parse().ok()?,
+            XML_ROUTINE_CREATE => Self::routine_create(
+                p("cron")?,
+                p("agent").unwrap_or_default(),
+                p(PARAM_TITLE_ALIAS).or_else(|| p(PARAM_TITLE))?,
+                p("instruction").unwrap_or_default(),
+            ),
+            XML_ROUTINE_CRON => Self::routine_cron(p("routine_id")?, p("cron")?),
+            XML_ROUTINE_DELETE => Some(Self::RoutineDelete {
+                routine_id: p("routine_id")?.trim().parse().ok()?,
             }),
             XML_CARD_RUN => Some(Self::CardRun {
                 card_id: p("card_id")?.trim().parse().ok()?,
@@ -345,6 +356,52 @@ impl ToolCall {
             XML_MEMORY => Self::memory(p("scope")?, p("name")?, p("text")?),
             _ => None,
         }
+    }
+
+    /// `ROUTINE_CREATE <m h dom mon dow> <agent> <name> [| <instruction>]`.
+    fn parse_routine_create(arg: &str) -> Option<Self> {
+        let mut words = arg.split_whitespace();
+        let cron: Vec<&str> = words.by_ref().take(CRON_FIELDS).collect();
+        if cron.len() < CRON_FIELDS {
+            return None;
+        }
+        let agent = words.next()?;
+        let rest = words.collect::<Vec<_>>().join(" ");
+        let (name, instruction) = match rest.split_once(DESC_SEP.trim()) {
+            Some((n, i)) => (n, i),
+            None => (rest.as_str(), ""),
+        };
+        Self::routine_create(&cron.join(" "), agent, name, instruction)
+    }
+
+    /// A routine without an instruction runs its name as the instruction.
+    fn routine_create(cron: &str, agent: &str, name: &str, instruction: &str) -> Option<Self> {
+        let cron = cron.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = name.trim();
+        if cron.is_empty() || name.is_empty() {
+            return None;
+        }
+        let instruction = match instruction.trim() {
+            "" => name,
+            text => text,
+        };
+        Some(Self::RoutineCreate {
+            cron,
+            agent: agent.trim().to_string(),
+            name: name.to_string(),
+            instruction: instruction.to_string(),
+        })
+    }
+
+    fn routine_cron(routine_id: &str, cron: &str) -> Option<Self> {
+        let cron = cron.split_whitespace().collect::<Vec<_>>().join(" ");
+        if cron.is_empty() {
+            return None;
+        }
+        Some(Self::RoutineCron {
+            routine_id: routine_id.trim().parse().ok()?,
+            cron,
+        })
     }
 
     /// `MCP <server>.<tool> [json]` — arguments default to `{}`.

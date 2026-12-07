@@ -106,6 +106,90 @@ impl Store {
         Ok(rec.id)
     }
 
+    /// One page of a routine's runs, newest first, plus the total count.
+    pub async fn routine_runs_page(
+        &self,
+        routine_id: i64,
+        limit: i64,
+        offset: i64,
+    ) -> Result<(Vec<RoutineRunRow>, i64), StoreError> {
+        let total = sqlx::query_scalar!(
+            r#"SELECT COUNT(*) AS "n!" FROM routine_runs WHERE routine_id = $1"#,
+            routine_id
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        let rows = sqlx::query!(
+            r#"SELECT id, routine_id, "trigger",
+                      to_char(started_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "started_at!",
+                      to_char(finished_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS finished_at,
+                      ok, summary, output
+               FROM routine_runs WHERE routine_id = $1
+               ORDER BY id DESC LIMIT $2 OFFSET $3"#,
+            routine_id,
+            limit,
+            offset
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        let runs = rows
+            .into_iter()
+            .map(|r| RoutineRunRow {
+                id: r.id,
+                routine_id: r.routine_id,
+                trigger: r.trigger,
+                started_at: r.started_at,
+                finished_at: r.finished_at,
+                ok: r.ok,
+                summary: r.summary,
+                output: r.output,
+            })
+            .collect();
+        Ok((runs, total))
+    }
+
+    /// The newest run of a routine, if any.
+    pub async fn latest_routine_run(
+        &self,
+        routine_id: i64,
+    ) -> Result<Option<RoutineRunRow>, StoreError> {
+        Ok(self
+            .routine_runs_page(routine_id, 1, 0)
+            .await?
+            .0
+            .into_iter()
+            .next())
+    }
+
+    /// One run of a routine by its run id.
+    pub async fn routine_run(
+        &self,
+        routine_id: i64,
+        run_id: i64,
+    ) -> Result<Option<RoutineRunRow>, StoreError> {
+        let row = sqlx::query!(
+            r#"SELECT id, routine_id, "trigger",
+                      to_char(started_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "started_at!",
+                      to_char(finished_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS finished_at,
+                      ok, summary, output
+               FROM routine_runs WHERE routine_id = $1 AND id = $2"#,
+            routine_id,
+            run_id
+        )
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| RoutineRunRow {
+            id: r.id,
+            routine_id: r.routine_id,
+            trigger: r.trigger,
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            ok: r.ok,
+            summary: r.summary,
+            output: r.output,
+        }))
+    }
+
     pub async fn routine_runs(&self, routine_id: i64) -> Result<Vec<RoutineRunRow>, StoreError> {
         let rows = sqlx::query!(
             r#"SELECT id, routine_id, "trigger",

@@ -7,7 +7,6 @@ import {
   add_comment,
   connect_events,
   fetch_comments,
-  fetch_routine_runs,
   fetch_routines,
   fetch_task,
   run_routine,
@@ -15,7 +14,6 @@ import {
   type Comment,
   type FinishNote,
   type Routine,
-  type RoutineRun,
 } from "../lib.js";
 import { describe_cron } from "./RoutineEditor.js";
 import { toast } from "../ui/Toast.js";
@@ -168,16 +166,14 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
   const routine_id = note.routine_id as number;
   const navigate = useNavigate();
   const [routine, set_routine] = useState<Routine | null | undefined>(undefined);
-  const [runs, set_runs] = useState<RoutineRun[] | null>(null);
+  /// Bumped to reload the run history (newest page).
+  const [runs_key, set_runs_key] = useState(0);
   const [running, set_running] = useState(false);
 
   const load = useCallback(async () => {
-    const [all, rs] = await Promise.all([
-      fetch_routines().catch(() => [] as Routine[]),
-      fetch_routine_runs(routine_id).catch(() => []),
-    ]);
+    const all = await fetch_routines().catch(() => [] as Routine[]);
     set_routine(all.find((r) => r.id === routine_id) ?? null);
-    set_runs(rs);
+    set_runs_key((k) => k + 1);
   }, [routine_id]);
 
   useEffect(() => {
@@ -237,7 +233,7 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
 
       <section className="inbox-activity" aria-labelledby="inbox-runs-h">
         <h3 id="inbox-runs-h">activity</h3>
-        <RoutineRuns routine_id={routine_id} runs={runs} on_changed={() => void load()} />
+        <RoutineRuns routine_id={routine_id} reload_key={runs_key} />
       </section>
     </article>
   );

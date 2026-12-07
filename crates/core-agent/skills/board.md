@@ -1,10 +1,11 @@
-# Task board skill (TOOL: BOARD_LIST, CARD_FIND, CARD_CREATE, CARD_AGENT, CARD_RUN, CARD_ROUTINE, CARD_ROUTINE_CLEAR)
+# Task board skill (TOOL: BOARD_LIST, CARD_FIND, CARD_CREATE, CARD_AGENT, CARD_RUN, ROUTINE_CREATE, ROUTINE_CRON, ROUTINE_AGENT, ROUTINE_DELETE)
 
-- Ids first: call BOARD_LIST (or CARD_FIND) before referencing an existing card — never guess an id.
+- Ids first: call BOARD_LIST (or CARD_FIND) before referencing an existing card or routine — never guess an id.
 - A card is one piece of work; it runs its assigned agent (CARD_AGENT) — no pipelines.
-- Routines are a separate object (recurring automation, listed on the routines page). CARD_ROUTINE <card_id> <cron> creates the routine from the card (name = card title, agent = card agent, instruction = card description), or updates its cron if one already exists. Owner only.
+- Routines are completely separate from cards: recurring automation on the routines page with their own ids. They are never built from a card.
+- ROUTINE_CREATE <cron> <agent> <name> | <instruction> creates one (`default` agent = the default agent from settings). Owner only.
 - Cron is 5-field UTC (`0 */5 * * *` = every 5 hours).
 - CARD_CREATE: title is a short summary (max ~6 words); put research findings, facts and links in the description after ` | `.
-- Modifying an existing card or its routine: do NOT create a new card — find its id via BOARD_LIST, then CARD_ROUTINE / CARD_ROUTINE_CLEAR it.
-- New recurring work: CARD_CREATE → CARD_AGENT → CARD_ROUTINE.
+- Modifying an existing routine: find its routine id via BOARD_LIST, then ROUTINE_CRON / ROUTINE_AGENT / ROUTINE_DELETE it. Card ids never go to ROUTINE_ tools.
+- New one-off work: CARD_CREATE → CARD_AGENT → CARD_RUN. New recurring work: ROUTINE_CREATE (no card).
 - One tool line per turn; wait for each result before the next step.

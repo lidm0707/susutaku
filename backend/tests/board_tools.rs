@@ -107,9 +107,9 @@ fn parses_board_tool_calls() {
         })
     );
     assert_eq!(
-        ToolCall::parse("TOOL: CARD_ROUTINE 7 0 */5 * * *"),
-        Some(ToolCall::CardSchedule {
-            card_id: 7,
+        ToolCall::parse("TOOL: ROUTINE_CRON 7 0 */5 * * *"),
+        Some(ToolCall::RoutineCron {
+            routine_id: 7,
             cron: "0 */5 * * *".into()
         })
     );
@@ -126,19 +126,14 @@ fn parses_board_tool_calls() {
         Some(ToolCall::CardRun { card_id: 7 })
     );
     assert_eq!(
-        ToolCall::parse("TOOL: CARD_ROUTINE_CLEAR 7"),
-        Some(ToolCall::CardRoutineClear { card_id: 7 })
-    );
-    assert_eq!(
-        ToolCall::parse("TOOL: CARD_ROUTINE 7 clear"),
-        Some(ToolCall::CardRoutineClear { card_id: 7 })
-    );
-    assert_eq!(
-        ToolCall::parse("TOOL: CARD_ROUTINE 7 CLEAR"),
-        Some(ToolCall::CardRoutineClear { card_id: 7 })
+        ToolCall::parse("TOOL: ROUTINE_DELETE 7"),
+        Some(ToolCall::RoutineDelete { routine_id: 7 })
     );
     assert_eq!(ToolCall::parse("TOOL: CARD_RUN"), None);
-    assert_eq!(ToolCall::parse("TOOL: CARD_ROUTINE_CLEAR x"), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_DELETE x"), None);
+    // card-built routines are gone: routines are never made from a card
+    assert_eq!(ToolCall::parse("TOOL: CARD_ROUTINE 7 0 */5 * * *"), None);
+    assert_eq!(ToolCall::parse("TOOL: CARD_ROUTINE_CLEAR 7"), None);
     assert_eq!(ToolCall::parse("TOOL: PIPELINE_CREATE nightly"), None);
     assert_eq!(ToolCall::parse("TOOL: CARD_LINK 7 2"), None);
     assert_eq!(
@@ -167,9 +162,9 @@ fn parses_board_tool_calls() {
     );
     assert_eq!(
         ToolCall::parse(
-            "<invoke name=\"card_routine_clear\"><parameter name=\"card_id\">6</parameter></invoke>"
+            "<invoke name=\"routine_delete\"><parameter name=\"routine_id\">6</parameter></invoke>"
         ),
-        Some(ToolCall::CardRoutineClear { card_id: 6 })
+        Some(ToolCall::RoutineDelete { routine_id: 6 })
     );
     assert_eq!(
         ToolCall::parse(
@@ -186,16 +181,53 @@ fn malformed_board_tool_call_is_none() {
     assert_eq!(ToolCall::parse("TOOL: CARD_CREATE oops no number"), None);
     assert_eq!(ToolCall::parse("TOOL: CARD_CREATE 3"), None);
     assert_eq!(ToolCall::parse("TOOL: CARD_CREATE 3  | desc"), None);
-    assert_eq!(ToolCall::parse("TOOL: CARD_ROUTINE 7"), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_CRON 7"), None);
+    // cron needs all five fields before the agent and name
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_CREATE 0 9 * * boss news"), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_CREATE 0 9 * * * boss"), None);
+}
+
+#[test]
+fn routine_create_parses_line_and_xml() {
+    assert_eq!(
+        ToolCall::parse("TOOL: ROUTINE_CREATE 0 */5 * * * researcher rust news | summarize rust news"),
+        Some(ToolCall::RoutineCreate {
+            cron: "0 */5 * * *".into(),
+            agent: "researcher".into(),
+            name: "rust news".into(),
+            instruction: "summarize rust news".into(),
+        })
+    );
+    // no instruction: the name is the instruction
+    assert_eq!(
+        ToolCall::parse("TOOL: ROUTINE_CREATE 0 9 * * 1 default weekly report"),
+        Some(ToolCall::RoutineCreate {
+            cron: "0 9 * * 1".into(),
+            agent: "default".into(),
+            name: "weekly report".into(),
+            instruction: "weekly report".into(),
+        })
+    );
+    assert_eq!(
+        ToolCall::parse(
+            "<invoke name=\"routine_create\"><parameter name=\"cron\">0 * * * *</parameter><parameter name=\"agent\">boss</parameter><parameter name=\"name\">ping</parameter><parameter name=\"instruction\">say hi</parameter></invoke>"
+        ),
+        Some(ToolCall::RoutineCreate {
+            cron: "0 * * * *".into(),
+            agent: "boss".into(),
+            name: "ping".into(),
+            instruction: "say hi".into(),
+        })
+    );
 }
 
 #[test]
 fn parses_xml_invoke_fallback() {
-    let xml = "<invoke name=\"card_routine\">\n<parameter name=\"card_id\">6</parameter>\n<parameter name=\"cron\">0 * * * *</parameter>\n</invoke>";
+    let xml = "<invoke name=\"routine_cron\">\n<parameter name=\"routine_id\">6</parameter>\n<parameter name=\"cron\">0 * * * *</parameter>\n</invoke>";
     assert_eq!(
         ToolCall::parse(xml),
-        Some(ToolCall::CardSchedule {
-            card_id: 6,
+        Some(ToolCall::RoutineCron {
+            routine_id: 6,
             cron: "0 * * * *".into()
         })
     );
@@ -226,7 +258,7 @@ fn parses_xml_invoke_fallback() {
         })
     );
     assert_eq!(
-        ToolCall::parse("<invoke name=\"card_routine\"></invoke>"),
+        ToolCall::parse("<invoke name=\"routine_cron\"></invoke>"),
         None
     );
 }

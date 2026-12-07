@@ -160,9 +160,7 @@ impl BoardOps for RecordingBoard {
             BoardOp::AssignAgent { card_id, agent } => {
                 format!("{MARK_AGENT_ASSIGNED} to card {card_id}: {agent}")
             }
-            BoardOp::SetRoutine { card_id, cron } => {
-                format!("{MARK_CRON_SET} from card {card_id}: `{cron}`")
-            }
+            BoardOp::CreateRoutine { cron, .. } => format!("{MARK_CRON_SET}: `{cron}`"),
             _ => "ok".to_string(),
         };
         self.0.lock().expect("lock").push(req.op);
@@ -284,9 +282,9 @@ async fn work_request_without_tool_opens_card_and_runs_it() {
 }
 
 #[tokio::test]
-async fn scheduled_card_is_not_auto_run() {
-    // engine: create -> agent -> routine -> done (no CARD_RUN) — the card is
-    // on a schedule, so the backend must NOT run it once now.
+async fn routine_turn_is_not_auto_run() {
+    // engine: create -> agent -> routine -> done (no CARD_RUN) — the turn set
+    // up recurring work, so the backend must NOT run the card once now.
     struct RoutineEngine;
     impl Inference for RoutineEngine {
         fn submit(
@@ -303,7 +301,7 @@ async fn scheduled_card_is_not_auto_run() {
                 let text = if saw_cron {
                     "done".to_string()
                 } else if saw_agent {
-                    "TOOL: CARD_ROUTINE 2 0 */5 * * *".to_string()
+                    "TOOL: ROUTINE_CREATE 0 */5 * * * nightly backups | run backups".to_string()
                 } else if saw_card {
                     "TOOL: CARD_AGENT 2 nightly".to_string()
                 } else {
@@ -355,7 +353,7 @@ async fn scheduled_card_is_not_auto_run() {
     );
     let ops = board.0.lock().expect("lock");
     assert_eq!(ops.len(), 3, "create + agent + routine, no run");
-    assert!(matches!(&ops[2], BoardOp::SetRoutine { .. }));
+    assert!(matches!(&ops[2], BoardOp::CreateRoutine { .. }));
 }
 
 #[tokio::test]

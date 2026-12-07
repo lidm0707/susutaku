@@ -4151,13 +4151,16 @@ async fn run_routine_now(
     let req = body.map(|Json(b)| b).unwrap_or_default();
     let reply = match req.reply.filter(|r| !r.trim().is_empty()) {
         Some(text) => {
-            let runs = state.store.routine_runs(id).await.map_err(store_err)?;
-            let previous = req
-                .run_id
-                .and_then(|rid| runs.iter().find(|r| r.id == rid))
-                .or(runs.first())
-                .map(|r| r.output.clone())
-                .unwrap_or_default();
+            let picked = match req.run_id {
+                Some(rid) => state.store.routine_run(id, rid).await.map_err(store_err)?,
+                None => None,
+            };
+            let previous = match picked {
+                Some(r) => Some(r),
+                None => state.store.latest_routine_run(id).await.map_err(store_err)?,
+            }
+            .map(|r| r.output)
+            .unwrap_or_default();
             Some(crate::app::routine_run::RoutineReply { previous_output: previous, text })
         }
         None => None,
@@ -4175,13 +4178,49 @@ async fn run_routine_now(
     Ok(Json(RoutineRunDto::from(row)))
 }
 
+/// Runs per page when the request names no `limit`.
+const ROUTINE_RUNS_PAGE_DEFAULT: i64 = 10;
+/// Largest page a client may ask for.
+const ROUTINE_RUNS_PAGE_MAX: i64 = 100;
+
+#[derive(Debug, Default, serde::Deserialize)]
+struct RoutineRunsQuery {
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+/// One page of a routine's run history, newest first.
+#[derive(serde::Serialize)]
+struct RoutineRunsPage {
+    runs: Vec<RoutineRunDto>,
+    /// All runs of the routine (for the pager).
+    total: i64,
+    limit: i64,
+    offset: i64,
+}
+
 async fn list_routine_runs(
     State(state): State<TaskStore>,
     axum::extract::Path(id): axum::extract::Path<i64>,
+    axum::extract::Query(q): axum::extract::Query<RoutineRunsQuery>,
     _user: AuthUser,
-) -> Result<Json<Vec<RoutineRunDto>>, ApiError> {
-    let rows = state.store.routine_runs(id).await.map_err(store_err)?;
-    Ok(Json(rows.into_iter().map(RoutineRunDto::from).collect()))
+) -> Result<Json<RoutineRunsPage>, ApiError> {
+    let limit = q
+        .limit
+        .unwrap_or(ROUTINE_RUNS_PAGE_DEFAULT)
+        .clamp(1, ROUTINE_RUNS_PAGE_MAX);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let (rows, total) = state
+        .store
+        .routine_runs_page(id, limit, offset)
+        .await
+        .map_err(store_err)?;
+    Ok(Json(RoutineRunsPage {
+        runs: rows.into_iter().map(RoutineRunDto::from).collect(),
+        total,
+        limit,
+        offset,
+    }))
 }
 
 fn validate_routine_cron(expr: &str) -> Result<(), ApiError> {

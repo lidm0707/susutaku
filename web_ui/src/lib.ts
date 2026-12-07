@@ -1474,8 +1474,17 @@ export async function reply_routine(id: number, run_id: number, reply: string): 
   ).json();
 }
 
-export async function fetch_routine_runs(id: number): Promise<RoutineRun[]> {
-  return (await api(`/api/routines/${id}/runs`)).json();
+/// One page of a routine's run history, newest first.
+export interface RoutineRunPage {
+  runs: RoutineRun[];
+  /// All runs of the routine.
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export async function fetch_routine_runs(id: number, limit: number, offset: number): Promise<RoutineRunPage> {
+  return (await api(`/api/routines/${id}/runs?limit=${limit}&offset=${offset}`)).json();
 }
 
 export async function fetch_card_resources(

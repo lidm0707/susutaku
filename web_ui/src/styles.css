@@ -6866,3 +6866,18 @@ section:first-child > .inbox-h {
   line-height: 1.45;
   margin-top: 0.75rem;
 }
+
+/* Routine run history pager (newer / older). */
+.routine-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--muted, #888);
+}
+.routine-pager button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
