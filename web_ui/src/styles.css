@@ -6491,6 +6491,19 @@ section:first-child > .inbox-h {
   border: 0;
   background: #fff;
 }
+/* fit: the page is laid out at a fixed desktop size and scaled to the box */
+.artifact-frame-box {
+  position: relative;
+  overflow: hidden;
+  background: #fff;
+}
+.artifact-frame-box.actual {
+  resize: vertical;
+  min-height: 120px;
+}
+.artifact-frame-box.actual > .artifact-frame {
+  height: 100%;
+}
 .artifact-loading,
 .artifact-error {
   margin: 0;
@@ -6637,6 +6650,8 @@ section:first-child > .inbox-h {
 .inbox-split {
   display: grid;
   grid-template-columns: minmax(15rem, 20rem) 1fr;
+  /* one row pinned to the slideover height, so each pane scrolls on its own */
+  grid-template-rows: minmax(0, 1fr);
   gap: 1.25rem;
   height: 100%;
   min-height: 0;

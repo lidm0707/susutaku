@@ -142,7 +142,7 @@ fn fail(note: &str) -> RoutineRun {
     }
 }
 
-/// Summary preview for storage.
+/// Run output as stored on the run record (capped at `SUMMARY_CHARS`).
 pub fn summarize(run: &RoutineRun) -> String {
     task_rs::routine_summary(&run.output)
 }
