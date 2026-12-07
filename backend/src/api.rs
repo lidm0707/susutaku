@@ -3948,6 +3948,8 @@ struct RoutineRunDto {
     finished_at: Option<String>,
     ok: bool,
     summary: String,
+    /// Full reply of the run.
+    output: String,
 }
 
 impl From<task_rs::RoutineRunRow> for RoutineRunDto {
@@ -3960,6 +3962,7 @@ impl From<task_rs::RoutineRunRow> for RoutineRunDto {
             finished_at: r.finished_at,
             ok: r.ok,
             summary: r.summary,
+            output: r.output,
         }
     }
 }

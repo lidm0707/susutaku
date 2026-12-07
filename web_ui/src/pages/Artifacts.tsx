@@ -124,10 +124,10 @@ export default function Artifacts() {
         ))}
       </section>
 
-      <SlideOver open={open != null} title={open?.name ?? ""} on_close={() => set_open(null)}>
+      <SlideOver open={open != null} title={open?.name ?? ""} on_close={() => set_open(null)} size="half">
         {open && (
           <div className="artifact-detail">
-            <ArtifactView id={open.id} kind={open.kind} name={open.name} caption={open.path} />
+            <ArtifactView id={open.id} kind={open.kind} name={open.name} caption={open.path} fill />
             <dl className="artifact-facts">
               <dt>agent</dt>
               <dd>{open.agent || "—"}</dd>

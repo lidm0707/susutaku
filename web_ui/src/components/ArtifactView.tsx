@@ -73,17 +73,21 @@ export default function ArtifactView({
   kind,
   name,
   caption,
+  fill,
 }: {
   id: number;
   kind: ArtifactKind;
   name: string;
   /// Optional line under the title (agent, source, date…).
   caption?: string;
+  /// Grow to the container's height (slide-over reading view) instead of
+  /// the small inline frame.
+  fill?: boolean;
 }) {
   const { loaded, error } = use_artifact(id, kind);
   const [expanded, set_expanded] = useState(false);
   return (
-    <figure className={`artifact artifact-${kind}`}>
+    <figure className={`artifact artifact-${kind}${fill ? " artifact-fill" : ""}`}>
       <figcaption className="artifact-head">
         <span className="artifact-name" title={name}>{name}</span>
         {caption && <span className="artifact-caption">{caption}</span>}
@@ -100,7 +104,7 @@ export default function ArtifactView({
       </figcaption>
       {error && <p className="artifact-error" role="status">could not load: {error}</p>}
       {!error && !loaded && <p className="artifact-loading">loading…</p>}
-      {loaded && <Body kind={kind} name={name} loaded={loaded} height={INLINE_FRAME_HEIGHT} />}
+      {loaded && <Body kind={kind} name={name} loaded={loaded} height={fill ? "100%" : INLINE_FRAME_HEIGHT} />}
       {loaded && (
         <Modal open={expanded} title={name} on_close={() => set_expanded(false)} wide>
           <div className="artifact-expanded">

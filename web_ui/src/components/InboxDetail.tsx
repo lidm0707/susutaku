@@ -222,7 +222,7 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
                 <Status ok={r.ok} /> <span>{r.trigger}</span>{" "}
                 <time dateTime={r.started_at}>{when(r.started_at)}</time>
               </p>
-              {r.summary && <p className="inbox-comment-body">{r.summary}</p>}
+              {(r.output || r.summary) && <p className="inbox-comment-body">{r.output || r.summary}</p>}
             </li>
           ))}
         </ol>

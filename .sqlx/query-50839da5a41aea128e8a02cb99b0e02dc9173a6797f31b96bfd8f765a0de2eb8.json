@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, routine_id, \"trigger\",\n                      to_char(started_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"started_at!\",\n                      to_char(finished_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_at,\n                      ok, summary\n               FROM routine_runs WHERE routine_id = $1 ORDER BY id DESC",
+  "query": "SELECT id, routine_id, \"trigger\",\n                      to_char(started_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"started_at!\",\n                      to_char(finished_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS finished_at,\n                      ok, summary, output\n               FROM routine_runs WHERE routine_id = $1 ORDER BY id DESC",
   "describe": {
     "columns": [
       {
@@ -37,6 +37,11 @@
         "ordinal": 6,
         "name": "summary",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "output",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -51,8 +56,9 @@
       null,
       null,
       false,
+      false,
       false
     ]
   },
-  "hash": "81a17512af1fab9ae2283590f0f5cd5d4a4feaa88e0d1a7db92811098282c6e7"
+  "hash": "50839da5a41aea128e8a02cb99b0e02dc9173a6797f31b96bfd8f765a0de2eb8"
 }
