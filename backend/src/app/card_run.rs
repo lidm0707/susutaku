@@ -80,6 +80,10 @@ pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do 
 pub const NETWORK_OFF: &str = "NETWORK: this sandbox has NO internet access (the agent's permission rules do not allow `Network`). Do not try to download packages or fetch URLs; work with what is in the work tree.\n";
 pub const NETWORK_ON: &str =
     "NETWORK: this sandbox has internet access (allowed by the agent's `Network` rule).\n";
+/// Where finished media goes: the work tree is scanned after the run and
+/// image/video/HTML files are kept (see `app::artifact`); people view them
+/// on the card and the Artifacts page. Nothing else leaves the sandbox.
+pub const OUTPUT_FILES_HINT: &str = "OUTPUT FILES: save every result file people should see (png/jpg/gif/webp/svg images, mp4/webm videos up to 64 MB, html pages) inside the work tree. After the run they are kept and shown on this card and on the Artifacts page; everything else is deleted with the sandbox. In your final summary name each output file by its path. Never claim a file is in the cloud or behind a link you did not create.\n";
 pub const NOTE_EVIDENCE: &str = "\n\nlast reply:\n";
 pub const NOTE_TRANSCRIPT: &str = "\n\nlast steps:\n";
 pub const TRANSCRIPT_TAIL_MAX: usize = 2000;
@@ -560,6 +564,7 @@ pub fn work_prompt(
     prompt.push_str(TOOL_HINT);
     prompt.push_str(CONTEXT_FILE_HINT);
     prompt.push_str(CARD_MEMORY_HINT);
+    prompt.push_str(OUTPUT_FILES_HINT);
     prompt.push_str(memory);
     prompt.push_str(&mcp_offer(cfg));
     prompt.push_str(if network { NETWORK_ON } else { NETWORK_OFF });

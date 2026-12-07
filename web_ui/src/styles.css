@@ -6488,7 +6488,8 @@ section:first-child > .inbox-h {
 .artifact-download:hover {
   color: #e6e6ea;
 }
-.artifact-image {
+.artifact-image,
+.artifact-video {
   display: block;
   max-width: 100%;
   max-height: 420px;
@@ -6541,13 +6542,15 @@ section:first-child > .inbox-h {
   min-height: 0;
   resize: none;
 }
-.artifact-fill .artifact-image {
+.artifact-fill .artifact-image,
+.artifact-fill .artifact-video {
   max-height: none;
   flex: 1;
   min-height: 0;
   width: 100%;
 }
-.artifact-expanded .artifact-image {
+.artifact-expanded .artifact-image,
+.artifact-expanded .artifact-video {
   max-height: 75vh;
 }
 .chat-artifacts,

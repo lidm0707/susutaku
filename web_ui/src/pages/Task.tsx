@@ -796,7 +796,8 @@ export default function Task() {
   ) as Record<ColumnId, Card[]>;
 
   const visibleColumns = COLUMNS.filter((c) => showDone || c.id !== "done");
-  const listCards = [...cards].sort(
+  // the hide-done toggle applies to both views
+  const listCards = cards.filter((k) => showDone || k.column_id !== "done").sort(
     (a, b) =>
       COLUMNS.findIndex((c) => c.id === a.column_id) -
         COLUMNS.findIndex((c) => c.id === b.column_id) || a.id - b.id
@@ -808,6 +809,7 @@ export default function Task() {
         <h1>task</h1>
         <span className="sub">
           {cards.length} task{cards.length === 1 ? "" : "s"}
+          {!showDone && byColumn.done.length > 0 && ` · ${byColumn.done.length} done hidden`}
         </span>
         <span className="task-view-toggle">
           <button

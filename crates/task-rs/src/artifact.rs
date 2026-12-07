@@ -1,11 +1,13 @@
-//! Artifacts: images and HTML pages an agent produced in chat or a card run,
+//! Artifacts: images, videos and HTML pages an agent produced in chat or a card run,
 //! kept after the work tree is gone so people can view and reuse them.
 //! Pure model — the SQL lives in the backend's postgres adapter.
 
 use serde::Serialize;
 
-/// Largest file kept as an artifact (bytes); bigger files are skipped.
+/// Largest image/HTML file kept as an artifact (bytes); bigger files are skipped.
 pub const ARTIFACT_MAX_BYTES: u64 = 5 * 1024 * 1024;
+/// Largest video file kept as an artifact (bytes).
+pub const ARTIFACT_VIDEO_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Most artifacts one chat turn or card run may store.
 pub const ARTIFACT_MAX_PER_RUN: usize = 16;
 /// Default and maximum page size for listing.
@@ -21,13 +23,16 @@ pub enum ArtifactMedia {
     Webp,
     Svg,
     Html,
+    Mp4,
+    Webm,
 }
 
-/// What the UI does with an artifact: show a picture or run a page.
+/// What the UI does with an artifact: show a picture, play a video or run a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactDisplay {
     Image,
+    Video,
     Html,
 }
 
@@ -35,6 +40,7 @@ impl ArtifactDisplay {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Image => "image",
+            Self::Video => "video",
             Self::Html => "html",
         }
     }
@@ -54,7 +60,17 @@ impl ArtifactMedia {
             "webp" => Some(Self::Webp),
             "svg" => Some(Self::Svg),
             "html" | "htm" => Some(Self::Html),
+            "mp4" | "m4v" => Some(Self::Mp4),
+            "webm" => Some(Self::Webm),
             _ => None,
+        }
+    }
+
+    /// Largest file of this media kept as an artifact (bytes).
+    pub fn max_bytes(self) -> u64 {
+        match self.display() {
+            ArtifactDisplay::Video => ARTIFACT_VIDEO_MAX_BYTES,
+            ArtifactDisplay::Image | ArtifactDisplay::Html => ARTIFACT_MAX_BYTES,
         }
     }
 
@@ -66,12 +82,15 @@ impl ArtifactMedia {
             Self::Webp => "image/webp",
             Self::Svg => "image/svg+xml",
             Self::Html => "text/html; charset=utf-8",
+            Self::Mp4 => "video/mp4",
+            Self::Webm => "video/webm",
         }
     }
 
     pub fn display(self) -> ArtifactDisplay {
         match self {
             Self::Html => ArtifactDisplay::Html,
+            Self::Mp4 | Self::Webm => ArtifactDisplay::Video,
             Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Svg => ArtifactDisplay::Image,
         }
     }
@@ -114,7 +133,7 @@ pub struct ArtifactNew {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ArtifactRow {
     pub id: i64,
-    /// "image" | "html" — see [`ArtifactDisplay`].
+    /// "image" | "video" | "html" — see [`ArtifactDisplay`].
     pub kind: String,
     pub name: String,
     pub path: String,

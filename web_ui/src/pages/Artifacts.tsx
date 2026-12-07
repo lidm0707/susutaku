@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Code2, Image, KanbanSquare, MessageSquareText, Sparkles, Trash2 } from "lucide-react";
+import { Clapperboard, Code2, Image, KanbanSquare, MessageSquareText, Sparkles, Trash2 } from "lucide-react";
 import {
   PARAM_CARD,
   PARAM_PROJECT,
@@ -23,6 +23,7 @@ const KIND_FILTERS: { id: KindFilter; label: string }[] = [
   { id: "any", label: "all" },
   { id: "html", label: "pages" },
   { id: "image", label: "images" },
+  { id: "video", label: "videos" },
 ];
 
 function fmt_size(bytes: number): string {
@@ -32,10 +33,17 @@ function fmt_size(bytes: number): string {
 }
 
 function KindIcon({ kind }: { kind: ArtifactKind }) {
-  return kind === "html" ? <Code2 size={14} aria-label="page" /> : <Image size={14} aria-label="image" />;
+  switch (kind) {
+    case "html":
+      return <Code2 size={14} aria-label="page" />;
+    case "video":
+      return <Clapperboard size={14} aria-label="video" />;
+    case "image":
+      return <Image size={14} aria-label="image" />;
+  }
 }
 
-/// Everything agents produced (images + HTML pages), newest first.
+/// Everything agents produced (images, videos + HTML pages), newest first.
 /// Pick one to view it live, download it, or jump to the card it came from.
 export default function Artifacts() {
   const navigate = useNavigate();

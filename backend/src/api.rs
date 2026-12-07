@@ -3764,7 +3764,7 @@ async fn read_all_notifications(
 #[derive(Serialize, utoipa::ToSchema)]
 struct ArtifactRowDto {
     id: i64,
-    /// "image" | "html"
+    /// "image" | "video" | "html"
     kind: String,
     name: String,
     /// Path inside the work tree it came from.

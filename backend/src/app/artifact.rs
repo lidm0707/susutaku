@@ -1,10 +1,10 @@
-//! Keep images and HTML pages an agent made, before its work tree is gone.
+//! Keep images, videos and HTML pages an agent made, before its work tree is gone.
 //! Shared by chat turns (tool artifacts) and card runs (work tree scan).
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use task_rs::{ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN, ArtifactMedia, ArtifactNew, ArtifactSource};
+use task_rs::{ARTIFACT_MAX_PER_RUN, ArtifactMedia, ArtifactNew, ArtifactSource};
 
 /// Directories never scanned for artifacts (deps, VCS, private notes).
 const SKIP_DIRS: [&str; 6] = [".git", "node_modules", "target", ".mem", ".venv", "__pycache__"];
@@ -21,7 +21,7 @@ pub struct ArtifactOrigin {
 }
 
 /// Read `rel` under `root` as an artifact. `None` when it is not an
-/// image/HTML file, is too big, is a symlink, or escapes the root.
+/// image/video/HTML file, is too big, is a symlink, or escapes the root.
 pub fn read_artifact(
     root: &Path,
     rel: &str,
@@ -31,7 +31,7 @@ pub fn read_artifact(
     let media = ArtifactMedia::from_path(rel)?;
     let full = root.join(rel);
     let meta = std::fs::symlink_metadata(&full).ok()?;
-    if !meta.is_file() || meta.len() > ARTIFACT_MAX_BYTES {
+    if !meta.is_file() || meta.len() > media.max_bytes() {
         return None;
     }
     let canon_root = root.canonicalize().ok()?;
