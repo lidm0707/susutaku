@@ -44,6 +44,7 @@ export default function Routines() {
   const [webhookSet, setWebhookSet] = useState<boolean | null>(null);
   const [webhookUrl, setWebhookUrl] = useState("");
   const [webhookEdit, setWebhookEdit] = useState(false);
+  const [webhookOpen, setWebhookOpen] = useState(false);
 
   async function save_webhook() {
     const url = webhookUrl.trim();
@@ -53,6 +54,7 @@ export default function Routines() {
       setWebhookSet(res.webhook_set);
       setWebhookUrl("");
       setWebhookEdit(false);
+      setWebhookOpen(false);
       toast("discord webhook saved", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -138,6 +140,12 @@ export default function Routines() {
       <header>
         <h1>routines</h1>
         <span className="sub">{(routines ?? []).length} routine{(routines ?? []).length === 1 ? "" : "s"}</span>
+        <Button
+          onClick={() => setWebhookOpen(true)}
+          title={webhookSet ? "discord webhook is set — click to replace" : "set the discord webhook routines post to"}
+        >
+          <BellRing size={14} /> discord: {webhookSet ? "set" : "not set"}
+        </Button>
         <Button onClick={() => setDraft({ ...EMPTY })}>
           <Plus size={14} /> new routine
         </Button>
@@ -341,6 +349,34 @@ export default function Routines() {
               {draft?.id == null ? "create routine" : "save changes"}
             </Button>
           </footer>
+        </form>
+      </Modal>
+
+      <Modal open={webhookOpen} title="discord webhook" on_close={() => setWebhookOpen(false)}>
+        <form
+          className="modal-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void save_webhook();
+          }}
+        >
+          <p className="cron-preview">
+            {webhookSet
+              ? "a webhook is set — every routine with “notify discord” posts there. paste a new url to replace it."
+              : "no webhook yet — paste a Discord channel webhook url (channel settings → integrations → webhooks)."}
+          </p>
+          <input
+            autoFocus
+            type="password"
+            autoComplete="off"
+            value={webhookUrl}
+            onChange={(e) => setWebhookUrl(e.target.value)}
+            placeholder="https://discord.com/api/webhooks/…"
+            aria-label="discord webhook url"
+          />
+          <button type="submit" disabled={!webhookUrl.trim()}>
+            save
+          </button>
         </form>
       </Modal>
 
