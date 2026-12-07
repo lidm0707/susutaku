@@ -12,7 +12,10 @@ use std::time::Duration;
 
 pub(crate) const MAX_OUTPUT_BYTES: usize = 1 << 20;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
-const DEFAULT_MAX_PROCESSES: u64 = 64;
+/// `ulimit -u` counts every thread of the sandbox uid, and media tools
+/// (ffmpeg, python, node) start dozens each — 64 failed with `fork: Resource
+/// temporarily unavailable`. Matches the codex sandbox cap.
+const DEFAULT_MAX_PROCESSES: u64 = 512;
 const MIB: u64 = 1024 * 1024;
 const KIB: u64 = 1024;
 /// Per-process data segment (heap + private writable mappings; RLIMIT_DATA).
@@ -25,8 +28,8 @@ pub const DEFAULT_MAX_CPU_SECONDS: u64 = 600;
 pub const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 1024 * MIB;
 /// Whole work tree size, checked after every command.
 pub const DEFAULT_MAX_WORK_TREE_BYTES: u64 = 4096 * MIB;
-/// Open file descriptors per process.
-const NOFILE: u64 = 64;
+/// Open file descriptors per process (media encoders open many).
+const NOFILE: u64 = 1024;
 /// Stack size per process (KiB).
 const STACK_KB: u64 = 8 * 1024;
 

@@ -46,7 +46,7 @@ pub use permission::{
     Verdict,
 };
 pub use artifact::{
-    ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN,
+    ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN, ARTIFACT_VIDEO_MAX_BYTES,
     ArtifactDisplay, ArtifactFilter, ArtifactMedia, ArtifactNew, ArtifactRow, ArtifactSource,
 };
 pub use resource::{ResourceRow, UpsertResource};

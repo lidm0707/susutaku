@@ -48,6 +48,10 @@ pub const CLASSIFY_MAX_TOKENS: usize = 8;
 pub const CLASSIFY_YES: &str = "YES";
 pub const CLASSIFY_PROMPT: &str = "You are a strict YES/NO classifier. USER MESSAGE:\n";
 pub const CLASSIFY_QUESTION: &str = "\n\nDoes the user ask to do, build, change, fix, or create work (an action for the agent), or only ask a question / discuss? Answer with exactly one word: YES (action) or NO (question).";
+/// First-line openings of a pasted system/persona prompt (lowercased). A
+/// message like that is a prompt, not a task, so it never becomes an auto card.
+const SYSTEM_PROMPT_MARKERS: [&str; 6] =
+    ["# system", "## system", "system:", "<system", "[system", "you are a helpful"];
 const CARD_ID_PREFIX: &str = "card ";
 const AUTO_TITLE_FALLBACK: &str = "task";
 const AUTO_REPLY_OPEN: &str = "opened ";
@@ -424,6 +428,10 @@ impl ChatUseCase {
         if reply.text.contains(INTERRUPTED_NOTE) {
             return None;
         }
+        // a pasted system/persona prompt is not a task
+        if looks_like_system_prompt(&cmd.message) {
+            return None;
+        }
         // The fallback acts for the agent (create, assign, run): it only
         // happens when the agent's policy lets every step run unasked.
         let steps = [
@@ -747,6 +755,16 @@ impl ChatUseCase {
             Err(e) => format!("error: {e}"),
         }
     }
+}
+
+/// True when the message opens like a pasted system prompt (`# System …`,
+/// `System: …`, `<system>` …) rather than a request.
+pub fn looks_like_system_prompt(message: &str) -> bool {
+    let Some(first) = message.lines().map(str::trim).find(|l| !l.is_empty()) else {
+        return false;
+    };
+    let first = first.to_lowercase();
+    SYSTEM_PROMPT_MARKERS.iter().any(|m| first.starts_with(m))
 }
 
 /// First words of the message, capped — the auto-card title.

@@ -1862,9 +1862,9 @@ export async function fetch_agent_session_context(id: number): Promise<string> {
   return (await api(`/api/agent-sessions/${id}/context`, {}, true)).text();
 }
 
-// ── Artifacts: images + HTML pages agents produced (chat + card runs) ──
+// ── Artifacts: images, videos + HTML pages agents produced (chat + card runs) ──
 
-export type ArtifactKind = "image" | "html";
+export type ArtifactKind = "image" | "video" | "html";
 
 export interface ArtifactItem {
   id: number;
@@ -1909,10 +1909,13 @@ export async function delete_artifact(id: number): Promise<void> {
 }
 
 const HTML_EXT_RE = /\.html?$/i;
+const VIDEO_EXT_RE = /\.(mp4|m4v|webm)$/i;
 
 /// Display kind of a chat tool artifact (the trace only knows its path).
 export function artifact_kind_of(path: string): ArtifactKind {
-  return HTML_EXT_RE.test(path) ? "html" : "image";
+  if (HTML_EXT_RE.test(path)) return "html";
+  if (VIDEO_EXT_RE.test(path)) return "video";
+  return "image";
 }
 
 /// Tool artifacts that were kept (have an id), in order, without repeats.

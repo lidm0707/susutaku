@@ -30,3 +30,15 @@ fn page_size_is_clamped() {
     assert_eq!(f(Some(10_000)).page_size(), ARTIFACT_LIST_MAX);
     assert!(f(None).page_size() > 0);
 }
+
+#[test]
+fn videos_are_artifacts_with_a_bigger_cap() {
+    use task_rs::{ARTIFACT_MAX_BYTES, ARTIFACT_VIDEO_MAX_BYTES};
+    assert_eq!(ArtifactMedia::from_path("out/clip.MP4"), Some(ArtifactMedia::Mp4));
+    assert_eq!(ArtifactMedia::from_path("a.webm"), Some(ArtifactMedia::Webm));
+    assert_eq!(ArtifactMedia::Mp4.display(), ArtifactDisplay::Video);
+    assert_eq!(ArtifactDisplay::Video.as_str(), "video");
+    assert_eq!(ArtifactMedia::Webm.mime(), "video/webm");
+    assert_eq!(ArtifactMedia::Mp4.max_bytes(), ARTIFACT_VIDEO_MAX_BYTES);
+    assert_eq!(ArtifactMedia::Png.max_bytes(), ARTIFACT_MAX_BYTES);
+}

@@ -1,6 +1,6 @@
 //! Sandbox resource limits, persisted in `setting.json` under `sandbox`:
 //! `{"max_memory_mb":2048,"max_cpu_seconds":600,"max_file_size_mb":1024,
-//!   "max_work_tree_mb":4096,"max_processes":64}`.
+//!   "max_work_tree_mb":4096,"max_processes":512}`.
 //! A missing field keeps the built-in default; `0` means unlimited
 //! (`max_processes` cannot be unlimited). Applied process-wide through
 //! `SandboxLimits::set_defaults`, so a save takes effect on the next command.

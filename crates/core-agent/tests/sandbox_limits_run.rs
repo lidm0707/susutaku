@@ -41,7 +41,7 @@ fn fork_bomb_is_capped() {
     let limits = SandboxLimits::builtin();
     let out = run(
         &sb,
-        "for i in $(seq 200); do sleep 3 & done 2>/dev/null; echo running=$(jobs -r | wc -l)",
+        "for i in $(seq 700); do sleep 3 & done 2>/dev/null; echo running=$(jobs -r | wc -l)",
         &limits,
     );
     let text = out.unwrap_or_else(|e| e);

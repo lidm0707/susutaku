@@ -125,10 +125,13 @@ function Body({
   if (kind === "image") {
     return <img className="artifact-image" src={loaded.url} alt={name} />;
   }
+  if (kind === "video") {
+    return <video className="artifact-video" src={loaded.url} controls preload="metadata" aria-label={name} />;
+  }
   return <HtmlFrame name={name} html={loaded.html ?? ""} mode={mode} height={height} />;
 }
 
-/// One artifact, live: images inline, HTML pages running in a sandboxed
+/// One artifact, live: images inline, videos playable, HTML pages running in a sandboxed
 /// frame. Expand opens a large view; download saves the original file.
 export default function ArtifactView({
   id,
