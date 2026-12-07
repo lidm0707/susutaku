@@ -84,8 +84,16 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "envvars", label: "env vars" },
 ];
 
+/// `?tab=<id>` opens a tab directly (e.g. routines → alerts).
+export const SETTINGS_TAB_PARAM = "tab";
+
+function initial_tab(): Tab {
+  const want = new URLSearchParams(window.location.search).get(SETTINGS_TAB_PARAM);
+  return TABS.find((t) => t.id === want)?.id ?? "client";
+}
+
 export default function Settings() {
-  const [tab, setTab] = useState<Tab>("client");
+  const [tab, setTab] = useState<Tab>(initial_tab);
 
   return (
     <main className="chat settings-page">

@@ -13,8 +13,9 @@ import {
   type RoutineInput,
   type RoutineRun,
   fetch_alert_settings,
-  save_alert_settings,
 } from "../lib.js";
+import { useNavigate } from "react-router-dom";
+import { SETTINGS_TAB_PARAM } from "./Settings.js";
 import { Modal, SlideOver } from "../ui/Overlay.js";
 import { Button, IconButton } from "../ui/controls.js";
 import { toast } from "../ui/Toast.js";
@@ -34,6 +35,7 @@ const EMPTY: Draft = {
 };
 
 export default function Routines() {
+  const navigate = useNavigate();
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
@@ -42,25 +44,6 @@ export default function Routines() {
   const [runningId, setRunningId] = useState<number | null>(null);
   /// Whether Settings → alerts has a Discord webhook; null = unknown.
   const [webhookSet, setWebhookSet] = useState<boolean | null>(null);
-  const [webhookUrl, setWebhookUrl] = useState("");
-  const [webhookEdit, setWebhookEdit] = useState(false);
-  const [webhookOpen, setWebhookOpen] = useState(false);
-
-  async function save_webhook() {
-    const url = webhookUrl.trim();
-    if (!url) return;
-    try {
-      const res = await save_alert_settings(url);
-      setWebhookSet(res.webhook_set);
-      setWebhookUrl("");
-      setWebhookEdit(false);
-      setWebhookOpen(false);
-      toast("discord webhook saved", "success");
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   const refresh = useCallback(async () => {
     setRoutines(await fetch_routines().catch(() => null));
   }, []);
@@ -141,7 +124,7 @@ export default function Routines() {
         <h1>routines</h1>
         <span className="sub">{(routines ?? []).length} routine{(routines ?? []).length === 1 ? "" : "s"}</span>
         <Button
-          onClick={() => setWebhookOpen(true)}
+          onClick={() => navigate(`/settings?${SETTINGS_TAB_PARAM}=alerts`)}
           title={webhookSet ? "discord webhook is set — click to replace" : "set the discord webhook routines post to"}
         >
           <BellRing size={14} /> discord: {webhookSet ? "set" : "not set"}
@@ -293,35 +276,13 @@ export default function Routines() {
 
           {draft?.discord_notify && (
             <div className="routine-field">
-              <label htmlFor="routine-webhook">discord webhook</label>
-              {webhookSet && !webhookEdit ? (
-                <p className="cron-preview">
-                  webhook set (shared by all routines) ·{" "}
-                  <button type="button" className="link-btn" onClick={() => setWebhookEdit(true)}>
-                    replace
-                  </button>
-                </p>
-              ) : (
-                <div className="routine-webhook-row">
-                  <input
-                    id="routine-webhook"
-                    type="password"
-                    autoComplete="off"
-                    value={webhookUrl}
-                    onChange={(e) => setWebhookUrl(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        void save_webhook();
-                      }
-                    }}
-                    placeholder="https://discord.com/api/webhooks/…"
-                  />
-                  <Button type="button" onClick={() => void save_webhook()} disabled={!webhookUrl.trim()}>
-                    save webhook
-                  </Button>
-                </div>
-              )}
+              <label>discord webhook</label>
+              <p className="cron-preview">
+                {webhookSet ? "webhook set (shared by all routines)" : "no webhook yet"} ·{" "}
+                <button type="button" className="link-btn" onClick={() => navigate(`/settings?${SETTINGS_TAB_PARAM}=alerts`)}>
+                  {webhookSet ? "change in settings" : "set it in settings → alerts"}
+                </button>
+              </p>
             </div>
           )}
 
@@ -349,34 +310,6 @@ export default function Routines() {
               {draft?.id == null ? "create routine" : "save changes"}
             </Button>
           </footer>
-        </form>
-      </Modal>
-
-      <Modal open={webhookOpen} title="discord webhook" on_close={() => setWebhookOpen(false)}>
-        <form
-          className="modal-form"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save_webhook();
-          }}
-        >
-          <p className="cron-preview">
-            {webhookSet
-              ? "a webhook is set — every routine with “notify discord” posts there. paste a new url to replace it."
-              : "no webhook yet — paste a Discord channel webhook url (channel settings → integrations → webhooks)."}
-          </p>
-          <input
-            autoFocus
-            type="password"
-            autoComplete="off"
-            value={webhookUrl}
-            onChange={(e) => setWebhookUrl(e.target.value)}
-            placeholder="https://discord.com/api/webhooks/…"
-            aria-label="discord webhook url"
-          />
-          <button type="submit" disabled={!webhookUrl.trim()}>
-            save
-          </button>
         </form>
       </Modal>
 
