@@ -8,5 +8,7 @@ use backend::domain::service::prompt::BOARD_TOOL_INSTRUCTION;
 fn board_instruction_covers_modify_existing_card_flow() {
     assert!(BOARD_TOOL_INSTRUCTION.contains("BOARD_LIST"));
     assert!(BOARD_TOOL_INSTRUCTION.contains("do NOT create anything"));
-    assert!(BOARD_TOOL_INSTRUCTION.contains("CARD_ROUTINE"));
+    assert!(BOARD_TOOL_INSTRUCTION.contains("ROUTINE_CREATE"));
+    // routines are separate: no card-built routine tools any more
+    assert!(!BOARD_TOOL_INSTRUCTION.contains("CARD_ROUTINE"));
 }

@@ -134,140 +134,102 @@ async fn user_token(store: &Store, tag: &str, role: Role) -> String {
         .expect("token")
 }
 
-/// `TOOL: CARD_ROUTINE` must create a real routine (the scheduler and the
-/// routines page read the `routines` table), not a legacy card cron.
+/// ROUTINE_CREATE makes a standalone routine (the scheduler and the routines
+/// page read the `routines` table); ROUTINE_CRON / ROUTINE_AGENT /
+/// ROUTINE_DELETE change it by its own id. Owner only.
 #[tokio::test]
-async fn board_service_card_routine_creates_real_routine() {
+async fn board_service_routine_tools_manage_standalone_routines() {
     let store = Arc::new(Store::connect(Store::default_url()).await.expect("connect"));
     let owner = user_token(&store, "routine_owner", Role::Owner).await;
     let editor = user_token(&store, "routine_editor", Role::Editor).await;
     let board = BoardService::new(Arc::clone(&store), None, None, None);
-
-    let title = unique_name("routine-card");
-    let card = board
-        .exec(req(
-            &owner,
-            BoardOp::CreateCard {
-                project_id: 1,
-                title: title.clone(),
-                description: Some("study plan".to_string()),
-            },
-        ))
-        .await
-        .expect("create card");
-    let card_id: i64 = card
-        .split_whitespace()
-        .find_map(|t| t.trim_end_matches(':').parse().ok())
-        .expect("card id in reply");
+    let name = unique_name("routine");
     let agent = unique_name(AGENT_NAME);
+    let create = |cron: &str| BoardOp::CreateRoutine {
+        name: name.clone(),
+        cron: cron.to_string(),
+        agent: agent.clone(),
+        instruction: "study plan".to_string(),
+    };
+
+    // Editors may not manage routines; a bad cron is refused.
+    let denied = board.exec(req(&editor, create(CRON_DAILY))).await;
+    assert!(matches!(&denied, Err(e) if e.contains("owner")), "{denied:?}");
+    assert!(board.exec(req(&owner, create("nope"))).await.is_err());
+
+    let ok = board
+        .exec(req(&owner, create(CRON_DAILY)))
+        .await
+        .expect("create routine");
+    assert!(ok.contains("created"), "{ok}");
+    let find = |store: Arc<Store>, name: String| async move {
+        store
+            .list_routines()
+            .await
+            .expect("list")
+            .into_iter()
+            .find(|r| r.name == name)
+    };
+    let r = find(Arc::clone(&store), name.clone()).await.expect("routine");
+    assert_eq!(r.cron, CRON_DAILY);
+    assert_eq!(r.agent, agent);
+    assert_eq!(r.instruction, "study plan");
+    assert!(r.enabled);
+
+    // Cron change by routine id keeps the rest (a disabled routine stays off).
+    let draft = task_rs::RoutineDraft {
+        name: r.name.clone(),
+        cron: r.cron.clone(),
+        agent: r.agent.clone(),
+        instruction: r.instruction.clone(),
+        enabled: false,
+        discord_notify: r.discord_notify,
+        discord_mention: r.discord_mention.clone(),
+    };
+    store.update_routine(r.id, &draft).await.expect("disable");
     board
         .exec(req(
             &owner,
-            BoardOp::AssignAgent {
-                card_id,
-                agent: agent.clone(),
-            },
-        ))
-        .await
-        .expect("assign agent");
-
-    // Editors may not manage routines.
-    let denied = board
-        .exec(req(
-            &editor,
-            BoardOp::SetRoutine {
-                card_id,
-                cron: CRON_DAILY.to_string(),
-            },
-        ))
-        .await;
-    assert!(matches!(&denied, Err(e) if e.contains("owner")), "{denied:?}");
-
-    // Bad cron is refused.
-    assert!(
-        board
-            .exec(req(
-                &owner,
-                BoardOp::SetRoutine {
-                    card_id,
-                    cron: "nope".to_string()
-                }
-            ))
-            .await
-            .is_err()
-    );
-
-    let ok = board
-        .exec(req(
-            &owner,
-            BoardOp::SetRoutine {
-                card_id,
-                cron: CRON_DAILY.to_string(),
-            },
-        ))
-        .await
-        .expect("set routine");
-    assert!(ok.contains("created"), "{ok}");
-    let named: Vec<_> = store
-        .list_routines()
-        .await
-        .expect("list")
-        .into_iter()
-        .filter(|r| r.name == title)
-        .collect();
-    assert_eq!(named.len(), 1);
-    assert_eq!(named[0].cron, CRON_DAILY);
-    assert_eq!(named[0].agent, agent);
-    assert_eq!(named[0].instruction, "study plan");
-    assert!(named[0].enabled);
-
-    // Second call updates the cron instead of duplicating.
-    let ok = board
-        .exec(req(
-            &owner,
-            BoardOp::SetRoutine {
-                card_id,
+            BoardOp::SetRoutineCron {
+                routine_id: r.id,
                 cron: CRON_HOURLY.to_string(),
             },
         ))
         .await
-        .expect("update routine");
-    assert!(ok.contains("updated"), "{ok}");
-    let named: Vec<_> = store
-        .list_routines()
-        .await
-        .expect("list")
-        .into_iter()
-        .filter(|r| r.name == title)
-        .collect();
-    assert_eq!(named.len(), 1);
-    assert_eq!(named[0].cron, CRON_HOURLY);
+        .expect("cron");
+    let after = find(Arc::clone(&store), name.clone()).await.expect("routine");
+    assert_eq!(after.cron, CRON_HOURLY);
+    assert!(!after.enabled);
+    assert_eq!(after.agent, agent);
 
-    // Clear deletes it; the card stays.
+    // Agent `default` clears it (the saved default agent runs it).
+    board
+        .exec(req(
+            &owner,
+            BoardOp::SetRoutineAgent {
+                routine_id: r.id,
+                agent: "default".to_string(),
+            },
+        ))
+        .await
+        .expect("agent");
+    assert_eq!(find(Arc::clone(&store), name.clone()).await.expect("routine").agent, "");
+
     let ok = board
-        .exec(req(&owner, BoardOp::ClearRoutine { card_id }))
+        .exec(req(&owner, BoardOp::DeleteRoutine { routine_id: r.id }))
         .await
-        .expect("clear routine");
+        .expect("delete");
     assert!(ok.contains("deleted"), "{ok}");
-    assert!(
-        !store
-            .list_routines()
-            .await
-            .expect("list")
-            .iter()
-            .any(|r| r.name == title)
-    );
-    assert!(store.get(card_id).await.expect("get").is_some());
+    assert!(find(Arc::clone(&store), name.clone()).await.is_none());
 
-    store.remove(card_id).await.expect("cleanup card");
     store.logout(&owner).await.expect("logout");
     store.logout(&editor).await.expect("logout");
 }
 
-/// CARD_AGENT moves the routine built from the card along; ROUTINE_AGENT
-/// changes a routine by its own id; a re-sync keeps a disabled routine off.
+/// CARD_AGENT only touches the card — a routine with the card's name is a
+/// separate object and keeps its agent. ROUTINE_AGENT works by routine id.
 #[tokio::test]
-async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
+async fn card_agent_leaves_routines_alone_and_routine_agent_sets_by_id() {
     let store = Arc::new(Store::connect(Store::default_url()).await.expect("connect"));
     let owner = user_token(&store, "sync_owner", Role::Owner).await;
     let editor = user_token(&store, "sync_editor", Role::Editor).await;
@@ -293,19 +255,11 @@ async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
     board
         .exec(req(
             &owner,
-            BoardOp::AssignAgent {
-                card_id,
-                agent: first.clone(),
-            },
-        ))
-        .await
-        .expect("assign");
-    board
-        .exec(req(
-            &owner,
-            BoardOp::SetRoutine {
-                card_id,
+            BoardOp::CreateRoutine {
+                name: title.clone(),
                 cron: CRON_DAILY.to_string(),
+                agent: first.clone(),
+                instruction: "same name as the card".to_string(),
             },
         ))
         .await
@@ -320,7 +274,6 @@ async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
             .expect("routine")
     };
 
-    // Owner reassigns the card → routine follows.
     let boss = unique_name("boss");
     let ok = board
         .exec(req(
@@ -331,24 +284,9 @@ async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
             },
         ))
         .await
-        .expect("reassign");
-    assert!(ok.contains("now runs agent"), "{ok}");
-    assert_eq!(routine(Arc::clone(&store), title.clone()).await.agent, boss);
-
-    // Editor reassigns the card → routine stays, reply says why.
-    let other = unique_name("other");
-    let ok = board
-        .exec(req(
-            &editor,
-            BoardOp::AssignAgent {
-                card_id,
-                agent: other.clone(),
-            },
-        ))
-        .await
-        .expect("editor reassign");
-    assert!(ok.contains("owner role required"), "{ok}");
-    assert_eq!(routine(Arc::clone(&store), title.clone()).await.agent, boss);
+        .expect("assign");
+    assert!(!ok.contains("routine"), "{ok}");
+    assert_eq!(routine(Arc::clone(&store), title.clone()).await.agent, first);
 
     // ROUTINE_AGENT by routine id: owner only; unknown id explains itself.
     let r = routine(Arc::clone(&store), title.clone()).await;
@@ -357,7 +295,7 @@ async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
             &editor,
             BoardOp::SetRoutineAgent {
                 routine_id: r.id,
-                agent: first.clone(),
+                agent: boss.clone(),
             },
         ))
         .await;
@@ -370,7 +308,7 @@ async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
             &owner,
             BoardOp::SetRoutineAgent {
                 routine_id: i64::MAX,
-                agent: first.clone(),
+                agent: boss.clone(),
             },
         ))
         .await;
@@ -383,46 +321,18 @@ async fn card_agent_syncs_routine_and_routine_agent_sets_by_id() {
             &owner,
             BoardOp::SetRoutineAgent {
                 routine_id: r.id,
-                agent: first.clone(),
+                agent: boss.clone(),
             },
         ))
         .await
         .expect("routine agent");
-    assert_eq!(
-        routine(Arc::clone(&store), title.clone()).await.agent,
-        first
-    );
-
-    // A disabled routine stays disabled when re-synced from its card.
-    let draft = task_rs::RoutineDraft {
-        name: r.name.clone(),
-        cron: r.cron.clone(),
-        agent: first.clone(),
-        instruction: r.instruction.clone(),
-        enabled: false,
-        discord_notify: r.discord_notify,
-        discord_mention: r.discord_mention.clone(),
-    };
-    store.update_routine(r.id, &draft).await.expect("disable");
-    board
-        .exec(req(
-            &owner,
-            BoardOp::SetRoutine {
-                card_id,
-                cron: CRON_HOURLY.to_string(),
-            },
-        ))
-        .await
-        .expect("re-sync");
-    let after = routine(Arc::clone(&store), title.clone()).await;
-    assert!(!after.enabled);
-    assert_eq!(
-        after.agent, other,
-        "re-sync copies the card's current agent"
-    );
+    assert_eq!(routine(Arc::clone(&store), title.clone()).await.agent, boss);
 
     board
-        .exec(req(&owner, BoardOp::ClearRoutine { card_id }))
+        .exec(req(&owner, BoardOp::DeleteRoutine { routine_id: r.id }))
         .await
-        .expect("clean up");
+        .expect("clean up routine");
+    store.remove(card_id).await.expect("clean up card");
+    store.logout(&owner).await.expect("logout");
+    store.logout(&editor).await.expect("logout");
 }

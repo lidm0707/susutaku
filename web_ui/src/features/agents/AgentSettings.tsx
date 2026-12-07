@@ -181,7 +181,7 @@ const PROBE_PLACEHOLDER: Record<(typeof PROBE_TOOLS)[number], string> = {
   Search: "rust async runtime",
   Board: "BOARD_LIST",
   Card: "CARD_RUN",
-  Routine: "CARD_ROUTINE",
+  Routine: "ROUTINE_CREATE",
   Agent: "builder",
   Network: "(no input)",
   Mcp: "gmail:send_email",

@@ -4,14 +4,12 @@ import {
   create_routine,
   delete_routine,
   fetch_agents,
-  fetch_routine_runs,
   fetch_routines,
   run_routine,
   update_routine,
   type Agent,
   type Routine,
   type RoutineInput,
-  type RoutineRun,
   fetch_alert_settings,
 } from "../lib.js";
 import { useNavigate } from "react-router-dom";
@@ -41,7 +39,8 @@ export default function Routines() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [runsFor, setRunsFor] = useState<Routine | null>(null);
-  const [runs, setRuns] = useState<RoutineRun[] | null>(null);
+  /// Bumped to reload the open routine's run history.
+  const [runsKey, setRunsKey] = useState(0);
   const [runningId, setRunningId] = useState<number | null>(null);
   /// Whether Settings → alerts has a Discord webhook; null = unknown.
   const [webhookSet, setWebhookSet] = useState<boolean | null>(null);
@@ -109,15 +108,9 @@ export default function Routines() {
     }
   }
 
-  /// Open (or refresh, keeping the list on screen) a routine's detail.
-  async function open_runs(r: Routine, refresh = false) {
+  /// Open a routine's detail (its run history loads page by page).
+  function open_runs(r: Routine) {
     setRunsFor(r);
-    if (!refresh) setRuns(null);
-    try {
-      setRuns(await fetch_routine_runs(r.id));
-    } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
-    }
   }
 
   return (
@@ -142,7 +135,7 @@ export default function Routines() {
             <CalendarClock size={28} />
             <p className="routine-empty-title">no routines yet</p>
             <p className="routine-empty-hint">
-              routines are recurring automation on a cron schedule — they never touch the task board
+              routines are recurring automation on a cron schedule — separate from task cards, they never touch the board
             </p>
           </div>
         )}
@@ -234,7 +227,7 @@ export default function Routines() {
               value={draft?.agent ?? ""}
               onChange={(e) => setDraft((d) => (d ? { ...d, agent: e.target.value } : d))}
             >
-              <option value="">(default engine)</option>
+              <option value="">(default agent — settings)</option>
               {agents.map((a) => (
                 <option key={a.name} value={a.name}>{a.name}</option>
               ))}
@@ -327,14 +320,14 @@ export default function Routines() {
                 <CalendarClock size={13} /> {describe_cron(runsFor.cron)}
               </span>
               <span className="inbox-detail-actions">
-                <Button disabled={runningId === runsFor.id} onClick={() => void run_now(runsFor).then(() => open_runs(runsFor, true))}>
+                <Button disabled={runningId === runsFor.id} onClick={() => void run_now(runsFor).then(() => setRunsKey((k) => k + 1))}>
                   <Play size={12} /> {runningId === runsFor.id ? "running…" : "run now"}
                 </Button>
               </span>
             </header>
             {runsFor.instruction && <p className="inbox-detail-body">{runsFor.instruction}</p>}
             <p className="inbox-detail-meta">
-              <Bot size={12} /> {runsFor.agent || "default engine"}
+              <Bot size={12} /> {runsFor.agent || "default agent"}
               {!runsFor.enabled && <span> · paused</span>}
               {runsFor.discord_notify && (
                 <span> · discord{runsFor.discord_mention ? ` ${runsFor.discord_mention}` : ""}</span>
@@ -342,7 +335,7 @@ export default function Routines() {
             </p>
             <section className="inbox-activity" aria-labelledby="routine-runs-h">
               <h3 id="routine-runs-h">runs</h3>
-              <RoutineRuns routine_id={runsFor.id} runs={runs} on_changed={() => void open_runs(runsFor, true)} />
+              <RoutineRuns routine_id={runsFor.id} reload_key={runsKey} />
             </section>
           </article>
         )}

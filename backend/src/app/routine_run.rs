@@ -106,10 +106,8 @@ pub async fn run_routine_manual(
     let trigger = if reply.is_some() { ROUTINE_TRIGGER_REPLY } else { ROUTINE_TRIGGER_MANUAL };
     let run = run_routine(app, store, engine, engines, routine, trigger, reply).await?;
     let row = store
-        .routine_runs(routine.id)
+        .latest_routine_run(routine.id)
         .await?
-        .into_iter()
-        .next()
         .ok_or(StoreError::NoSuchRoutine)?;
     Ok((run, row))
 }

@@ -26,9 +26,10 @@ const OP_CARD_CREATE: &str = "CARD_CREATE";
 const OP_CARD_AGENT: &str = "CARD_AGENT";
 const OP_CARD_IMAGE: &str = "CARD_IMAGE";
 const OP_CARD_RUN: &str = "CARD_RUN";
-const OP_CARD_ROUTINE: &str = "CARD_ROUTINE";
-const OP_CARD_ROUTINE_CLEAR: &str = "CARD_ROUTINE_CLEAR";
+const OP_ROUTINE_CREATE: &str = "ROUTINE_CREATE";
+const OP_ROUTINE_CRON: &str = "ROUTINE_CRON";
 const OP_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
+const OP_ROUTINE_DELETE: &str = "ROUTINE_DELETE";
 
 /// Fed back to the model when a call is not run.
 pub const NOTE_DENIED: &str = "tool denied by the agent's permission rules";
@@ -194,11 +195,10 @@ impl PermissionGate {
             ToolCall::CardAgent { .. } => (PermTool::Card, OP_CARD_AGENT.to_owned()),
             ToolCall::CardImage { .. } => (PermTool::Card, OP_CARD_IMAGE.to_owned()),
             ToolCall::CardRun { .. } => (PermTool::Card, OP_CARD_RUN.to_owned()),
-            ToolCall::CardSchedule { .. } => (PermTool::Routine, OP_CARD_ROUTINE.to_owned()),
-            ToolCall::CardRoutineClear { .. } => {
-                (PermTool::Routine, OP_CARD_ROUTINE_CLEAR.to_owned())
-            }
+            ToolCall::RoutineCreate { .. } => (PermTool::Routine, OP_ROUTINE_CREATE.to_owned()),
+            ToolCall::RoutineCron { .. } => (PermTool::Routine, OP_ROUTINE_CRON.to_owned()),
             ToolCall::RoutineAgent { .. } => (PermTool::Routine, OP_ROUTINE_AGENT.to_owned()),
+            ToolCall::RoutineDelete { .. } => (PermTool::Routine, OP_ROUTINE_DELETE.to_owned()),
         }
     }
 

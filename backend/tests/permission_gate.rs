@@ -96,9 +96,11 @@ fn board_ops_map_to_board_card_and_routine_rules() {
         &ToolCall::CardRun { card_id: 1 },
         false
     ));
-    let sched = ToolCall::CardSchedule {
-        card_id: 1,
+    let sched = ToolCall::RoutineCreate {
         cron: "0 * * * *".into(),
+        agent: "default".into(),
+        name: "n".into(),
+        instruction: "i".into(),
     };
     assert_eq!(
         PermissionGate::check(&p, &sched, false).decision,

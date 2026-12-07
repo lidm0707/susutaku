@@ -23,13 +23,12 @@ const ECHO_PREFIX = "echo:";
 
 // Scripted "do task:" flow (card+agent flow, pipelines removed): the mock
 // walks the same tool sequence a real model would — BOARD_LIST, CARD_FIND,
-// CARD_CREATE (or reuse), CARD_AGENT (ALWAYS assign an agent), CARD_ROUTINE —
+// CARD_CREATE (or reuse), CARD_AGENT (ALWAYS assign an agent), CARD_RUN —
 // driven by the tool results accumulated in the prompt. Steps are keyed on
 // the number of "Tool results:" headers (one per round), so no assumption
 // about individual tool result wording is needed beyond find-or-create.
 const TASK_TRIGGER = "do task:";
 const TASK_AGENT_PARAM = "default";
-const TASK_CRON = "0 * * * *";
 const TASK_OK_PREFIX = "TASK-OK:";
 
 function lastMatch(re, s) {
@@ -56,9 +55,10 @@ function taskFlow(prompt) {
     return `TOOL: CARD_CREATE ${pid[1]} ${title} | plan: ${topic}`;
   }
 
-  // find-or-create done -> ALWAYS assign an agent, then set the routine.
+  // find-or-create done -> ALWAYS assign an agent, then run it once.
+  // (Recurring work is a ROUTINE_CREATE of its own — never built from a card.)
   if (rounds === 2) return `TOOL: CARD_AGENT ${cardId} ${TASK_AGENT_PARAM}`;
-  if (rounds === 3) return `TOOL: CARD_ROUTINE ${cardId} ${TASK_CRON}`;
+  if (rounds === 3) return `TOOL: CARD_RUN ${cardId}`;
   return `${TASK_OK_PREFIX} task stored on card ${cardId}: ${title}`;
 }
 
