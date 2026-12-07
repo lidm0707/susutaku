@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use backend::app::routine_run::{RoutineRunStatus, run_routine};
+use backend::app::routine_run::{RoutineDeps, RoutineRunStatus, run_routine};
 use backend::app::task::build;
 use backend::infra::postgres::Store;
 use task_rs::{
@@ -45,7 +45,7 @@ async fn routine_run_writes_notification() {
     let routine = store.get_routine(id).await.expect("get").expect("routine");
 
     // No engine: the run fails, and the failure still reaches the inbox.
-    let run = run_routine(&app, &store, None, None, &routine, ROUTINE_TRIGGER_MANUAL, None)
+    let run = run_routine(&app, &store, &RoutineDeps::default(), &routine, ROUTINE_TRIGGER_MANUAL, None)
         .await
         .expect("run");
     assert_eq!(run.status, RoutineRunStatus::Failed);

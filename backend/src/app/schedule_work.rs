@@ -10,6 +10,7 @@ use crate::domain::valueobject::cron::Cron;
 use serde::Serialize;
 use utoipa::ToSchema;
 
+use super::routine_run::{RoutineDeps, WebTools};
 use super::task::TaskApp;
 use crate::port::outbound::{Inference, ModelEngines};
 
@@ -65,9 +66,15 @@ pub async fn run_once(
     app: &TaskApp,
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
+    web: Option<&WebTools>,
     handle: &ScheduleHandle,
 ) {
-    run_due(app, engine, engines, &handle.state).await;
+    let deps = RoutineDeps {
+        engine,
+        engines,
+        web,
+    };
+    run_due(app, &deps, &handle.state).await;
 }
 
 /// Spawns the background ticker; returns the shared inspection handle.
@@ -75,6 +82,7 @@ pub fn spawn(
     app: Arc<TaskApp>,
     engine: Option<Arc<dyn Inference>>,
     engines: Option<Arc<dyn ModelEngines>>,
+    web: Option<WebTools>,
 ) -> ScheduleHandle {
     let handle = ScheduleHandle::new();
     let state = Arc::clone(&handle.state);
@@ -82,7 +90,12 @@ pub fn spawn(
         let mut tick = tokio::time::interval(Duration::from_secs(TICK_SECS));
         loop {
             tick.tick().await;
-            run_due(&app, engine.as_ref(), engines.as_deref(), &state).await;
+            let deps = RoutineDeps {
+                engine: engine.as_ref(),
+                engines: engines.as_deref(),
+                web: web.as_ref(),
+            };
+            run_due(&app, &deps, &state).await;
         }
     });
     handle
@@ -96,12 +109,7 @@ pub fn unix_now() -> u64 {
 }
 
 /// Due decisions keep the lock scope tiny; pipeline runs happen unlocked.
-async fn run_due(
-    app: &TaskApp,
-    engine: Option<&Arc<dyn Inference>>,
-    engines: Option<&dyn ModelEngines>,
-    state: &Arc<RwLock<State>>,
-) {
+async fn run_due(app: &TaskApp, deps: &RoutineDeps<'_>, state: &Arc<RwLock<State>>) {
     let now = unix_now();
     let routines = app
         .store
@@ -139,8 +147,7 @@ async fn run_due(
             super::routine_run::run_routine(
                 app,
                 &app.store,
-                engine.cloned().as_ref(),
-                engines,
+                deps,
                 &routine,
                 task_rs::ROUTINE_TRIGGER_CRON,
                 None,
