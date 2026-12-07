@@ -83,7 +83,8 @@ fn discord_alert(routine: &RoutineRow, ok: bool, trigger: &str, output: &str) {
     let mentions = task_rs::parse_discord_mentions(&routine.discord_mention).unwrap_or_default();
     let post = crate::infra::alerts::RoutinePost {
         name: routine.name.clone(),
-        agent: routine.agent.clone(),
+        agent: crate::infra::settings::default_agent::or_default(Some(&routine.agent))
+            .unwrap_or_default(),
         trigger: trigger.to_owned(),
         ok,
         output: output.to_owned(),
@@ -126,10 +127,10 @@ async fn execute(
     // A named agent contributes its persona/prompt/output-format; the
     // routine's instruction is the task text. The agent's configured model
     // routes through `engines` first (cloud models), else the shared engine.
-    let cfg = if routine.agent.is_empty() {
-        None
-    } else {
-        app.agents.by_name(&routine.agent).await.ok().flatten()
+    // No agent on the routine → the saved default agent, if any.
+    let cfg = match crate::infra::settings::default_agent::or_default(Some(&routine.agent)) {
+        None => None,
+        Some(name) => app.agents.by_name(&name).await.ok().flatten(),
     };
     let mut prompt = String::new();
     if let Some(cfg) = &cfg {

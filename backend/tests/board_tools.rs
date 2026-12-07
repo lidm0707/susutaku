@@ -17,6 +17,23 @@ fn malformed_tool_line_is_still_an_offer() {
 }
 
 #[test]
+fn routine_agent_parses_line_and_xml() {
+    let want = Some(ToolCall::RoutineAgent {
+        routine_id: 5,
+        agent: "boss".into(),
+    });
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_AGENT 5 boss"), want);
+    assert_eq!(
+        ToolCall::parse(
+            "<invoke name=\"routine_agent\"><parameter name=\"routine_id\">5</parameter><parameter name=\"agent\">boss</parameter></invoke>"
+        ),
+        want
+    );
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_AGENT 5"), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_AGENT x boss"), None);
+}
+
+#[test]
 fn board_tool_permissions_are_per_kind() {
     // each board-family name grants only its own kind
     let set = ToolSet::from_names(&["board".to_string()]).unwrap();

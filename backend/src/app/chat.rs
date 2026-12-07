@@ -701,6 +701,10 @@ impl ChatUseCase {
             ToolCall::CardRoutineClear { card_id } => {
                 Some(BoardOp::ClearRoutine { card_id: *card_id })
             }
+            ToolCall::RoutineAgent { routine_id, agent } => Some(BoardOp::SetRoutineAgent {
+                routine_id: *routine_id,
+                agent: agent.clone(),
+            }),
             ToolCall::CardRun { card_id } => Some(BoardOp::RunCard { card_id: *card_id }),
             ToolCall::BoardList => Some(BoardOp::Summary),
             ToolCall::CardFind { query } => Some(BoardOp::FindCards {
@@ -718,9 +722,9 @@ impl ChatUseCase {
             | ToolCall::CardAgent { .. }
             | ToolCall::CardImage { .. }
             | ToolCall::CardRun { .. } => Some(ToolKind::Card),
-            ToolCall::CardSchedule { .. } | ToolCall::CardRoutineClear { .. } => {
-                Some(ToolKind::Routine)
-            }
+            ToolCall::CardSchedule { .. }
+            | ToolCall::CardRoutineClear { .. }
+            | ToolCall::RoutineAgent { .. } => Some(ToolKind::Routine),
             _ => None,
         }
     }
@@ -767,7 +771,9 @@ impl ChatHandling for ChatUseCase {
 
     /// One chat turn in its own work tree; a one-turn work tree is removed
     /// when the turn ends, whatever the outcome.
-    async fn execute(&self, cmd: ChatCmd) -> Result<ChatOutcome, String> {
+    async fn execute(&self, mut cmd: ChatCmd) -> Result<ChatOutcome, String> {
+        // No agent picked for the turn → the saved default agent.
+        cmd.agent = crate::infra::settings::default_agent::or_default(cmd.agent.as_deref());
         let env = self.turn_env(cmd.thread_id.as_deref(), cmd.agent.as_deref());
         let outcome = self.run_turn(cmd, &env).await;
         env.release(self.thread_envs.as_ref());

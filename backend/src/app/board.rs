@@ -78,12 +78,12 @@ fn card_line(card: &task_rs::CardRow) -> String {
     )
 }
 
+fn routine_agent_label(agent: &str) -> &str {
+    if agent.is_empty() { NO_ROUTINE_AGENT } else { agent }
+}
+
 fn routine_line(r: &task_rs::RoutineRow) -> String {
-    let agent = if r.agent.is_empty() {
-        NO_ROUTINE_AGENT
-    } else {
-        r.agent.as_str()
-    };
+    let agent = routine_agent_label(&r.agent);
     let state = if r.enabled { "enabled" } else { "disabled" };
     format!(
         "routine {} `{}` (cron `{}` UTC, agent {}, {})",
@@ -183,7 +183,12 @@ impl BoardOps for BoardService {
                     .await
                     .map_err(|e| e.to_string())?;
                 crate::app::events::publish(crate::app::events::EventKind::Card);
-                Ok(format!("agent {agent} assigned to card {card_id}"))
+                let synced = self.sync_routine_agent(role, card_id, &agent).await?;
+                Ok(format!("agent {agent} assigned to card {card_id}{synced}"))
+            }
+            BoardOp::SetRoutineAgent { routine_id, agent } => {
+                require_owner(role)?;
+                self.set_routine_agent(routine_id, &agent).await
             }
             BoardOp::SetImage { card_id, image } => {
                 self.store
@@ -370,6 +375,7 @@ impl BoardService {
             Some(existing) => {
                 // Re-scheduling from the card keeps the alert choices made on the routine.
                 let draft = task_rs::RoutineDraft {
+                    enabled: existing.enabled,
                     discord_notify: existing.discord_notify,
                     discord_mention: existing.discord_mention.clone(),
                     ..draft.clone()
@@ -403,6 +409,77 @@ impl BoardService {
             "routine {id} `{}` {verb} from card {card_id}: `{cron}` (UTC), runs agent {agent}; listed on the routines page",
             draft.name
         ))
+    }
+
+    /// After CARD_AGENT: the routine built from the card (same name) runs
+    /// its own copy of the agent, so move it along. Owner only — for other
+    /// roles the routine is left as is and the reply says so.
+    async fn sync_routine_agent(
+        &self,
+        role: Role,
+        card_id: i64,
+        agent: &str,
+    ) -> Result<String, String> {
+        let card = self.card(card_id).await?;
+        let Some(routine) = self.routine_for(&card.title).await? else {
+            return Ok(String::new());
+        };
+        if routine.agent == agent {
+            return Ok(String::new());
+        }
+        if role != Role::Owner {
+            return Ok(format!(
+                "; routine {} still runs agent {} (owner role required to change it)",
+                routine.id,
+                routine_agent_label(&routine.agent)
+            ));
+        }
+        self.write_routine_agent(&routine, agent).await?;
+        Ok(format!(
+            "; routine {} `{}` now runs agent {agent} too",
+            routine.id, routine.name
+        ))
+    }
+
+    async fn set_routine_agent(&self, routine_id: i64, agent: &str) -> BoardResult {
+        let routine = self
+            .store
+            .get_routine(routine_id)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("no such routine {routine_id} (routine ids differ from card ids — see BOARD_LIST)"))?;
+        self.write_routine_agent(&routine, agent).await?;
+        Ok(format!(
+            "routine {routine_id} `{}` now runs agent {agent}",
+            routine.name
+        ))
+    }
+
+    async fn write_routine_agent(
+        &self,
+        routine: &task_rs::RoutineRow,
+        agent: &str,
+    ) -> Result<(), String> {
+        let draft = task_rs::RoutineDraft {
+            name: routine.name.clone(),
+            cron: routine.cron.clone(),
+            agent: agent.to_owned(),
+            instruction: routine.instruction.clone(),
+            enabled: routine.enabled,
+            discord_notify: routine.discord_notify,
+            discord_mention: routine.discord_mention.clone(),
+        };
+        self.store
+            .update_routine(routine.id, &draft)
+            .await
+            .map_err(|e| e.to_string())?;
+        crate::app::events::publish(crate::app::events::EventKind::Cron);
+        self.log_routine(format!(
+            "routine #{} `{}` agent set to {agent}",
+            routine.id, routine.name
+        ))
+        .await;
+        Ok(())
     }
 
     async fn clear_routine(&self, card_id: i64) -> BoardResult {

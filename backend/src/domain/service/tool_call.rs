@@ -35,6 +35,11 @@ pub enum ToolCall {
         card_id: i64,
         image: Option<String>,
     },
+    /// Change the agent that runs a routine (routine id, not a card id).
+    RoutineAgent {
+        routine_id: i64,
+        agent: String,
+    },
     BoardList,
     CardFind {
         query: String,
@@ -78,6 +83,7 @@ const XML_CARD_ROUTINE_CLEAR: &str = "card_routine_clear";
 const XML_CARD_RUN: &str = "card_run";
 const XML_CARD_AGENT: &str = "card_agent";
 const XML_CARD_IMAGE: &str = "card_image";
+const XML_ROUTINE_AGENT: &str = "routine_agent";
 const XML_BOARD_LIST: &str = "board_list";
 const XML_CARD_FIND: &str = "card_find";
 const XML_CARD_FIND_ALIAS: &str = "find_card";
@@ -94,6 +100,7 @@ const TOOL_CARD_ROUTINE_CLEAR: &str = "CARD_ROUTINE_CLEAR";
 const TOOL_CARD_RUN: &str = "CARD_RUN";
 const TOOL_CARD_AGENT: &str = "CARD_AGENT";
 const TOOL_CARD_IMAGE: &str = "CARD_IMAGE";
+const TOOL_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
 const TOOL_BOARD_LIST: &str = "BOARD_LIST";
 const TOOL_CARD_FIND: &str = "CARD_FIND";
 const TOOL_AGENT_RUN: &str = "AGENT_RUN";
@@ -209,6 +216,17 @@ impl ToolCall {
                     agent: agent.to_string(),
                 })
             }
+            TOOL_ROUTINE_AGENT => {
+                let (routine_id, agent) = arg.split_once(' ')?;
+                let agent = agent.trim();
+                if agent.is_empty() {
+                    return None;
+                }
+                Some(Self::RoutineAgent {
+                    routine_id: routine_id.parse().ok()?,
+                    agent: agent.to_string(),
+                })
+            }
             TOOL_CARD_IMAGE => {
                 let (card_id, image) = arg.split_once(' ')?;
                 let image = image.trim();
@@ -291,6 +309,16 @@ impl ToolCall {
                 card_id: p("card_id")?.trim().parse().ok()?,
                 agent: p("agent")?.trim().to_string(),
             }),
+            XML_ROUTINE_AGENT => {
+                let agent = p("agent")?.trim().to_string();
+                if agent.is_empty() {
+                    return None;
+                }
+                Some(Self::RoutineAgent {
+                    routine_id: p("routine_id")?.trim().parse().ok()?,
+                    agent,
+                })
+            }
             XML_CARD_IMAGE => Some(Self::CardImage {
                 card_id: p("card_id")?.trim().parse().ok()?,
                 image: p("image")
