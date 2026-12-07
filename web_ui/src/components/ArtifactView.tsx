@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Download, Maximize2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Download, Maximize2, Scaling, Shrink } from "lucide-react";
 import { fetch_artifact_blob, type ArtifactKind } from "../lib.js";
 import { Modal } from "../ui/Overlay.js";
 import { IconButton } from "../ui/controls.js";
@@ -11,6 +11,74 @@ export const ARTIFACT_IFRAME_SANDBOX = "allow-scripts allow-forms allow-modals a
 
 /// Inline frame height for HTML artifacts (px); the expanded view fills the dialog.
 const INLINE_FRAME_HEIGHT = 320;
+
+/// Virtual viewport an HTML artifact is laid out in when fitted: a 16:9
+/// desktop page (slide decks are built for this), scaled down to the frame.
+const FIT_VIEW_W = 1280;
+const FIT_VIEW_H = 720;
+
+/// How an HTML artifact sits in its frame.
+enum FrameMode {
+  /// Laid out at `FIT_VIEW_W`×`FIT_VIEW_H` and scaled to the frame width.
+  Fit = "fit",
+  /// Laid out at the frame's own size; height drag-resizable.
+  Actual = "actual",
+}
+
+/// Width of an element, kept current as it resizes.
+function use_width<T extends HTMLElement>(): [React.RefObject<T>, number] {
+  const ref = useRef<T>(null);
+  const [width, set_width] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => set_width(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, width];
+}
+
+function HtmlFrame({
+  name,
+  html,
+  mode,
+  height,
+}: {
+  name: string;
+  html: string;
+  mode: FrameMode;
+  height: number | string;
+}) {
+  const [box, width] = use_width<HTMLDivElement>();
+  switch (mode) {
+    case FrameMode.Fit: {
+      const scale = width > 0 ? width / FIT_VIEW_W : 0;
+      return (
+        <div ref={box} className="artifact-frame-box fit" style={{ height: FIT_VIEW_H * scale }}>
+          <iframe
+            className="artifact-frame"
+            title={name}
+            sandbox={ARTIFACT_IFRAME_SANDBOX}
+            srcDoc={html}
+            style={{
+              width: FIT_VIEW_W,
+              height: FIT_VIEW_H,
+              transform: `scale(${scale})`,
+              transformOrigin: "0 0",
+            }}
+          />
+        </div>
+      );
+    }
+    case FrameMode.Actual:
+      return (
+        <div ref={box} className="artifact-frame-box actual" style={{ height }}>
+          <iframe className="artifact-frame" title={name} sandbox={ARTIFACT_IFRAME_SANDBOX} srcDoc={html} />
+        </div>
+      );
+  }
+}
 
 interface Loaded {
   /// Object URL for images and downloads.
@@ -46,24 +114,18 @@ function Body({
   name,
   loaded,
   height,
+  mode,
 }: {
   kind: ArtifactKind;
   name: string;
   loaded: Loaded;
   height: number | string;
+  mode: FrameMode;
 }) {
   if (kind === "image") {
     return <img className="artifact-image" src={loaded.url} alt={name} />;
   }
-  return (
-    <iframe
-      className="artifact-frame"
-      title={name}
-      sandbox={ARTIFACT_IFRAME_SANDBOX}
-      srcDoc={loaded.html ?? ""}
-      style={{ height }}
-    />
-  );
+  return <HtmlFrame name={name} html={loaded.html ?? ""} mode={mode} height={height} />;
 }
 
 /// One artifact, live: images inline, HTML pages running in a sandboxed
@@ -82,12 +144,23 @@ export default function ArtifactView({
 }) {
   const { loaded, error } = use_artifact(id, kind);
   const [expanded, set_expanded] = useState(false);
+  const [mode, set_mode] = useState(FrameMode.Fit);
+  const fit = mode === FrameMode.Fit;
   return (
     <figure className={`artifact artifact-${kind}`}>
       <figcaption className="artifact-head">
         <span className="artifact-name" title={name}>{name}</span>
         {caption && <span className="artifact-caption">{caption}</span>}
         <span className="artifact-actions">
+          {kind === "html" && (
+            <IconButton
+              title={fit ? "actual size (drag the corner to resize)" : "fit to frame"}
+              onClick={() => set_mode(fit ? FrameMode.Actual : FrameMode.Fit)}
+              disabled={!loaded}
+            >
+              {fit ? <Scaling size={12} /> : <Shrink size={12} />}
+            </IconButton>
+          )}
           <IconButton title="expand" onClick={() => set_expanded(true)} disabled={!loaded}>
             <Maximize2 size={12} />
           </IconButton>
@@ -100,11 +173,11 @@ export default function ArtifactView({
       </figcaption>
       {error && <p className="artifact-error" role="status">could not load: {error}</p>}
       {!error && !loaded && <p className="artifact-loading">loading…</p>}
-      {loaded && <Body kind={kind} name={name} loaded={loaded} height={INLINE_FRAME_HEIGHT} />}
+      {loaded && <Body kind={kind} name={name} loaded={loaded} height={INLINE_FRAME_HEIGHT} mode={mode} />}
       {loaded && (
         <Modal open={expanded} title={name} on_close={() => set_expanded(false)} wide>
           <div className="artifact-expanded">
-            <Body kind={kind} name={name} loaded={loaded} height="75vh" />
+            <Body kind={kind} name={name} loaded={loaded} height="75vh" mode={mode} />
           </div>
         </Modal>
       )}
