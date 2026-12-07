@@ -19,6 +19,10 @@ import {
 } from "../lib.js";
 import { describe_cron } from "./RoutineEditor.js";
 import { toast } from "../ui/Toast.js";
+import MessageText from "./MessageText.js";
+
+/// Live ```html frame height in the inbox — a run's page gets most of the pane.
+const INBOX_HTML_HEIGHT = "60vh";
 
 function when(iso: string): string {
   return new Date(iso).toLocaleString();
@@ -109,7 +113,9 @@ function CardRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () => v
               <p className="inbox-comment-meta">
                 <strong>{c.author}</strong> <time dateTime={c.created_at}>{when(c.created_at)}</time>
               </p>
-              <p className="inbox-comment-body">{c.body}</p>
+              <div className="inbox-comment-body">
+                <MessageText text={c.body} html_height={INBOX_HTML_HEIGHT} />
+              </div>
             </li>
           ))}
         </ol>
@@ -222,7 +228,11 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
                 <Status ok={r.ok} /> <span>{r.trigger}</span>{" "}
                 <time dateTime={r.started_at}>{when(r.started_at)}</time>
               </p>
-              {r.summary && <p className="inbox-comment-body">{r.summary}</p>}
+              {r.summary && (
+                <div className="inbox-comment-body">
+                  <MessageText text={r.summary} html_height={INBOX_HTML_HEIGHT} />
+                </div>
+              )}
             </li>
           ))}
         </ol>

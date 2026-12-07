@@ -4,6 +4,10 @@ use task_rs::{RoutineDraft, RoutineRow, RoutineRunRow, StoreError};
 
 use super::Store;
 
+/// Hard cap on a stored run's output (`routine_runs.summary`) — matches
+/// `app::routine_run::SUMMARY_CHARS`; the inbox shows this text in full.
+const RUN_SUMMARY_MAX_CHARS: usize = 32_000;
+
 impl Store {
     pub async fn list_routines(&self) -> Result<Vec<RoutineRow>, StoreError> {
         let rows = sqlx::query!(
@@ -91,8 +95,7 @@ impl Store {
         ok: bool,
         summary: &str,
     ) -> Result<i64, StoreError> {
-        const SUMMARY_CHARS: usize = 400;
-        let summary: String = summary.chars().take(SUMMARY_CHARS).collect();
+        let summary: String = summary.chars().take(RUN_SUMMARY_MAX_CHARS).collect();
         let rec = sqlx::query!(
             r#"INSERT INTO routine_runs (routine_id, "trigger", finished_at, ok, summary)
                VALUES ($1, $2, now(), $3, $4) RETURNING id AS "id!""#,

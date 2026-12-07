@@ -10,8 +10,13 @@ use crate::port::outbound::{Inference, ModelEngines};
 
 use super::task::TaskApp;
 
-pub const INFER_MAX_TOKENS: usize = 1024;
-pub const SUMMARY_CHARS: usize = 400;
+/// Reply budget for one routine run — a daily digest or practice set runs
+/// long (non-Latin scripts cost more tokens), so 1024 cut replies short.
+pub const INFER_MAX_TOKENS: usize = 4096;
+/// Characters of a run's output kept on the run record — the whole reply in
+/// practice; the inbox shows it in full (the notification keeps its own short
+/// preview).
+pub const SUMMARY_CHARS: usize = 32_000;
 pub const NOTE_NO_ENGINE: &str = "no inference engine configured";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, utoipa::ToSchema)]
@@ -142,7 +147,7 @@ fn fail(note: &str) -> RoutineRun {
     }
 }
 
-/// Summary preview for storage.
+/// Run output as stored on the run record (capped at `SUMMARY_CHARS`).
 pub fn summarize(run: &RoutineRun) -> String {
     run.output.chars().take(SUMMARY_CHARS).collect()
 }
