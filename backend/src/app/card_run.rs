@@ -115,6 +115,10 @@ pub const SESSION_CONTEXT_LABEL: &str = "previous session context";
 /// kept from the end — the latest steps matter most).
 pub const SESSION_CONTEXT_MAX_CHARS: usize = 8000;
 /// Prompt line telling the agent where its live context is.
+/// Language rule of every sandbox card run: Rust first. The default sandbox
+/// image ships `rustc` + `cargo`; other languages are the fallback.
+pub const RUST_FIRST_HINT: &str = "SCRIPTS: when the task needs a script or a helper program, write it in Rust FIRST — one file compiled with `rustc --edition 2021 -O -o tool tool.rs && ./tool` (std only, works offline), or a cargo project when it needs crates (crates need internet). Use bash only to chain a few commands. Reach for Python/Node/other languages only when the task names that language or Rust cannot do it, and say why in your summary.\n";
+
 pub const CONTEXT_FILE_HINT: &str = "CONTEXT: /context.md (read-only) holds this sandbox's commands and results so far — `cat /context.md` to re-read it.\n";
 pub const CONTEXT_EVENT_MAX: usize = 1500;
 pub const RETRY_CONTEXT_EVENTS: i64 = 40;
@@ -562,6 +566,7 @@ pub fn work_prompt(
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
     prompt.push_str(TOOL_HINT);
+    prompt.push_str(RUST_FIRST_HINT);
     prompt.push_str(CONTEXT_FILE_HINT);
     prompt.push_str(CARD_MEMORY_HINT);
     prompt.push_str(OUTPUT_FILES_HINT);

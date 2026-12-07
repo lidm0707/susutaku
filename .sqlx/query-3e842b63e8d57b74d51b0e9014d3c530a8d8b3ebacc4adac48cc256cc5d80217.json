@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, cron, agent, instruction, enabled, discord_notify, discord_mention,\n                      to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\"\n               FROM routines ORDER BY id",
+  "query": "SELECT id, name, cron, agent, instruction, enabled, discord_notify, discord_mention,\n                      kind, script, script_lang, image, network,\n                      to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\"\n               FROM routines ORDER BY id",
   "describe": {
     "columns": [
       {
@@ -45,6 +45,31 @@
       },
       {
         "ordinal": 8,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "script",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "script_lang",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "image",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "network",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 13,
         "name": "created_at!",
         "type_info": "Text"
       }
@@ -61,8 +86,13 @@
       false,
       false,
       false,
+      false,
+      false,
+      false,
+      false,
+      false,
       null
     ]
   },
-  "hash": "22fa764f505d2f5f633af0e594583d432ce304260d26f479ee21fe9107ac23c7"
+  "hash": "3e842b63e8d57b74d51b0e9014d3c530a8d8b3ebacc4adac48cc256cc5d80217"
 }

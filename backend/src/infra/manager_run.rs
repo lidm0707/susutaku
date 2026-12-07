@@ -1,5 +1,5 @@
 //! Manager-backed agent-run adapter: routes a chat toolcall to the named
-//! agent's own podman sandbox via the manager slot.
+//! agent's podman sandbox for that chat (manager slot `agent#chat-<chat>`).
 
 use crate::port::outbound::AgentRun;
 use manager_rs::manager::Manager;
@@ -16,7 +16,12 @@ impl ManagerRun {
 }
 
 impl AgentRun for ManagerRun {
-    fn run_for(&self, agent: &str, cmd: &str) -> Result<String, String> {
-        self.manager.run(agent, cmd)
+    fn run_for(&self, agent: &str, chat: &str, cmd: &str) -> Result<String, String> {
+        let slot = self.manager.spawn_chat(agent, chat)?;
+        self.manager.run(&slot, cmd)
+    }
+
+    fn end_chat(&self, chat: &str) {
+        self.manager.finish_chat(chat);
     }
 }

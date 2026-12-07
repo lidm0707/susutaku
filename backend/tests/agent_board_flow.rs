@@ -196,6 +196,7 @@ async fn agent_creates_card_then_assigns_agent() {
             model: None,
             image: None,
             thread_id: None,
+            history: String::new(),
             card_id: None,
             project_id: None,
         })
@@ -247,6 +248,7 @@ fn auto_cmd(message: &str) -> ChatCmd {
         model: None,
         image: None,
         thread_id: None,
+        history: String::new(),
         card_id: None,
         project_id: Some(1),
     }
@@ -340,6 +342,7 @@ async fn routine_turn_is_not_auto_run() {
             model: None,
             image: None,
             thread_id: None,
+            history: String::new(),
             card_id: None,
             project_id: Some(1),
         })

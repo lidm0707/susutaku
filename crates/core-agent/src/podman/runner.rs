@@ -46,9 +46,15 @@ const DEP_CACHE_ENV: [(&str, &str); 2] = [
 pub(crate) const SHELL: &str = "/bin/bash";
 pub(crate) const RUN_FLAG: &str = "-c";
 
+/// `PATH` inside the container. The cargo bin dir comes first so the Rust
+/// toolchain the default image ships (`rustc`, `cargo`) is found — agents
+/// and routine scripts are Rust first; on an image without it the entry is
+/// simply skipped by the shell.
+const SANDBOX_PATH: &str = "/usr/local/cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
 /// Fixed environment passed into the container — host env never leaks.
 const SANDBOX_ENV: [(&str, &str); 5] = [
-    ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin"),
+    ("PATH", SANDBOX_PATH),
     ("HOME", "/workspace"),
     ("USER", "sandbox"),
     ("TMPDIR", "/tmp"),

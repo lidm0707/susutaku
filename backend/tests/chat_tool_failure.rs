@@ -113,6 +113,7 @@ async fn search_failure_does_not_abort_chat() {
             model: None,
             image: None,
             thread_id: None,
+            history: String::new(),
             card_id: None,
             project_id: None,
         })

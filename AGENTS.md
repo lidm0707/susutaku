@@ -105,6 +105,10 @@ susutaku/
   compose `ports:` entry is loopback-only (`127.0.0.1:…`) — nothing is
   published to the LAN. A host-run backend behind a Linux web container
   (`host.docker.internal` = docker0 gateway) needs `SUSUTAKU_BIND_ADDR=0.0.0.0`.
+- Rust first: the sandbox `PATH` starts with `/usr/local/cargo/bin` (the
+  default image ships `rustc` + `cargo`); card runs get `RUST_FIRST_HINT`
+  (`card_run.rs`) and the shell/coding skills say the same — scripts and
+  helper programs are written in Rust before bash/Python/Node.
 - Agent sandbox network defaults to `--network=none`: agent commands have no
   internet unless a run explicitly enables it (e.g. card runs fetching dependencies);
   `claude`/`codex` CLIs must be baked into the image to be usable.
@@ -177,6 +181,14 @@ susutaku/
   only), `GET /api/routines/{id}/runs?limit=&offset=` (any role; paged,
   newest first → `{runs, total, limit, offset}`, default 10, max 100). The
   scheduler scans enabled routines only; card cron is no longer scheduled.
+  A routine has a `kind` (`task_rs::RoutineKind`): `agent` (model answers
+  the instruction), `script` (its script runs in the podman sandbox, slot
+  `routine-<id>#run`, torn down after; output = the run output, non-zero
+  exit = failed run) or `script_agent` (script first, its output goes to
+  the agent with the instruction). `script_lang` (`ScriptLang`) is **Rust
+  first**: `rust` (default; one std-only file, `rustc` then run) or `bash`.
+  Optional `image` (blank = default sandbox image) and `network` (off by
+  default). Runner: `backend/src/app/routine_run.rs`.
   Routines are never built from or linked to a card: chat makes them with
   `ROUTINE_CREATE <cron> <agent> <name> | <instruction>` and changes them by
   routine id (`ROUTINE_CRON`, `ROUTINE_AGENT`, `ROUTINE_DELETE`; owner only);
@@ -241,6 +253,16 @@ susutaku/
   work tree deleted at the end of the turn. No silent fallback to the shared
   sandbox (`backend/src/app/chat.rs` `TurnEnv`). Card runs in sandbox mode
   use `work/agents/<agent>#<card>`, torn down after the run.
+- Chat continuity: model calls are one-shot, so the chat routes put the
+  thread's earlier turns in the prompt (`task_rs::history_block`, newest
+  kept within `HISTORY_MAX_CHARS`; `ChatCmd.history`) and save every turn
+  to `chat_messages`. Only the thread's own messages are read. In the UI,
+  messages made in the tab use negative ids so they never collide with
+  database ids of loaded messages.
+- `AGENT_RUN` in chat: one manager slot per (agent, chat) — key
+  `agent#chat-<thread>` (`Manager::spawn_chat`); the agent's image cache is
+  shared, files and context.md are not. The slot ends with the thread
+  (delete), with a thread-less turn, or after 24 h idle.
 - Agent sessions: ONE registry (`agent_sessions` table) for every sandbox
   an agent works in — chat thread, one-turn chat, card slot, AGENT_RUN.
   Owners (manager-rs `Manager`, `ThreadEnvManager`) report start / each

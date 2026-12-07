@@ -21,6 +21,11 @@ use crate::session::{SessionKind, SessionObserver, SessionStart, history_path};
 pub const AGENTS_ROOT: &str = "work/agents";
 /// Separator between agent name and task id in a composite slot key.
 pub const TASK_KEY_SEP: char = '#';
+/// Task prefix of a chat's own slot: `agent#chat-<chat>` — one sandbox per
+/// (agent, chat), so chats of the same agent never share files or context.
+pub const CHAT_TASK_PREFIX: &str = "chat-";
+/// A chat slot idle this long is finished on the next chat spawn.
+pub const CHAT_SLOT_TTL_SECS: u64 = 24 * 60 * 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +65,8 @@ struct AgentSlot {
     work_tree: PathBuf,
     runs: AtomicU64,
     last_result: RwLock<Option<String>>,
+    /// Unix seconds of the last command or context push (idle sweep).
+    last_used: AtomicU64,
 }
 
 pub struct Manager {
@@ -91,7 +98,7 @@ impl Manager {
     /// non-empty tree (crashed run, backend restart) holds no live agent, so
     /// it is reclaimed before the fresh sandbox is created.
     pub fn spawn(&self, agent: &str) -> Result<PathBuf, String> {
-        self.spawn_impl(agent, None, None)
+        self.spawn_impl(agent, None, None, SessionKind::AgentRun)
     }
 
     /// Spawns a dedicated work tree + sandbox for one task of `agent`. Two
@@ -107,7 +114,50 @@ impl Manager {
         task: &str,
         image: Option<&str>,
     ) -> Result<PathBuf, String> {
-        self.spawn_impl(agent, Some(task), image)
+        self.spawn_impl(agent, Some(task), image, SessionKind::Card)
+    }
+
+    /// Spawns (or reuses) the slot `agent` works in for one chat and returns
+    /// its key. The agent's image cache is shared; the work tree and context
+    /// belong to this chat alone. Chat slots idle longer than
+    /// [`CHAT_SLOT_TTL_SECS`] are finished first.
+    pub fn spawn_chat(&self, agent: &str, chat: &str) -> Result<String, String> {
+        self.finish_idle_chats(CHAT_SLOT_TTL_SECS);
+        self.spawn_impl(agent, Some(&chat_task(chat)), None, SessionKind::AgentRun)?;
+        Ok(chat_slot_key(agent, chat))
+    }
+
+    /// Whether a slot with this key is live.
+    pub fn has_slot(&self, key: &str) -> bool {
+        self.agents.read().map(|a| a.contains_key(key)).unwrap_or(false)
+    }
+
+    /// Finishes every agent slot of one chat (thread deleted, one-turn chat
+    /// over); returns how many were torn down.
+    pub fn finish_chat(&self, chat: &str) -> usize {
+        let task = chat_task(chat);
+        self.finish_where(|key, _| task_of(key) == Some(task.as_str()))
+    }
+
+    /// Finishes chat slots that have been idle for more than `ttl_secs`.
+    pub fn finish_idle_chats(&self, ttl_secs: u64) -> usize {
+        let now = unix_now();
+        self.finish_where(|key, slot| {
+            task_of(key).is_some_and(|t| t.starts_with(CHAT_TASK_PREFIX))
+                && now.saturating_sub(slot.last_used.load(Ordering::Relaxed)) > ttl_secs
+        })
+    }
+
+    fn finish_where(&self, pick: impl Fn(&str, &AgentSlot) -> bool) -> usize {
+        let keys: Vec<String> = match self.agents.read() {
+            Ok(agents) => agents
+                .iter()
+                .filter(|(key, slot)| pick(key, slot))
+                .map(|(key, _)| key.clone())
+                .collect(),
+            Err(_) => return 0,
+        };
+        keys.iter().filter(|key| self.finish(key).is_ok()).count()
     }
 
     fn spawn_impl(
@@ -115,6 +165,7 @@ impl Manager {
         agent: &str,
         task: Option<&str>,
         image: Option<&str>,
+        kind: SessionKind,
     ) -> Result<PathBuf, String> {
         let key = slot_key(agent, task);
         if let Some(slot) = self
@@ -158,16 +209,13 @@ impl Manager {
                 work_tree: work_tree.clone(),
                 runs: AtomicU64::new(0),
                 last_result: RwLock::new(None),
+                last_used: AtomicU64::new(unix_now()),
             }),
         );
         drop(agents);
         if let Some(obs) = self.observer() {
             obs.started(SessionStart {
-                kind: if task.is_some() {
-                    SessionKind::Card
-                } else {
-                    SessionKind::AgentRun
-                },
+                kind,
                 key,
                 agent: agent.to_owned(),
                 work_tree: work_tree.clone(),
@@ -196,6 +244,7 @@ impl Manager {
         network: NetworkPolicyChoice,
     ) -> Result<String, String> {
         let slot = self.slot(agent)?;
+        slot.last_used.store(unix_now(), Ordering::Relaxed);
         let result = slot
             .sandbox
             .run_with(cmd, &SandboxLimits::default(), network)
@@ -216,7 +265,9 @@ impl Manager {
 
     /// Records `text` as agent context without executing anything.
     pub fn push_context(&self, agent: &str, text: &str) -> Result<(), String> {
-        self.slot(agent)?.sandbox.push_context(Role::User, text);
+        let slot = self.slot(agent)?;
+        slot.last_used.store(unix_now(), Ordering::Relaxed);
+        slot.sandbox.push_context(Role::User, text);
         Ok(())
     }
 
@@ -326,6 +377,28 @@ fn slot_key(agent: &str, task: Option<&str>) -> String {
         Some(t) => format!("{agent}{TASK_KEY_SEP}{t}"),
         None => agent.to_string(),
     }
+}
+
+/// Task string of a chat's slot.
+fn chat_task(chat: &str) -> String {
+    format!("{CHAT_TASK_PREFIX}{}", sanitize(chat))
+}
+
+/// Key of the slot `agent` uses in `chat` (see [`Manager::spawn_chat`]).
+pub fn chat_slot_key(agent: &str, chat: &str) -> String {
+    slot_key(agent, Some(&chat_task(chat)))
+}
+
+/// Task part of a composite slot key; `None` for a bare agent slot.
+fn task_of(key: &str) -> Option<&str> {
+    key.rsplit_once(TASK_KEY_SEP).map(|(_, task)| task)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// A work tree is empty when it does not exist or holds no entries.

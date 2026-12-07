@@ -25,7 +25,162 @@ pub struct RoutineRow {
     pub discord_notify: bool,
     /// Who to ping on finish: see [`parse_discord_mentions`].
     pub discord_mention: String,
+    /// What a run does: ask the agent, run the script, or both.
+    pub kind: RoutineKind,
+    /// Script run in the podman sandbox (script kinds only).
+    pub script: String,
+    /// Language of `script`; Rust unless the owner picks another.
+    pub script_lang: ScriptLang,
+    /// Sandbox image for the script; empty = the default sandbox image.
+    pub image: String,
+    /// Outbound internet for the script (sandbox default is none).
+    pub network: bool,
     pub created_at: String,
+}
+
+/// What one routine run does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineKind {
+    /// The agent answers the instruction (model inference only).
+    #[default]
+    Agent,
+    /// The script runs in the sandbox; its output is the run's output.
+    Script,
+    /// The script runs first, then the agent gets its output with the
+    /// instruction (e.g. collect numbers, then write the report).
+    ScriptAgent,
+}
+
+impl RoutineKind {
+    pub const ALL: [Self; 3] = [Self::Agent, Self::Script, Self::ScriptAgent];
+
+    /// Stored / wire name (`routines.kind`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::Script => "script",
+            Self::ScriptAgent => "script_agent",
+        }
+    }
+
+    /// Unknown stored values fall back to [`RoutineKind::Agent`].
+    pub fn parse(raw: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|k| k.as_str() == raw.trim())
+            .unwrap_or_default()
+    }
+
+    /// The run executes the routine's script in the sandbox.
+    pub fn runs_script(self) -> bool {
+        match self {
+            Self::Agent => false,
+            Self::Script | Self::ScriptAgent => true,
+        }
+    }
+
+    /// The run asks the agent (model inference).
+    pub fn runs_agent(self) -> bool {
+        match self {
+            Self::Script => false,
+            Self::Agent | Self::ScriptAgent => true,
+        }
+    }
+}
+
+/// Language of a routine script. Rust comes first: it is the default and
+/// the one to reach for; bash is for gluing a few commands together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptLang {
+    /// One `.rs` file (std only), compiled with `rustc` then run.
+    #[default]
+    Rust,
+    Bash,
+}
+
+/// Line that ends the heredoc a script is written through; a script may
+/// not contain it as a line of its own.
+pub const SCRIPT_HEREDOC_END: &str = "SUSUTAKU_ROUTINE_SCRIPT_END";
+/// Rust edition script files compile with.
+pub const SCRIPT_RUST_EDITION: &str = "2021";
+/// Binary a Rust script compiles to, inside the work tree.
+pub const SCRIPT_RUST_BIN: &str = "routine_script_bin";
+
+impl ScriptLang {
+    pub const ALL: [Self; 2] = [Self::Rust, Self::Bash];
+
+    /// Stored / wire name (`routines.script_lang`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rust => "rust",
+            Self::Bash => "bash",
+        }
+    }
+
+    /// Unknown stored values fall back to [`ScriptLang::Rust`].
+    pub fn parse(raw: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|l| l.as_str() == raw.trim())
+            .unwrap_or_default()
+    }
+
+    /// Name of the script file written into the work tree.
+    pub fn file_name(self) -> &'static str {
+        match self {
+            Self::Rust => "routine_script.rs",
+            Self::Bash => "routine_script.sh",
+        }
+    }
+
+    /// Shell command that writes `script` into the work tree (quoted heredoc:
+    /// nothing in it is expanded) and then runs it — see [`Self::command`].
+    /// The script must not hold a [`SCRIPT_HEREDOC_END`] line
+    /// ([`validate_routine_script`] refuses those).
+    pub fn write_and_run(self, script: &str) -> String {
+        format!(
+            "cat > {file} <<'{SCRIPT_HEREDOC_END}'\n{script}\n{SCRIPT_HEREDOC_END}\n{run}",
+            file = self.file_name(),
+            run = self.command(),
+        )
+    }
+
+    /// Shell command that runs the script file from the work tree root,
+    /// stderr merged into stdout. Rust compiles first; a compile error is
+    /// the output and fails the run.
+    pub fn command(self) -> String {
+        let file = self.file_name();
+        match self {
+            Self::Rust => format!(
+                "rustc --edition {SCRIPT_RUST_EDITION} -O -o {SCRIPT_RUST_BIN} {file} 2>&1 && ./{SCRIPT_RUST_BIN} 2>&1"
+            ),
+            Self::Bash => format!("bash ./{file} 2>&1"),
+        }
+    }
+}
+
+/// Longest script a routine may store, in bytes.
+pub const ROUTINE_SCRIPT_MAX_BYTES: usize = 64 * 1024;
+
+/// Why a routine draft cannot be saved: a script kind needs a script, and
+/// scripts stay under [`ROUTINE_SCRIPT_MAX_BYTES`].
+pub fn validate_routine_script(kind: RoutineKind, script: &str) -> Result<(), String> {
+    if script.len() > ROUTINE_SCRIPT_MAX_BYTES {
+        return Err(format!(
+            "script is longer than {ROUTINE_SCRIPT_MAX_BYTES} bytes"
+        ));
+    }
+    if script.lines().any(|l| l.trim_end() == SCRIPT_HEREDOC_END) {
+        return Err(format!(
+            "script may not contain the line `{SCRIPT_HEREDOC_END}`"
+        ));
+    }
+    if kind.runs_script() && script.trim().is_empty() {
+        return Err(format!("a `{}` routine needs a script", kind.as_str()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +246,36 @@ pub struct RoutineDraft {
     pub enabled: bool,
     pub discord_notify: bool,
     pub discord_mention: String,
+    #[serde(default)]
+    pub kind: RoutineKind,
+    #[serde(default)]
+    pub script: String,
+    #[serde(default)]
+    pub script_lang: ScriptLang,
+    #[serde(default)]
+    pub image: String,
+    #[serde(default)]
+    pub network: bool,
+}
+
+impl From<&RoutineRow> for RoutineDraft {
+    /// The row as an editable draft (every field kept).
+    fn from(r: &RoutineRow) -> Self {
+        Self {
+            name: r.name.clone(),
+            cron: r.cron.clone(),
+            agent: r.agent.clone(),
+            instruction: r.instruction.clone(),
+            enabled: r.enabled,
+            discord_notify: r.discord_notify,
+            discord_mention: r.discord_mention.clone(),
+            kind: r.kind,
+            script: r.script.clone(),
+            script_lang: r.script_lang,
+            image: r.image.clone(),
+            network: r.network,
+        }
+    }
 }
 
 // ---- Discord finish alerts: mention parsing + message text (pure) ----

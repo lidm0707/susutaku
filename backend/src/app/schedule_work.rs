@@ -11,6 +11,8 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use super::task::TaskApp;
+use super::card_run::WorkTree;
+use super::routine_run::RoutineRunners;
 use crate::port::outbound::{Inference, ModelEngines};
 
 pub const TICK_SECS: u64 = 30;
@@ -65,9 +67,10 @@ pub async fn run_once(
     app: &TaskApp,
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
+    wt: Option<&WorkTree>,
     handle: &ScheduleHandle,
 ) {
-    run_due(app, engine, engines, &handle.state).await;
+    run_due(app, RoutineRunners { engine, engines, wt }, &handle.state).await;
 }
 
 /// Spawns the background ticker; returns the shared inspection handle.
@@ -75,6 +78,7 @@ pub fn spawn(
     app: Arc<TaskApp>,
     engine: Option<Arc<dyn Inference>>,
     engines: Option<Arc<dyn ModelEngines>>,
+    wt: Option<Arc<WorkTree>>,
 ) -> ScheduleHandle {
     let handle = ScheduleHandle::new();
     let state = Arc::clone(&handle.state);
@@ -82,7 +86,12 @@ pub fn spawn(
         let mut tick = tokio::time::interval(Duration::from_secs(TICK_SECS));
         loop {
             tick.tick().await;
-            run_due(&app, engine.as_ref(), engines.as_deref(), &state).await;
+            let runners = RoutineRunners {
+                engine: engine.as_ref(),
+                engines: engines.as_deref(),
+                wt: wt.as_deref(),
+            };
+            run_due(&app, runners, &state).await;
         }
     });
     handle
@@ -98,8 +107,7 @@ pub fn unix_now() -> u64 {
 /// Due decisions keep the lock scope tiny; pipeline runs happen unlocked.
 async fn run_due(
     app: &TaskApp,
-    engine: Option<&Arc<dyn Inference>>,
-    engines: Option<&dyn ModelEngines>,
+    runners: RoutineRunners<'_>,
     state: &Arc<RwLock<State>>,
 ) {
     let now = unix_now();
@@ -139,8 +147,7 @@ async fn run_due(
             super::routine_run::run_routine(
                 app,
                 &app.store,
-                engine.cloned().as_ref(),
-                engines,
+                runners,
                 &routine,
                 task_rs::ROUTINE_TRIGGER_CRON,
                 None,
