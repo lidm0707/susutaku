@@ -4,7 +4,9 @@
 
 use std::sync::Arc;
 
-use task_rs::{ROUTINE_TRIGGER_MANUAL, RoutineRow, RoutineRunRow, StoreError};
+use task_rs::{
+    ROUTINE_TRIGGER_MANUAL, ROUTINE_TRIGGER_REPLY, RoutineRow, RoutineRunRow, StoreError,
+};
 
 use crate::port::outbound::{Inference, ModelEngines};
 
@@ -21,6 +23,18 @@ pub enum RoutineRunStatus {
     Failed,
 }
 
+/// A reply sent from a run's HTML page: the routine runs again with its
+/// previous output and what the user submitted.
+#[derive(Debug, Clone)]
+pub struct RoutineReply {
+    pub previous_output: String,
+    pub text: String,
+}
+
+const REPLY_PREVIOUS_HEAD: &str = "\n\n--- your previous output ---\n";
+const REPLY_USER_HEAD: &str = "\n\n--- the user replied (from the page you made) ---\n";
+const REPLY_TAIL: &str = "\n\nContinue from the reply.";
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct RoutineRun {
     pub status: RoutineRunStatus,
@@ -36,8 +50,9 @@ pub async fn run_routine(
     engines: Option<&dyn ModelEngines>,
     routine: &RoutineRow,
     trigger: &'static str,
+    reply: Option<&RoutineReply>,
 ) -> Result<RoutineRun, StoreError> {
-    let outcome = execute(app, engine, engines, routine).await;
+    let outcome = execute(app, engine, engines, routine, reply).await;
     let ok = outcome.status == RoutineRunStatus::Ok;
     let summary = summarize(&outcome);
     store
@@ -51,13 +66,13 @@ pub async fn run_routine(
             routine.id
         );
     }
-    discord_alert(routine, ok, &outcome.output);
+    discord_alert(routine, ok, trigger, &outcome.output);
     crate::app::events::publish(crate::app::events::EventKind::Notification);
     Ok(outcome)
 }
 
 /// Fire-and-forget Discord post when the routine opts in and a webhook is set.
-fn discord_alert(routine: &RoutineRow, ok: bool, summary: &str) {
+fn discord_alert(routine: &RoutineRow, ok: bool, trigger: &str, output: &str) {
     if !routine.discord_notify {
         return;
     }
@@ -66,21 +81,29 @@ fn discord_alert(routine: &RoutineRow, ok: bool, summary: &str) {
     };
     // Stored mentions were validated on save; a bad row just pings nobody.
     let mentions = task_rs::parse_discord_mentions(&routine.discord_mention).unwrap_or_default();
-    let (name, summary) = (routine.name.clone(), summary.to_owned());
-    tokio::task::spawn_blocking(move || {
-        crate::infra::alerts::notify_routine_finished(&url, &name, ok, &summary, &mentions);
-    });
+    let post = crate::infra::alerts::RoutinePost {
+        name: routine.name.clone(),
+        agent: routine.agent.clone(),
+        trigger: trigger.to_owned(),
+        ok,
+        output: output.to_owned(),
+        mentions,
+    };
+    tokio::task::spawn_blocking(move || crate::infra::alerts::notify_routine_finished(&url, &post));
 }
 
-/// Manual run from the API; returns the run plus the freshly stored row.
+/// Manual run from the API (a plain "run now", or a reply from the last
+/// run's page); returns the run plus the freshly stored row.
 pub async fn run_routine_manual(
     app: &TaskApp,
     store: &crate::infra::postgres::Store,
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
     routine: &RoutineRow,
+    reply: Option<&RoutineReply>,
 ) -> Result<(RoutineRun, RoutineRunRow), StoreError> {
-    let run = run_routine(app, store, engine, engines, routine, ROUTINE_TRIGGER_MANUAL).await?;
+    let trigger = if reply.is_some() { ROUTINE_TRIGGER_REPLY } else { ROUTINE_TRIGGER_MANUAL };
+    let run = run_routine(app, store, engine, engines, routine, trigger, reply).await?;
     let row = store
         .routine_runs(routine.id)
         .await?
@@ -95,6 +118,7 @@ async fn execute(
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
     routine: &RoutineRow,
+    reply: Option<&RoutineReply>,
 ) -> RoutineRun {
     let Some(engine) = engine else {
         return fail(NOTE_NO_ENGINE);
@@ -117,6 +141,13 @@ async fn execute(
         }
     }
     prompt.push_str(&routine.instruction);
+    if let Some(r) = reply {
+        prompt.push_str(REPLY_PREVIOUS_HEAD);
+        prompt.push_str(&r.previous_output);
+        prompt.push_str(REPLY_USER_HEAD);
+        prompt.push_str(&r.text);
+        prompt.push_str(REPLY_TAIL);
+    }
     let model = cfg.as_ref().map(|c| c.model.trim()).unwrap_or("");
     let routed = engines
         .and_then(|e| e.engine_for(model))

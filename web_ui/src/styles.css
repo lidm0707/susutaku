@@ -5536,6 +5536,17 @@ select.agent-multi {
   align-items: center;
   gap: 0.7rem;
   min-width: 0;
+  flex: 1;
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.routine-main:hover .routine-name {
+  text-decoration: underline;
 }
 
 .routine-name {

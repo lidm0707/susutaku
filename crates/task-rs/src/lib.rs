@@ -51,9 +51,10 @@ pub use artifact::{
 };
 pub use resource::{ResourceRow, UpsertResource};
 pub use routine::{
-    DISCORD_CONTENT_MAX_CHARS, DISCORD_MENTION_MAX_CHARS, DiscordMention, ROUTINE_TRIGGER_CRON,
+    DISCORD_CONTENT_MAX_CHARS, DISCORD_MENTION_MAX_CHARS, DiscordMention, ROUTINE_TRIGGER_CRON, ROUTINE_TRIGGER_REPLY,
     ROUTINE_SUMMARY_CHARS, ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineRow, RoutineRunRow,
-    parse_discord_mentions, routine_finish_message, routine_summary,
+    extract_html, parse_discord_mentions, routine_finish_message, routine_summary,
+    text_without_html,
 };
 pub use skill::{NewSkill, SkillRow};
 pub use store::{

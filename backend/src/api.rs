@@ -68,6 +68,8 @@ struct ZaiChatDeps {
     artifacts: Arc<dyn crate::port::outbound::ArtifactRepo>,
     /// Live chat runs keyed by client run id, for cancellation.
     cancels: CancelRegistry,
+    /// Text of turns still running, per thread (survives a page reload).
+    live: Arc<crate::app::live_turns::LiveTurns>,
 }
 
 /// Registry of in-flight chat runs: run id → cancel flag.
@@ -165,6 +167,7 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
             crate::infra::postgres::PgTask::new(task_store_for_resources),
         ))),
         cancels: Arc::new(std::sync::RwLock::new(std::collections::HashMap::new())),
+        live: crate::app::live_turns::LiveTurns::new(),
     })
 }
 
@@ -292,6 +295,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
             get(list_chat_messages).delete(delete_chat_thread),
         )
         .route("/api/chat/threads/{id}/compact", post(compact_chat_thread))
+        .route("/api/chat/threads/{id}/live", get(live_chat_turns))
         .route("/api/sandbox", get(list_sandboxes))
         .route("/api/sandbox/logs", get(sandbox_logs))
         .route("/api/host", get(host_spec_handler))
@@ -1302,7 +1306,8 @@ async fn chat_codex(
     .map_err(|e| ApiError::internal(e.to_string()))?
     .map_err(ApiError::internal)?;
     if let Some(thread_id) = req.thread_id {
-        persist_transcript(state.store.clone(), thread_id, &req.message, &reply).await;
+        persist_user_message(&state.store, thread_id, &req.message).await;
+        persist_reply(&state.store, thread_id, &reply).await;
     }
     Ok(Json(ChatReply {
         model,
@@ -1925,15 +1930,17 @@ fn stream_event(name: &str, data: &str) -> Result<Event, Infallible> {
     Ok(Event::default().event(name).data(data))
 }
 
-async fn persist_transcript(
-    store: std::sync::Arc<crate::infra::postgres::Store>,
+async fn persist_user_message(
+    store: &crate::infra::postgres::Store,
     thread_id: i64,
     user_text: &str,
-    reply_text: &str,
 ) {
     if let Err(e) = store.add_chat_message(thread_id, "user", user_text).await {
         tracing::warn!("chat transcript save (user) failed: {e}");
     }
+}
+
+async fn persist_reply(store: &crate::infra::postgres::Store, thread_id: i64, reply_text: &str) {
     if let Err(e) = store
         .add_chat_message(thread_id, "assistant", reply_text)
         .await
@@ -2019,17 +2026,32 @@ async fn chat_zai_stream(
     let (done_tx, done_rx) = tokio::sync::oneshot::channel::<Result<ChatReply, String>>();
     let store = deps.store.clone();
     let thread_id = req.thread_id;
-    let user_text = req.message.clone();
     let agent = req.agent.clone();
     let run_key = req.run_id;
     let cancels = deps.cancels.clone();
+    // The user's message is saved now, and the reply's text is mirrored in
+    // `live` while it runs, so a reloaded page still shows the turn.
+    let live_turn = match thread_id {
+        Some(tid) => {
+            persist_user_message(&store, tid, &req.message).await;
+            let live_id = deps.live.start(tid, agent.clone());
+            spawn_live_mirror(deps.live.clone(), event_tx.subscribe(), tid, live_id);
+            Some((tid, live_id))
+        }
+        None => None,
+    };
+    let live = deps.live.clone();
     tokio::spawn(async move {
-        let reply = match zai.execute(cmd).await {
+        let result = zai.execute(cmd).await;
+        if let Some((tid, live_id)) = live_turn {
+            if let Ok(outcome) = &result {
+                persist_reply(&store, tid, &outcome.text).await;
+            }
+            live.finish(tid, live_id);
+        }
+        let reply = match result {
             Ok(outcome) => {
                 note_chat_reply(manager, agent, &outcome.text).await;
-                if let Some(thread_id) = thread_id {
-                    persist_transcript(store, thread_id, &user_text, &outcome.text).await;
-                }
                 const ZERO_TPS: f64 = 0.0;
                 let tools: Vec<ToolUseDto> =
                     outcome.tools.iter().map(ToolUseDto::from_use).collect();
@@ -2125,6 +2147,33 @@ async fn chat_zai_stream(
         }
     });
     Ok(Sse::new(ReceiverStream::new(rx)))
+}
+
+/// Copy a turn's stream into the live registry until the engine drops it.
+fn spawn_live_mirror(
+    live: Arc<crate::app::live_turns::LiveTurns>,
+    mut events: tokio::sync::broadcast::Receiver<StreamEvent>,
+    thread_id: i64,
+    live_id: u64,
+) {
+    tokio::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(StreamEvent::Turn) => live.new_round(thread_id, live_id),
+                Ok(StreamEvent::Delta(text)) => live.push(thread_id, live_id, &text),
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    });
+}
+
+/// Turns still running in a thread, with the text written so far.
+async fn live_chat_turns(
+    Extension(deps): Extension<Arc<ZaiChatDeps>>,
+    Path(id): Path<i64>,
+) -> Json<Vec<crate::app::live_turns::LiveTurn>> {
+    Json(deps.live.of_thread(id))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -4071,11 +4120,22 @@ async fn delete_routine(
     Ok("ok")
 }
 
+/// Optional body of `POST /api/routines/{id}/run`: a reply from the HTML
+/// page of an earlier run sends that run's output plus the reply to the agent.
+#[derive(Deserialize, Default, utoipa::ToSchema)]
+struct RoutineRunRequest {
+    /// The earlier run the reply answers.
+    run_id: Option<i64>,
+    /// What the user submitted on the page (form fields as JSON text, or any text).
+    reply: Option<String>,
+}
+
 /// Run a routine right now; the run record is stored for owner review.
 async fn run_routine_now(
     State(state): State<TaskStore>,
     axum::extract::Path(id): axum::extract::Path<i64>,
     user: AuthUser,
+    body: Option<Json<RoutineRunRequest>>,
 ) -> Result<Json<RoutineRunDto>, ApiError> {
     require_owner(&user)?;
     let routine = state
@@ -4084,12 +4144,27 @@ async fn run_routine_now(
         .await
         .map_err(store_err)?
         .ok_or_else(routine_not_found)?;
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let reply = match req.reply.filter(|r| !r.trim().is_empty()) {
+        Some(text) => {
+            let runs = state.store.routine_runs(id).await.map_err(store_err)?;
+            let previous = req
+                .run_id
+                .and_then(|rid| runs.iter().find(|r| r.id == rid))
+                .or(runs.first())
+                .map(|r| r.output.clone())
+                .unwrap_or_default();
+            Some(crate::app::routine_run::RoutineReply { previous_output: previous, text })
+        }
+        None => None,
+    };
     let (_, row) = crate::app::routine_run::run_routine_manual(
         &state.app,
         &state.store,
         state.engine.as_ref(),
         state.engines.as_deref(),
         &routine,
+        reply.as_ref(),
     )
     .await
     .map_err(task_err)?;

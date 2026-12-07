@@ -7,6 +7,7 @@ pub mod board;
 pub mod card_run;
 pub mod chat;
 pub mod events;
+pub mod live_turns;
 pub mod routine_run;
 pub mod say_hi;
 pub mod schedule_work;

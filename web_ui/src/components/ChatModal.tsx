@@ -17,6 +17,8 @@ import {
   fetch_agent_machine,
   fetch_agents,
   fetch_chat_messages,
+  fetch_live_turns,
+  type LiveTurn,
   fetch_chat_threads,
   fetch_cards,
   fetch_codex_models,
@@ -161,6 +163,12 @@ function write_last_key(project: number | null, key: string | null) {
     localStorage.setItem(LAST_THREAD_KEY, JSON.stringify(all));
   } catch {}
 }
+
+/// How often a thread with turns started elsewhere (another tab, before a
+/// reload) checks the backend for their progress.
+const LIVE_POLL_MS = 1500;
+/// Live-turn bubbles get ids far below any real message id.
+const LIVE_ID_BASE = -1_000_000;
 
 // url query param that opens the chat docked on a shared thread (?chat=<server id>)
 export const CHAT_PARAM = "chat";
@@ -362,7 +370,19 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
   // "chat" = message log, "agent" = zed-like pane of the last agent text
   const [pane, setPane] = useState<"chat" | "agent">("chat");
   const active = threads.find((t) => t.id === activeId) ?? threads[0];
-  const messages = active.messages;
+  // turns of the active thread that run on the backend but were not started
+  // by this tab (page reloaded mid-turn): shown as pending bubbles
+  const [liveTurns, setLiveTurns] = useState<LiveTurn[]>([]);
+  const messages: Msg[] = [
+    ...active.messages,
+    ...liveTurns.map((t) => ({
+      id: LIVE_ID_BASE - t.id,
+      role: "assistant" as const,
+      text: t.text,
+      pending: true,
+      agent_name: t.agent ?? undefined,
+    })),
+  ];
   const sortedThreads = [...threads].sort(
     (a, b) => b.updated_at - a.updated_at || b.id - a.id
   );
@@ -521,6 +541,52 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
       .finally(() => loadingThreads.current.delete(t.id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Poll the active thread for turns running on the backend that this tab
+  // isn't streaming; when they end, reload the saved transcript.
+  useEffect(() => {
+    setLiveTurns([]);
+    const tid = active.id;
+    const server_id = active.server_id;
+    if (!open || server_id === null) return;
+    let had = false;
+    let stop = false;
+    const tick = async () => {
+      if (busyTidsRef.current.includes(tid)) {
+        had = false;
+        setLiveTurns([]);
+        return;
+      }
+      const turns = await fetch_live_turns(server_id).catch(() => [] as LiveTurn[]);
+      if (stop) return;
+      setLiveTurns(turns);
+      if (had && turns.length === 0) {
+        const rows = await fetch_chat_messages(server_id).catch(() => null);
+        if (rows && !stop)
+          setThreads((ts) =>
+            ts.map((x) =>
+              x.id === tid
+                ? {
+                    ...x,
+                    loaded: true,
+                    messages: [
+                      ...rows.map((m) => ({ id: m.id, role: m.role === "user" ? ("user" as const) : ("assistant" as const), text: m.text })),
+                      ...x.messages.filter((m) => m.pending),
+                    ],
+                  }
+                : x
+            )
+          );
+      }
+      had = turns.length > 0;
+    };
+    void tick();
+    const timer = setInterval(() => void tick(), LIVE_POLL_MS);
+    return () => {
+      stop = true;
+      clearInterval(timer);
+    };
+  }, [open, active.id, active.server_id]);
 
   // Fetch a server thread's messages the first time it is opened.
   useEffect(() => {
@@ -1267,9 +1333,12 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
                   />
                 )}
                 {m.pending ? (
-                  <span className="run-dots" role="status" aria-label="agent is running">
-                    <span /><span /><span />
-                  </span>
+                  <>
+                    {m.text ? <MessageText text={m.text} /> : null}
+                    <span className="run-dots" role="status" aria-label="agent is running">
+                      <span /><span /><span />
+                    </span>
+                  </>
                 ) : m.failed ? (
                   <p className="error">{m.error ?? "run failed"}</p>
                 ) : (

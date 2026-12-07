@@ -986,6 +986,20 @@ export async function fetch_chat_messages(thread_id: number): Promise<ChatMessag
   return res.json();
 }
 
+/// A turn still running in a thread (backend `LiveTurn`): survives a reload.
+export interface LiveTurn {
+  id: number;
+  agent: string | null;
+  /// Text of the current inference round so far.
+  text: string;
+}
+
+export async function fetch_live_turns(thread_id: number): Promise<LiveTurn[]> {
+  const res = await fetch(`${API_BASE}/api/chat/threads/${thread_id}/live`);
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return res.json();
+}
+
 /// Zed-style compaction: the backend summarizes the transcript and collapses
 /// the stored history into that summary; returns the summary text.
 export async function compact_chat_thread(thread_id: number): Promise<string> {
@@ -1445,6 +1459,18 @@ export async function delete_routine(id: number): Promise<void> {
 export async function run_routine(id: number): Promise<RoutineRun> {
   return (
     await api(`/api/routines/${id}/run`, { method: "POST" })
+  ).json();
+}
+
+/// Send what a run's HTML page submitted back to the agent: the routine runs
+/// again with that run's output and the reply in its prompt (owner only).
+export async function reply_routine(id: number, run_id: number, reply: string): Promise<RoutineRun> {
+  return (
+    await api(`/api/routines/${id}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id, reply }),
+    })
   ).json();
 }
 

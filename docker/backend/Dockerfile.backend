@@ -24,9 +24,12 @@ FROM debian:stable-slim AS backend-runtime
 # node + @openai/codex: the codex oauth bridge and `codex exec` need the CLI
 # in the image (there is no codex on the container PATH otherwise).
 # socat: relays the published 1455 callback port to codex's 127.0.0.1 listener.
+# chromium + fonts: headless screenshots of routine HTML for Discord alerts
+# (infra/screenshot.rs); Thai + emoji fonts so pages render as written.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl nodejs npm socat \
         podman fuse-overlayfs nftables \
+        chromium fonts-thai-tlwg fonts-noto-core fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
     && npm install -g @openai/codex
 # Nested rootless podman: OrbStack-style cgroup hierarchies don't support
