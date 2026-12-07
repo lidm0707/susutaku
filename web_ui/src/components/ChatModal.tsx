@@ -113,6 +113,9 @@ const CARD_MENTION_RE = /#card:(\d+)/g;
 // board tool summary the backend emits after an agent creates a card
 const CARD_CREATED_RE = /^card (\d+) created in project (\d+): (.+)$/;
 
+// first id of a message created in this tab (see `nextId`)
+const LOCAL_MSG_ID_START = -1;
+
 const DOCK_KEY = "chat_dock";
 
 // per-thread composer drafts survive a page refresh (local threads have no
@@ -344,7 +347,11 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
   const [capscreenOpen, setCapscreenOpen] = useState(false);
   const [pendingImages, setPendingImages] = useState<string[]>([]);
   const [inputDrag, setInputDrag] = useState(false);
-  const nextId = useRef(1);
+  // Ids of messages made in this tab count DOWN from -1: messages loaded from
+  // the server carry their database id (1, 2, 3, …), and a local id that
+  // equals one of those would make `patch_msg` write a streamed reply into
+  // another thread's (or an older) message.
+  const nextId = useRef(LOCAL_MSG_ID_START);
 
   // per-thread in-flight run counter: runs can overlap when a send interrupts
   // the current reply and starts a new one right away
@@ -965,8 +972,8 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
     const myRunIds: string[] = [];
     if (tid === activeIdRef.current) stickBottom.current = true;
     set_title_from(tid, text || "image");
-    const userId = nextId.current++;
-    const replyIds = selected.map(() => nextId.current++);
+    const userId = nextId.current--;
+    const replyIds = selected.map(() => nextId.current--);
     try {
     const image = attachedImage;
     patch_thread(tid, (m) => [
@@ -1123,7 +1130,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
   use_card_created((card) => {
     patch_thread(activeIdRef.current, (m) => [
       ...m,
-      { id: nextId.current++, role: "assistant", text: "", card },
+      { id: nextId.current--, role: "assistant", text: "", card },
     ]);
     setToast(`card #${card.id} created — click it in chat to open`);
   });
@@ -1148,7 +1155,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
       if (!sid) throw new Error("no server thread");
       const summary = await compact_chat_thread(sid);
       patch_thread(tid, () => [
-        { id: nextId.current++, role: "assistant" as const, text: `[compacted] ${summary}` },
+        { id: nextId.current--, role: "assistant" as const, text: `[compacted] ${summary}` },
       ]);
       setToast("context full — thread compacted");
       return true;

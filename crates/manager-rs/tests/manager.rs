@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use manager_rs::manager::{AGENTS_ROOT, Manager};
+use manager_rs::manager::{AGENTS_ROOT, Manager, chat_slot_key};
 
 #[test]
 fn stale_work_tree_is_reclaimed_on_spawn() {
@@ -140,4 +140,50 @@ fn per_task_spawns_are_isolated_slots_of_one_agent() {
 
     manager.finish("par#43").expect("finish 43");
     assert!(manager.snapshot().is_empty());
+}
+
+/// One agent talking in two chats gets two sandboxes: a file written in
+/// one chat is not there in the other, and ending a chat tears down only
+/// that chat's slot.
+#[test]
+fn chats_of_one_agent_do_not_share_a_sandbox() {
+    let manager = Manager::new();
+    let a = manager.spawn_chat("chatty", "101").expect("chat 101");
+    let b = manager.spawn_chat("chatty", "102").expect("chat 102");
+    assert_ne!(a, b, "one slot per chat");
+    assert_eq!(a, chat_slot_key("chatty", "101"));
+    assert_eq!(manager.spawn_chat("chatty", "101").expect("again"), a, "reused");
+
+    manager.run(&a, "echo secret-of-101 > note.txt").expect("write in 101");
+    let seen = manager.run(&b, "cat note.txt 2>/dev/null || echo missing").expect("read in 102");
+    assert_eq!(seen.trim(), "missing", "chat 102 must not see chat 101's file");
+    let own = manager.run(&a, "cat note.txt").expect("read in 101");
+    assert_eq!(own.trim(), "secret-of-101");
+
+    assert_eq!(manager.finish_chat("101"), 1);
+    assert!(!manager.has_slot(&a));
+    assert!(manager.has_slot(&b), "the other chat keeps its slot");
+    assert_eq!(manager.finish_chat("102"), 1);
+    assert_eq!(manager.finish_chat("102"), 0);
+}
+
+#[test]
+fn idle_chat_slots_are_swept_and_other_slots_stay() {
+    let manager = Manager::new();
+    let chat = manager.spawn_chat("sweeper", "201").expect("chat");
+    manager.spawn("sweeper").expect("bare slot");
+    manager.spawn_task("sweeper", "card-7", None).expect("card slot");
+
+    // nothing is older than a day
+    assert_eq!(manager.finish_idle_chats(manager_rs::manager::CHAT_SLOT_TTL_SECS), 0);
+    assert!(manager.has_slot(&chat));
+
+    // a slot idle for more than one second counts as stale with ttl 0
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert_eq!(manager.finish_idle_chats(0), 1, "only the chat slot is swept");
+    assert!(!manager.has_slot(&chat));
+    assert!(manager.has_slot("sweeper"));
+    assert!(manager.has_slot("sweeper#card-7"));
+    manager.finish("sweeper").expect("finish bare");
+    manager.finish("sweeper#card-7").expect("finish card");
 }

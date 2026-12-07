@@ -183,6 +183,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
     providers: Arc<crate::infra::providers::ProviderRegistry>,
 ) -> Router {
     let task_store_for_sched = task_store.clone();
+    let chat_store = task_store.clone();
     let core = Router::new()
         .route("/api/health", get(health))
         .route("/api/models/select", post(select_model))
@@ -320,6 +321,9 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         std::sync::Arc::new(crate::app::task::build(task_store_for_sched)),
         use_case.inference(),
         Some(engines.clone()),
+        Some(std::sync::Arc::new(crate::app::card_run::WorkTree::new(
+            manager.clone(),
+        ))),
     ));
     let engine = use_case.inference();
     core.merge(auth)
@@ -339,6 +343,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         )))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .layer(Extension(manager))
+        .layer(Extension(chat_store))
 }
 
 fn task_router(state: TaskStore) -> Router {
@@ -1157,6 +1162,7 @@ async fn select_model<T: ModelSwitch>(
 )]
 async fn chat<T: ChatHandling>(
     Extension(manager): Extension<Arc<manager_rs::manager::Manager>>,
+    Extension(store): Extension<Arc<crate::infra::postgres::Store>>,
     State(use_case): State<Arc<T>>,
     headers: axum::http::HeaderMap,
     Json(req): Json<ChatRequest>,
@@ -1166,7 +1172,13 @@ async fn chat<T: ChatHandling>(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(BEARER_PREFIX))
         .map(str::to_string);
-    note_chat_agent(manager.clone(), req.agent.clone(), &req.message).await;
+    note_chat_agent(manager.clone(), req.agent.clone(), req.thread_id, &req.message).await;
+    // The thread's earlier turns travel in the prompt; this turn is saved
+    // to the thread so the next one (and a reloaded page) has it.
+    let history = thread_history(&store, req.thread_id).await;
+    if let Some(thread_id) = req.thread_id {
+        persist_user_message(&store, thread_id, &req.message).await;
+    }
     let outcome = use_case
         .execute(ChatCmd {
             message: req.message,
@@ -1178,12 +1190,16 @@ async fn chat<T: ChatHandling>(
             model: req.model.clone(),
             image: None,
             thread_id: req.thread_id.map(|id| id.to_string()),
+            history,
             card_id: req.card_id,
             project_id: req.project_id,
         })
         .await
         .map_err(ApiError::internal)?;
-    note_chat_reply(manager, req.agent, &outcome.text).await;
+    note_chat_reply(manager, req.agent, req.thread_id, &outcome.text).await;
+    if let Some(thread_id) = req.thread_id {
+        persist_reply(&store, thread_id, &outcome.text).await;
+    }
     let tools: Vec<ToolUseDto> = outcome.tools.iter().map(ToolUseDto::from_use).collect();
     Ok(Json(ChatReply {
         model: outcome.model,
@@ -1760,11 +1776,35 @@ async fn remove_env_var(
     }))
 }
 
-/// Registers a chat agent with the manager (spawn on demand) and records the
-/// user message in its transcript, so the agent shows in machines/inspect.
+/// Text goes into the transcript of the sandbox `agent` has for this chat
+/// thread — only when that sandbox exists (the chat used `AGENT_RUN`). It is
+/// never written to the agent's bare slot: that one is shared by every chat
+/// of the agent, and chats must not see each other.
+fn push_chat_context(
+    manager: &manager_rs::manager::Manager,
+    agent: &str,
+    thread: Option<i64>,
+    text: &str,
+) {
+    let Some(thread) = thread else {
+        return;
+    };
+    let slot = manager_rs::manager::chat_slot_key(agent, &thread.to_string());
+    if !manager.has_slot(&slot) {
+        return;
+    }
+    if let Err(e) = manager.push_context(&slot, text) {
+        tracing::warn!("chat agent {agent} context: {e}");
+    }
+}
+
+/// Registers a chat agent with the manager (spawn on demand) so it shows in
+/// machines/inspect, and records the user message in the transcript of its
+/// sandbox for this chat thread (see [`push_chat_context`]).
 fn note_chat_agent(
     manager: Arc<manager_rs::manager::Manager>,
     agent: Option<String>,
+    thread: Option<i64>,
     message: &str,
 ) -> impl std::future::Future<Output = ()> + Send {
     let message = message.to_string();
@@ -1777,19 +1817,19 @@ fn note_chat_agent(
                 tracing::warn!("chat agent {agent} spawn: {e}");
                 return;
             }
-            if let Err(e) = manager.push_context(agent, &message) {
-                tracing::warn!("chat agent {agent} context: {e}");
-            }
+            push_chat_context(&manager, agent, thread, &message);
         })
         .await
         .ok();
     }
 }
 
-/// Appends the assistant reply to the chat agent's transcript.
+/// Appends the assistant reply to the transcript of the agent's sandbox for
+/// this chat thread (see [`push_chat_context`]).
 fn note_chat_reply(
     manager: Arc<manager_rs::manager::Manager>,
     agent: Option<String>,
+    thread: Option<i64>,
     reply: &str,
 ) -> impl std::future::Future<Output = ()> + Send {
     let reply = format!("assistant: {reply}");
@@ -1798,9 +1838,7 @@ fn note_chat_reply(
             let Some(agent) = agent.as_deref().map(str::trim).filter(|a| !a.is_empty()) else {
                 return;
             };
-            if let Err(e) = manager.push_context(agent, &reply) {
-                tracing::warn!("chat agent {agent} context: {e}");
-            }
+            push_chat_context(&manager, agent, thread, &reply);
         })
         .await
         .ok();
@@ -1852,7 +1890,7 @@ async fn chat_zai(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(BEARER_PREFIX))
         .map(str::to_string);
-    note_chat_agent(manager.clone(), req.agent.clone(), &req.message).await;
+    note_chat_agent(manager.clone(), req.agent.clone(), req.thread_id, &req.message).await;
     let engine = ZaiEngine::new(deps.settings.clone(), req.model.clone());
     let zai_deps_ = deps.clone();
     let zai = ChatUseCase::new(
@@ -1869,6 +1907,8 @@ async fn chat_zai(
     .with_mem_notes(zai_deps_.mem_notes.clone())
     .with_resources(deps.resources.clone())
     .with_artifacts(deps.artifacts.clone());
+    // Loaded before this turn's user message is saved.
+    let history = thread_history(&deps.store, req.thread_id).await;
     let message = match build_system_message(&req.system)? {
         Some(sys) => format!("{}\n\n{}", sys.content, req.message),
         None => req.message.clone(),
@@ -1889,12 +1929,13 @@ async fn chat_zai(
             model: None,
             image: gated_image,
             thread_id: req.thread_id.map(|id| id.to_string()),
+            history,
             card_id: req.card_id,
             project_id: req.project_id,
         })
         .await
         .map_err(ApiError::internal)?;
-    note_chat_reply(manager, req.agent, &outcome.text).await;
+    note_chat_reply(manager, req.agent, req.thread_id, &outcome.text).await;
     if let Some(thread_id) = req.thread_id {
         let store = deps.store.clone();
         let (user_text, reply_text) = (req.message, outcome.text.clone());
@@ -1934,6 +1975,22 @@ fn stream_event(name: &str, data: &str) -> Result<Event, Infallible> {
     Ok(Event::default().event(name).data(data))
 }
 
+/// Earlier turns of a chat thread as a prompt block (empty without a thread
+/// or on a store error — the turn still runs, just without memory). Call it
+/// BEFORE the new user message is saved, so that message is not in it.
+async fn thread_history(store: &crate::infra::postgres::Store, thread_id: Option<i64>) -> String {
+    let Some(thread_id) = thread_id else {
+        return String::new();
+    };
+    match store.list_chat_messages(thread_id).await {
+        Ok(msgs) => task_rs::history_block(&msgs, task_rs::HISTORY_MAX_CHARS),
+        Err(e) => {
+            tracing::warn!("chat thread {thread_id}: history not loaded: {e}");
+            String::new()
+        }
+    }
+}
+
 async fn persist_user_message(
     store: &crate::infra::postgres::Store,
     thread_id: i64,
@@ -1968,7 +2025,7 @@ async fn chat_zai_stream(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(BEARER_PREFIX))
         .map(str::to_string);
-    note_chat_agent(manager.clone(), req.agent.clone(), &req.message).await;
+    note_chat_agent(manager.clone(), req.agent.clone(), req.thread_id, &req.message).await;
     let (event_tx, _) = tokio::sync::broadcast::channel::<StreamEvent>(STREAM_EVENT_CAPACITY);
     let cancel = CancelFlag::new();
     if let Some(run_id) = req.run_id.clone() {
@@ -2005,6 +2062,8 @@ async fn chat_zai_stream(
         crate::app::approval::global(),
         approval_tx,
     )));
+    // Loaded before this turn's user message is saved.
+    let history = thread_history(&deps.store, req.thread_id).await;
     let message = match build_system_message(&req.system)? {
         Some(sys) => format!("{}\n\n{}", sys.content, req.message),
         None => req.message.clone(),
@@ -2024,6 +2083,7 @@ async fn chat_zai_stream(
         model: None,
         image: gated_image,
         thread_id: req.thread_id.map(|id| id.to_string()),
+        history,
         card_id: req.card_id,
         project_id: req.project_id,
     };
@@ -2055,7 +2115,7 @@ async fn chat_zai_stream(
         }
         let reply = match result {
             Ok(outcome) => {
-                note_chat_reply(manager, agent, &outcome.text).await;
+                note_chat_reply(manager, agent, thread_id, &outcome.text).await;
                 const ZERO_TPS: f64 = 0.0;
                 let tools: Vec<ToolUseDto> =
                     outcome.tools.iter().map(ToolUseDto::from_use).collect();
@@ -2303,6 +2363,7 @@ async fn compact_chat_thread(
             model: None,
             image: None,
             thread_id: None,
+            history: String::new(),
             card_id: None,
             project_id: None,
         })
@@ -2333,10 +2394,13 @@ async fn list_chat_messages(
 }
 
 async fn delete_chat_thread(
+    Extension(manager): Extension<Arc<manager_rs::manager::Manager>>,
     Extension(deps): Extension<Arc<ZaiChatDeps>>,
     Path(id): Path<i64>,
 ) -> Result<StatusCode, ApiError> {
     deps.store.delete_chat_thread(id).await.map_err(store_err)?;
+    // The thread's agent sandboxes (`AGENT_RUN`) go with it.
+    let _ = tokio::task::spawn_blocking(move || manager.finish_chat(&id.to_string())).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3973,6 +4037,18 @@ struct RoutineDto {
     enabled: bool,
     discord_notify: bool,
     discord_mention: String,
+    /// agent | script | script_agent.
+    #[schema(value_type = String)]
+    kind: task_rs::RoutineKind,
+    /// Script run in the podman sandbox (script kinds).
+    script: String,
+    /// rust (default) | bash.
+    #[schema(value_type = String)]
+    script_lang: task_rs::ScriptLang,
+    /// Sandbox image for the script; empty = default image.
+    image: String,
+    /// Outbound internet for the script.
+    network: bool,
     created_at: String,
 }
 
@@ -3987,6 +4063,11 @@ impl From<task_rs::RoutineRow> for RoutineDto {
             enabled: r.enabled,
             discord_notify: r.discord_notify,
             discord_mention: r.discord_mention,
+            kind: r.kind,
+            script: r.script,
+            script_lang: r.script_lang,
+            image: r.image,
+            network: r.network,
             created_at: r.created_at,
         }
     }
@@ -4038,6 +4119,23 @@ struct RoutineRequest {
     /// Pings: @everyone, @here, user id, <@id>, <@&id>, role:id.
     #[serde(default)]
     discord_mention: String,
+    /// agent (default) | script | script_agent.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    kind: task_rs::RoutineKind,
+    /// Script run in the podman sandbox (required for script kinds).
+    #[serde(default)]
+    script: String,
+    /// rust (default; one std-only file, compiled with rustc) | bash.
+    #[serde(default)]
+    #[schema(value_type = String)]
+    script_lang: task_rs::ScriptLang,
+    /// Sandbox image for the script; empty = default image.
+    #[serde(default)]
+    image: String,
+    /// Outbound internet for the script (default off).
+    #[serde(default)]
+    network: bool,
 }
 
 impl RoutineRequest {
@@ -4050,6 +4148,11 @@ impl RoutineRequest {
             enabled: self.enabled,
             discord_notify: self.discord_notify,
             discord_mention: self.discord_mention.trim().to_owned(),
+            kind: self.kind,
+            script: self.script.clone(),
+            script_lang: self.script_lang,
+            image: self.image.trim().to_owned(),
+            network: self.network,
         }
     }
 }
@@ -4070,6 +4173,7 @@ async fn create_routine(
     require_owner(&user)?;
     validate_routine_cron(&req.cron)?;
     validate_routine_mention(&req.discord_mention)?;
+    validate_routine_script(&req)?;
     let id = state
         .store
         .add_routine(&req.draft())
@@ -4099,6 +4203,7 @@ async fn update_routine(
     require_owner(&user)?;
     validate_routine_cron(&req.cron)?;
     validate_routine_mention(&req.discord_mention)?;
+    validate_routine_script(&req)?;
     state
         .store
         .update_routine(id, &req.draft())
@@ -4168,8 +4273,11 @@ async fn run_routine_now(
     let (_, row) = crate::app::routine_run::run_routine_manual(
         &state.app,
         &state.store,
-        state.engine.as_ref(),
-        state.engines.as_deref(),
+        crate::app::routine_run::RoutineRunners {
+            engine: state.engine.as_ref(),
+            engines: state.engines.as_deref(),
+            wt: state.wt.as_deref(),
+        },
         &routine,
         reply.as_ref(),
     )
@@ -4233,6 +4341,10 @@ fn validate_routine_mention(raw: &str) -> Result<(), ApiError> {
     task_rs::parse_discord_mentions(raw)
         .map(|_| ())
         .map_err(ApiError::bad_request)
+}
+
+fn validate_routine_script(req: &RoutineRequest) -> Result<(), ApiError> {
+    task_rs::validate_routine_script(req.kind, &req.script).map_err(ApiError::bad_request)
 }
 
 fn routine_not_found() -> ApiError {

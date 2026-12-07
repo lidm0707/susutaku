@@ -51,6 +51,10 @@ pub struct ChatCmd {
     /// Memory scope: chat thread id. Memories are recalled/stored per thread;
     /// None disables memory entirely (no shared scope).
     pub thread_id: Option<String>,
+    /// Earlier turns of this thread (`task_rs::history_block`), put in the
+    /// prompt so the one-shot model call continues the conversation. Empty
+    /// for a first turn or a chat without a thread.
+    pub history: String,
     /// Target task card: artifacts produced this turn (written files,
     /// shell-created images/text) are attached to it as card resources.
     pub card_id: Option<i64>,

@@ -39,13 +39,21 @@ async fn routine_run_writes_notification() {
             enabled: false,
             discord_notify: false,
             discord_mention: String::new(),
+            ..Default::default()
         })
         .await
         .expect("add routine");
     let routine = store.get_routine(id).await.expect("get").expect("routine");
 
     // No engine: the run fails, and the failure still reaches the inbox.
-    let run = run_routine(&app, &store, None, None, &routine, ROUTINE_TRIGGER_MANUAL, None)
+    let run = run_routine(
+        &app,
+        &store,
+        backend::app::routine_run::RoutineRunners::default(),
+        &routine,
+        ROUTINE_TRIGGER_MANUAL,
+        None,
+    )
         .await
         .expect("run");
     assert_eq!(run.status, RoutineRunStatus::Failed);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { BellRing, Bot, CalendarClock, Pencil, Play, Plus, Trash2, X } from "lucide-react";
+import { BellRing, Bot, CalendarClock, Pencil, Play, Plus, SquareTerminal, Trash2, X } from "lucide-react";
 import {
   create_routine,
   delete_routine,
@@ -7,6 +7,8 @@ import {
   fetch_routines,
   run_routine,
   update_routine,
+  RoutineKind,
+  ScriptLang,
   type Agent,
   type Routine,
   type RoutineInput,
@@ -31,7 +33,41 @@ const EMPTY: Draft = {
   enabled: true,
   discord_notify: true,
   discord_mention: "",
+  kind: RoutineKind.Agent,
+  script: "",
+  script_lang: ScriptLang.Rust,
+  image: "",
+  network: false,
 };
+
+const ROUTINE_KINDS = [
+  { kind: RoutineKind.Agent, label: "agent — the agent answers the instruction" },
+  { kind: RoutineKind.Script, label: "script — run a script in the sandbox" },
+  { kind: RoutineKind.ScriptAgent, label: "script + agent — the agent reports on the script output" },
+] as const;
+
+const SCRIPT_LANGS = [
+  { lang: ScriptLang.Rust, label: "rust (default)" },
+  { lang: ScriptLang.Bash, label: "bash" },
+] as const;
+
+const SCRIPT_PLACEHOLDER: Record<ScriptLang, string> = {
+  [ScriptLang.Rust]: 'fn main() {\n    println!("hello from the routine");\n}',
+  [ScriptLang.Bash]: "set -euo pipefail\necho hello from the routine",
+};
+
+const SCRIPT_HINT: Record<ScriptLang, string> = {
+  [ScriptLang.Rust]: "one file, std only — compiled with rustc in the sandbox, then run; a compile error or non-zero exit fails the run",
+  [ScriptLang.Bash]: "run with bash in the sandbox; a non-zero exit fails the run",
+};
+
+function runs_script(kind: RoutineKind): boolean {
+  return kind !== RoutineKind.Agent;
+}
+
+function runs_agent(kind: RoutineKind): boolean {
+  return kind !== RoutineKind.Script;
+}
 
 export default function Routines() {
   const navigate = useNavigate();
@@ -58,7 +94,12 @@ export default function Routines() {
       .catch(() => setWebhookSet(null));
   }, [refresh]);
 
-  const draft_valid = Boolean(draft && draft.name.trim() && cron_valid(draft.cron));
+  const draft_valid = Boolean(
+    draft &&
+      draft.name.trim() &&
+      cron_valid(draft.cron) &&
+      (!runs_script(draft.kind) || draft.script.trim()),
+  );
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -72,6 +113,11 @@ export default function Routines() {
         enabled: draft.enabled,
         discord_notify: draft.discord_notify,
         discord_mention: draft.discord_mention.trim(),
+        kind: draft.kind,
+        script: draft.script,
+        script_lang: draft.script_lang,
+        image: draft.image.trim(),
+        network: draft.network,
       };
       if (draft.id == null) {
         await create_routine(input);
@@ -151,6 +197,11 @@ export default function Routines() {
               <span className="routine-cron" title={r.cron}>
                 <CalendarClock size={12} /> {describe_cron(r.cron)}
               </span>
+              {runs_script(r.kind) && (
+                <span className="routine-agent" title={`runs a ${r.script_lang} script in the sandbox`}>
+                  <SquareTerminal size={12} /> {r.script_lang}
+                </span>
+              )}
               {r.agent && (
                 <span className="routine-agent">
                   <Bot size={12} /> {r.agent}
@@ -170,16 +221,7 @@ export default function Routines() {
               <IconButton
                 title="edit"
                 onClick={() =>
-                  setDraft({
-                    id: r.id,
-                    name: r.name,
-                    cron: r.cron,
-                    agent: r.agent,
-                    instruction: r.instruction,
-                    enabled: r.enabled,
-                    discord_notify: r.discord_notify,
-                    discord_mention: r.discord_mention,
-                  })
+                  setDraft({ ...r })
                 }
               >
                 <Pencil size={12} />
@@ -221,6 +263,74 @@ export default function Routines() {
           </div>
 
           <div className="routine-field">
+            <label htmlFor="routine-kind">runs</label>
+            <select
+              id="routine-kind"
+              value={draft?.kind ?? RoutineKind.Agent}
+              onChange={(e) => setDraft((d) => (d ? { ...d, kind: e.target.value as RoutineKind } : d))}
+            >
+              {ROUTINE_KINDS.map((k) => (
+                <option key={k.kind} value={k.kind}>{k.label}</option>
+              ))}
+            </select>
+          </div>
+
+          {draft && runs_script(draft.kind) && (
+            <section className="routine-script" aria-label="script">
+              <div className="routine-field">
+                <label htmlFor="routine-script-lang">language</label>
+                <select
+                  id="routine-script-lang"
+                  value={draft.script_lang}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, script_lang: e.target.value as ScriptLang } : d))}
+                >
+                  {SCRIPT_LANGS.map((l) => (
+                    <option key={l.lang} value={l.lang}>{l.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="routine-field">
+                <label htmlFor="routine-script">script</label>
+                <textarea
+                  id="routine-script"
+                  className="routine-script-code"
+                  rows={8}
+                  spellCheck={false}
+                  value={draft.script}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, script: e.target.value } : d))}
+                  placeholder={SCRIPT_PLACEHOLDER[draft.script_lang]}
+                  aria-describedby="routine-script-hint"
+                  required
+                />
+                <p id="routine-script-hint" className="cron-preview">{SCRIPT_HINT[draft.script_lang]}</p>
+              </div>
+              <div className="routine-field">
+                <label htmlFor="routine-image">sandbox image</label>
+                <input
+                  id="routine-image"
+                  value={draft.image}
+                  onChange={(e) => setDraft((d) => (d ? { ...d, image: e.target.value } : d))}
+                  placeholder="blank = default sandbox image (rustc + cargo)"
+                />
+              </div>
+              <div className="routine-field routine-field-toggle">
+                <label htmlFor="routine-network">internet access for the script</label>
+                <button
+                  id="routine-network"
+                  type="button"
+                  role="switch"
+                  aria-checked={draft.network}
+                  className={`routine-switch ${draft.network ? "on" : ""}`}
+                  onClick={() => setDraft((d) => (d ? { ...d, network: !d.network } : d))}
+                >
+                  <span className="routine-switch-knob" />
+                </button>
+              </div>
+            </section>
+          )}
+
+          {(!draft || runs_agent(draft.kind)) && (
+          <div className="routine-field">
             <label htmlFor="routine-agent">agent</label>
             <select
               id="routine-agent"
@@ -233,7 +343,9 @@ export default function Routines() {
               ))}
             </select>
           </div>
+          )}
 
+          {(!draft || runs_agent(draft.kind)) && (
           <div className="routine-field">
             <label htmlFor="routine-instruction">instruction</label>
             <textarea
@@ -241,9 +353,10 @@ export default function Routines() {
               rows={3}
               value={draft?.instruction ?? ""}
               onChange={(e) => setDraft((d) => (d ? { ...d, instruction: e.target.value } : d))}
-              placeholder="what this routine does each run…"
+              placeholder={draft?.kind === RoutineKind.ScriptAgent ? "what the agent does with the script output…" : "what this routine does each run…"}
             />
           </div>
+          )}
 
           <div className="routine-field routine-field-toggle">
             <label htmlFor="routine-enabled">enabled</label>
@@ -326,8 +439,21 @@ export default function Routines() {
               </span>
             </header>
             {runsFor.instruction && <p className="inbox-detail-body">{runsFor.instruction}</p>}
+            {runs_script(runsFor.kind) && (
+              <pre className="routine-script-view" aria-label={`${runsFor.script_lang} script`}>{runsFor.script}</pre>
+            )}
             <p className="inbox-detail-meta">
-              <Bot size={12} /> {runsFor.agent || "default agent"}
+              {runs_agent(runsFor.kind) && (
+                <>
+                  <Bot size={12} /> {runsFor.agent || "default agent"}
+                </>
+              )}
+              {runs_script(runsFor.kind) && (
+                <span>
+                  {runs_agent(runsFor.kind) ? " · " : ""}
+                  <SquareTerminal size={12} /> {runsFor.script_lang} script{runsFor.network ? " · internet" : ""}
+                </span>
+              )}
               {!runsFor.enabled && <span> · paused</span>}
               {runsFor.discord_notify && (
                 <span> · discord{runsFor.discord_mention ? ` ${runsFor.discord_mention}` : ""}</span>

@@ -36,7 +36,10 @@ pub use card::{
     STATUS_IN_PROGRESS, STATUS_REVIEW, STATUS_TODO, TRIGGER_CRON, TRIGGER_MANUAL, TaskStatus,
     transition_allowed,
 };
-pub use chat::{ChatMessageRow, ChatThreadRow, ROLE_ASSISTANT, ROLE_USER};
+pub use chat::{
+    ChatMessageRow, ChatThreadRow, HISTORY_CUT_MARK, HISTORY_HEADER, HISTORY_MAX_CHARS,
+    HISTORY_MSG_MAX_CHARS, ROLE_ASSISTANT, ROLE_USER, history_block,
+};
 pub use notification::{
     NOTIFICATION_LIST_DEFAULT, NOTIFICATION_LIST_MAX, NOTIFICATION_SUMMARY_MAX_CHARS,
     NotificationKind, NotificationNew, NotificationRow, NotificationStatus,
@@ -52,7 +55,8 @@ pub use artifact::{
 pub use resource::{ResourceRow, UpsertResource};
 pub use routine::{
     DISCORD_CONTENT_MAX_CHARS, DISCORD_MENTION_MAX_CHARS, DiscordMention, ROUTINE_TRIGGER_CRON, ROUTINE_TRIGGER_REPLY,
-    ROUTINE_SUMMARY_CHARS, ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineRow, RoutineRunRow,
+    ROUTINE_SCRIPT_MAX_BYTES, ROUTINE_SUMMARY_CHARS, ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineKind,
+    RoutineRow, RoutineRunRow, SCRIPT_HEREDOC_END, SCRIPT_RUST_BIN, SCRIPT_RUST_EDITION, ScriptLang, validate_routine_script,
     extract_html, parse_discord_mentions, routine_finish_message, routine_summary,
     text_without_html,
 };

@@ -1398,6 +1398,17 @@ export async function finish_manager_agent(agent: string): Promise<StoredOutcome
 
 // ---- Routines: recurring automation, separate entity from tasks ----
 
+export enum RoutineKind {
+  Agent = "agent",
+  Script = "script",
+  ScriptAgent = "script_agent",
+}
+
+export enum ScriptLang {
+  Rust = "rust",
+  Bash = "bash",
+}
+
 export interface Routine {
   id: number;
   name: string;
@@ -1409,6 +1420,16 @@ export interface Routine {
   discord_notify: boolean;
   /// Pings: @everyone, @here, user id, <@id>, <@&id>, role:id.
   discord_mention: string;
+  /// What a run does: ask the agent, run the script, or script then agent.
+  kind: RoutineKind;
+  /// Script run in the podman sandbox (script kinds).
+  script: string;
+  /// Rust comes first; bash is for gluing a few commands.
+  script_lang: ScriptLang;
+  /// Sandbox image for the script; empty = default image.
+  image: string;
+  /// Outbound internet for the script (off by default).
+  network: boolean;
   created_at: string;
 }
 

@@ -358,6 +358,23 @@ ALTER TABLE routines ADD COLUMN IF NOT EXISTS discord_mention TEXT NOT NULL DEFA
     r#"
 ALTER TABLE routine_runs ADD COLUMN IF NOT EXISTS output TEXT NOT NULL DEFAULT '';
 "#,
+    // Script routines (task_rs::RoutineKind): agent | script | script_agent;
+    // the script runs in the podman sandbox.
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'agent';
+"#,
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS script TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS script_lang TEXT NOT NULL DEFAULT 'rust';
+"#,
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS image TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+ALTER TABLE routines ADD COLUMN IF NOT EXISTS network BOOLEAN NOT NULL DEFAULT FALSE;
+"#,
     // Claude Code-style permission policy (JSON, see task_rs::permission).
     r#"
 ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS permissions TEXT;
