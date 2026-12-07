@@ -10,13 +10,8 @@ use crate::port::outbound::{Inference, ModelEngines};
 
 use super::task::TaskApp;
 
-/// Reply budget for one routine run — a daily digest or practice set runs
-/// long (non-Latin scripts cost more tokens), so 1024 cut replies short.
+/// Reply budget of one routine run; routines write reports, so keep room.
 pub const INFER_MAX_TOKENS: usize = 4096;
-/// Characters of a run's output kept on the run record — the whole reply in
-/// practice; the inbox shows it in full (the notification keeps its own short
-/// preview).
-pub const SUMMARY_CHARS: usize = 32_000;
 pub const NOTE_NO_ENGINE: &str = "no inference engine configured";
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, utoipa::ToSchema)]
@@ -46,7 +41,7 @@ pub async fn run_routine(
     let ok = outcome.status == RoutineRunStatus::Ok;
     let summary = summarize(&outcome);
     store
-        .record_routine_run(routine.id, trigger, ok, &summary)
+        .record_routine_run(routine.id, trigger, ok, &outcome.output)
         .await?;
     // Inbox finish alert; best effort, never fails the run.
     let note = task_rs::NotificationNew::routine_run(routine.id, &routine.name, ok, &summary);
@@ -56,7 +51,7 @@ pub async fn run_routine(
             routine.id
         );
     }
-    discord_alert(routine, ok, &summary);
+    discord_alert(routine, ok, &outcome.output);
     crate::app::events::publish(crate::app::events::EventKind::Notification);
     Ok(outcome)
 }
@@ -149,5 +144,5 @@ fn fail(note: &str) -> RoutineRun {
 
 /// Run output as stored on the run record (capped at `SUMMARY_CHARS`).
 pub fn summarize(run: &RoutineRun) -> String {
-    run.output.chars().take(SUMMARY_CHARS).collect()
+    task_rs::routine_summary(&run.output)
 }

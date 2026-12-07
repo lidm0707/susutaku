@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 
 const ESC_KEY = "Escape";
 const OVERLAY_ANIM_MS = 220;
@@ -109,6 +109,52 @@ export function Modal({ open, title, on_close, children, wide, className, docked
   );
 }
 
+/// Narrowest a dragged slide-over can get (px).
+const SLIDEOVER_MIN_PX = 320;
+/// Widest a dragged slide-over can get, as a share of the viewport.
+const SLIDEOVER_MAX_SHARE = 0.96;
+/// Arrow-key step when resizing from the keyboard (px).
+const SLIDEOVER_KEY_STEP_PX = 32;
+
+function clamp_width(px: number): number {
+  return Math.round(Math.min(Math.max(px, SLIDEOVER_MIN_PX), window.innerWidth * SLIDEOVER_MAX_SHARE));
+}
+
+/// Left-edge grip: drag (or arrow keys) to widen/narrow the slide-over.
+/// Pointer capture keeps the drag alive while the cursor crosses an iframe.
+function ResizeGrip({ box, on_width }: { box: RefObject<HTMLDivElement | null>; on_width: (px: number) => void }) {
+  return (
+    <div
+      className="slideover-grip"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="resize panel"
+      tabIndex={0}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        document.body.classList.add("slideover-resizing");
+      }}
+      onPointerMove={(e) => {
+        if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
+        on_width(clamp_width(window.innerWidth - e.clientX));
+      }}
+      onPointerUp={(e) => {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+        document.body.classList.remove("slideover-resizing");
+      }}
+      onKeyDown={(e) => {
+        const cur = box.current?.getBoundingClientRect().width ?? SLIDEOVER_MIN_PX;
+        if (e.key === "ArrowLeft") on_width(clamp_width(cur + SLIDEOVER_KEY_STEP_PX));
+        else if (e.key === "ArrowRight") on_width(clamp_width(cur - SLIDEOVER_KEY_STEP_PX));
+      }}
+    />
+  );
+}
+
+/// Preset widths; a drag on the grip overrides any of them.
+export type SlideOverSize = "normal" | "half" | "wide";
+
 type SlideOverProps = {
   open: boolean;
   title: ReactNode;
@@ -116,22 +162,31 @@ type SlideOverProps = {
   children: ReactNode;
   /// Two-pane width (list + detail), e.g. the inbox with an item open.
   wide?: boolean;
+  /// "half" = 50% of the viewport, for reading content in place.
+  size?: SlideOverSize;
 };
 
-export function SlideOver({ open, title, on_close, children, wide }: SlideOverProps) {
+export function SlideOver({ open, title, on_close, children, wide, size }: SlideOverProps) {
   const box = use_overlay(open, on_close);
   const mounted = use_closing(open);
+  const [width, set_width] = useState<number | null>(null);
+  useEffect(() => {
+    if (!open) set_width(null);
+  }, [open]);
   if (!mounted) return null;
+  const preset = size ?? (wide ? "wide" : "normal");
   return (
     <Portal>
     <div className={`overlay${open ? "" : " closing"}`} onMouseDown={(e) => e.target === e.currentTarget && on_close()}>
       <div
         ref={box}
-        className={`overlay-box slideover${wide ? " wide" : ""}${open ? "" : " closing"}`}
+        className={`overlay-box slideover${preset === "normal" ? "" : ` ${preset}`}${open ? "" : " closing"}`}
+        style={width != null ? { width } : undefined}
         role="dialog"
         aria-modal="true"
         tabIndex={-1}
       >
+        <ResizeGrip box={box} on_width={set_width} />
         <OverlayHeader title={title} on_close={on_close} />
         <div className="slideover-body">{children}</div>
       </div>

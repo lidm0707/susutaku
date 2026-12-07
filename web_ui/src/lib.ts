@@ -1405,7 +1405,10 @@ export interface RoutineRun {
   started_at: string;
   finished_at: string | null;
   ok: boolean;
+  /// First 400 characters of `output`.
   summary: string;
+  /// The run's full reply (empty on runs recorded before it was kept).
+  output: string;
 }
 
 export async function fetch_routines(): Promise<Routine[]> {

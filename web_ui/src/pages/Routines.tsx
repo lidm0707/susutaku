@@ -13,8 +13,9 @@ import {
   type RoutineInput,
   type RoutineRun,
   fetch_alert_settings,
+  save_alert_settings,
 } from "../lib.js";
-import { Modal } from "../ui/Overlay.js";
+import { Modal, SlideOver } from "../ui/Overlay.js";
 import { Button, IconButton } from "../ui/controls.js";
 import { toast } from "../ui/Toast.js";
 import { cron_valid, describe_cron, RoutineEditor } from "../components/RoutineEditor.js";
@@ -41,6 +42,22 @@ export default function Routines() {
   const [runningId, setRunningId] = useState<number | null>(null);
   /// Whether Settings → alerts has a Discord webhook; null = unknown.
   const [webhookSet, setWebhookSet] = useState<boolean | null>(null);
+  const [webhookUrl, setWebhookUrl] = useState("");
+  const [webhookEdit, setWebhookEdit] = useState(false);
+
+  async function save_webhook() {
+    const url = webhookUrl.trim();
+    if (!url) return;
+    try {
+      const res = await save_alert_settings(url);
+      setWebhookSet(res.webhook_set);
+      setWebhookUrl("");
+      setWebhookEdit(false);
+      toast("discord webhook saved", "success");
+    } catch (err) {
+      toast(err instanceof Error ? err.message : String(err));
+    }
+  }
 
   const refresh = useCallback(async () => {
     setRoutines(await fetch_routines().catch(() => null));
@@ -268,6 +285,40 @@ export default function Routines() {
 
           {draft?.discord_notify && (
             <div className="routine-field">
+              <label htmlFor="routine-webhook">discord webhook</label>
+              {webhookSet && !webhookEdit ? (
+                <p className="cron-preview">
+                  webhook set (shared by all routines) ·{" "}
+                  <button type="button" className="link-btn" onClick={() => setWebhookEdit(true)}>
+                    replace
+                  </button>
+                </p>
+              ) : (
+                <div className="routine-webhook-row">
+                  <input
+                    id="routine-webhook"
+                    type="password"
+                    autoComplete="off"
+                    value={webhookUrl}
+                    onChange={(e) => setWebhookUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void save_webhook();
+                      }
+                    }}
+                    placeholder="https://discord.com/api/webhooks/…"
+                  />
+                  <Button type="button" onClick={() => void save_webhook()} disabled={!webhookUrl.trim()}>
+                    save webhook
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {draft?.discord_notify && (
+            <div className="routine-field">
               <label htmlFor="routine-mention">mention</label>
               <input
                 id="routine-mention"
@@ -277,9 +328,7 @@ export default function Routines() {
                 aria-describedby="routine-mention-hint"
               />
               <p id="routine-mention-hint" className="cron-preview">
-                {webhookSet === false
-                  ? "no Discord webhook yet — set one in settings → alerts"
-                  : "ids come from Discord developer mode → right-click → copy id"}
+                ids come from Discord developer mode → right-click → copy id
               </p>
             </div>
           )}
@@ -295,22 +344,27 @@ export default function Routines() {
         </form>
       </Modal>
 
-      <Modal open={runsFor != null} title={`runs — ${runsFor?.name ?? ""}`} on_close={() => setRunsFor(null)}>
+      <SlideOver open={runsFor != null} title={`runs — ${runsFor?.name ?? ""}`} on_close={() => setRunsFor(null)} size="half">
         {runs === null && <p className="empty">loading…</p>}
         {runs !== null && runs.length === 0 && <p className="empty">no runs yet — press run now to try it</p>}
         {runs !== null && runs.length > 0 && (
-          <div className="routine-runs">
-            {runs.map((run) => (
-              <div key={run.id} className="routine-run-row">
-                <span className="routine-run-time">{run.started_at.replace("T", " ")}</span>
-                <span className="routine-run-trigger">{run.trigger}</span>
-                <span className={run.ok ? "run-ok-text" : "run-failed-text"}>{run.ok ? "ok" : "failed"}</span>
-                <span className="routine-run-summary" title={run.summary}>{run.summary}</span>
-              </div>
+          <ol className="routine-runs">
+            {runs.map((run, i) => (
+              <li key={run.id}>
+                <details className="routine-run" open={i === 0}>
+                  <summary className="routine-run-row">
+                    <span className="routine-run-time">{run.started_at.replace("T", " ")}</span>
+                    <span className="routine-run-trigger">{run.trigger}</span>
+                    <span className={run.ok ? "run-ok-text" : "run-failed-text"}>{run.ok ? "ok" : "failed"}</span>
+                    <span className="routine-run-summary">{run.summary}</span>
+                  </summary>
+                  <pre className="routine-run-output">{run.output || run.summary || "(no output)"}</pre>
+                </details>
+              </li>
             ))}
-          </div>
+          </ol>
         )}
-      </Modal>
+      </SlideOver>
     </main>
   );
 }

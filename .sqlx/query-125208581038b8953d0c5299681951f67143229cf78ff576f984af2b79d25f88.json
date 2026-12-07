@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO routine_runs (routine_id, \"trigger\", finished_at, ok, summary)\n               VALUES ($1, $2, now(), $3, $4) RETURNING id AS \"id!\"",
+  "query": "INSERT INTO routine_runs (routine_id, \"trigger\", finished_at, ok, summary, output)\n               VALUES ($1, $2, now(), $3, $4, $5) RETURNING id AS \"id!\"",
   "describe": {
     "columns": [
       {
@@ -14,6 +14,7 @@
         "Int8",
         "Text",
         "Bool",
+        "Text",
         "Text"
       ]
     },
@@ -21,5 +22,5 @@
       false
     ]
   },
-  "hash": "543a0c68f8fe02e7f69461d4ff7b247f48d12cda12ca236cbae39de455cc5d0e"
+  "hash": "125208581038b8953d0c5299681951f67143229cf78ff576f984af2b79d25f88"
 }

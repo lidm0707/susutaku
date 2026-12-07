@@ -35,7 +35,18 @@ pub struct RoutineRunRow {
     pub started_at: String,
     pub finished_at: Option<String>,
     pub ok: bool,
+    /// Short preview of `output` ([`ROUTINE_SUMMARY_CHARS`]).
     pub summary: String,
+    /// The run's full reply (or failure note).
+    pub output: String,
+}
+
+/// Length of a routine run's stored preview, in characters.
+pub const ROUTINE_SUMMARY_CHARS: usize = 400;
+
+/// Preview of a run's output: its first [`ROUTINE_SUMMARY_CHARS`] characters.
+pub fn routine_summary(output: &str) -> String {
+    output.chars().take(ROUTINE_SUMMARY_CHARS).collect()
 }
 
 /// Body of a create/update routine request (backend API reuses this shape).

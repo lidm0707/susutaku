@@ -1558,6 +1558,7 @@ button:disabled {
 
 .settings-tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
   justify-content: center;
   margin-bottom: 1rem;
@@ -3094,6 +3095,36 @@ button {
   border-radius: 10px 0 0 10px;
   max-height: none;
   animation: slideover-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* reading view (artifacts): half the screen; the grip still resizes it */
+.overlay-box.slideover.half {
+  width: max(50vw, min(30rem, 94vw));
+}
+
+/* left-edge resize grip */
+.slideover-grip {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  width: 8px;
+  cursor: ew-resize;
+  z-index: 1;
+}
+.slideover-grip:hover,
+.slideover-grip:focus-visible {
+  background: linear-gradient(90deg, transparent 3px, #3b6fd4 3px, #3b6fd4 5px, transparent 5px);
+  outline: none;
+}
+/* iframes would swallow the pointer mid-drag */
+body.slideover-resizing,
+body.slideover-resizing * {
+  cursor: ew-resize !important;
+  user-select: none;
+}
+body.slideover-resizing iframe {
+  pointer-events: none;
 }
 
 /* card detail needs room for comments/history + properties column */
@@ -5557,11 +5588,14 @@ select.agent-multi {
   display: flex;
   flex-direction: column;
   gap: 0.3rem;
-  max-height: 60vh;
-  overflow: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .routine-run-row {
+  cursor: pointer;
+  list-style: none;
   display: flex;
   align-items: center;
   gap: 0.5rem;
@@ -5588,6 +5622,43 @@ select.agent-multi {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #c8c8d0;
+}
+
+.routine-webhook-row {
+  display: flex;
+  gap: 0.4rem;
+}
+.routine-webhook-row input {
+  flex: 1;
+  min-width: 0;
+}
+.overlay-box button.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: #6ea8ff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.routine-run-row::-webkit-details-marker {
+  display: none;
+}
+.routine-run[open] .routine-run-summary {
+  visibility: hidden;
+}
+.routine-run-output {
+  margin: 0.4rem 0 0.6rem;
+  padding: 0.6rem 0.75rem;
+  background: #16161b;
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: #d0d0d6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .routine-enabled {
@@ -6442,6 +6513,27 @@ section:first-child > .inbox-h {
 }
 .artifact-error {
   color: #e57373;
+}
+/* slide-over reading view: the page/image takes the full panel height */
+.artifact-detail:has(.artifact-fill) {
+  flex: 1;
+  min-height: 0;
+}
+.artifact-fill {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 24rem;
+}
+.artifact-fill .artifact-frame {
+  flex: 1;
+  min-height: 0;
+}
+.artifact-fill .artifact-image {
+  max-height: none;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
 }
 .artifact-expanded .artifact-image {
   max-height: 75vh;

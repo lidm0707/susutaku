@@ -93,16 +93,17 @@ impl Store {
         routine_id: i64,
         trigger: &str,
         ok: bool,
-        summary: &str,
+        output: &str,
     ) -> Result<i64, StoreError> {
-        let summary: String = summary.chars().take(RUN_SUMMARY_MAX_CHARS).collect();
+        let summary = task_rs::routine_summary(output);
         let rec = sqlx::query!(
-            r#"INSERT INTO routine_runs (routine_id, "trigger", finished_at, ok, summary)
-               VALUES ($1, $2, now(), $3, $4) RETURNING id AS "id!""#,
+            r#"INSERT INTO routine_runs (routine_id, "trigger", finished_at, ok, summary, output)
+               VALUES ($1, $2, now(), $3, $4, $5) RETURNING id AS "id!""#,
             routine_id,
             trigger,
             ok,
             summary,
+            output,
         )
         .fetch_one(&self.pool)
         .await?;
@@ -114,7 +115,7 @@ impl Store {
             r#"SELECT id, routine_id, "trigger",
                       to_char(started_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS "started_at!",
                       to_char(finished_at, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') AS finished_at,
-                      ok, summary
+                      ok, summary, output
                FROM routine_runs WHERE routine_id = $1 ORDER BY id DESC"#,
             routine_id
         )
@@ -130,6 +131,7 @@ impl Store {
                 finished_at: r.finished_at,
                 ok: r.ok,
                 summary: r.summary,
+                output: r.output,
             })
             .collect())
     }

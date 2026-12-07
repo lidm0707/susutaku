@@ -354,6 +354,10 @@ ALTER TABLE routines ADD COLUMN IF NOT EXISTS discord_notify BOOLEAN NOT NULL DE
     r#"
 ALTER TABLE routines ADD COLUMN IF NOT EXISTS discord_mention TEXT NOT NULL DEFAULT '';
 "#,
+    // Full reply of each routine run (`summary` is the short preview).
+    r#"
+ALTER TABLE routine_runs ADD COLUMN IF NOT EXISTS output TEXT NOT NULL DEFAULT '';
+"#,
     // Claude Code-style permission policy (JSON, see task_rs::permission).
     r#"
 ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS permissions TEXT;
