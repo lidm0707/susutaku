@@ -5,6 +5,8 @@ pub type RoutineId = u64;
 /// Run triggers for `routine_runs.trigger`.
 pub const ROUTINE_TRIGGER_MANUAL: &str = "manual";
 pub const ROUTINE_TRIGGER_CRON: &str = "cron";
+/// A run started by a reply from the run's HTML page (inbox / routine view).
+pub const ROUTINE_TRIGGER_REPLY: &str = "reply";
 
 /// Who may see/handle routines: the owner role only (API enforces).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +41,36 @@ pub struct RoutineRunRow {
     pub summary: String,
     /// The run's full reply (or failure note).
     pub output: String,
+}
+
+/// Opening fence of an HTML block in model output.
+const HTML_FENCE: &str = "```html";
+const FENCE: &str = "```";
+
+/// The HTML page in a run's output, if any: the first ```html fenced block,
+/// or the whole output when it is itself a document (`<!doctype` / `<html`).
+pub fn extract_html(output: &str) -> Option<String> {
+    let lower = output.to_ascii_lowercase();
+    if let Some(start) = lower.find(HTML_FENCE) {
+        let body = &output[start + HTML_FENCE.len()..];
+        let end = body.find(FENCE).unwrap_or(body.len());
+        let html = body[..end].trim();
+        return (!html.is_empty()).then(|| html.to_owned());
+    }
+    let trimmed = lower.trim_start();
+    (trimmed.starts_with("<!doctype html") || trimmed.starts_with("<html"))
+        .then(|| output.trim().to_owned())
+}
+
+/// The output with its HTML block removed — the prose around the page.
+pub fn text_without_html(output: &str) -> String {
+    let lower = output.to_ascii_lowercase();
+    let Some(start) = lower.find(HTML_FENCE) else {
+        return if extract_html(output).is_some() { String::new() } else { output.trim().to_owned() };
+    };
+    let after = &output[start + HTML_FENCE.len()..];
+    let rest = after.find(FENCE).map(|e| &after[e + FENCE.len()..]).unwrap_or("");
+    format!("{}\n{}", output[..start].trim(), rest.trim()).trim().to_owned()
 }
 
 /// Length of a routine run's stored preview, in characters.

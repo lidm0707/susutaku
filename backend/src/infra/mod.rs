@@ -3,6 +3,7 @@
 
 pub mod agent_sessions;
 pub mod alerts;
+pub mod screenshot;
 pub mod claude;
 pub mod client;
 pub mod codex;

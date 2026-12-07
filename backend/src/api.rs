@@ -4120,11 +4120,22 @@ async fn delete_routine(
     Ok("ok")
 }
 
+/// Optional body of `POST /api/routines/{id}/run`: a reply from the HTML
+/// page of an earlier run sends that run's output plus the reply to the agent.
+#[derive(Deserialize, Default, utoipa::ToSchema)]
+struct RoutineRunRequest {
+    /// The earlier run the reply answers.
+    run_id: Option<i64>,
+    /// What the user submitted on the page (form fields as JSON text, or any text).
+    reply: Option<String>,
+}
+
 /// Run a routine right now; the run record is stored for owner review.
 async fn run_routine_now(
     State(state): State<TaskStore>,
     axum::extract::Path(id): axum::extract::Path<i64>,
     user: AuthUser,
+    body: Option<Json<RoutineRunRequest>>,
 ) -> Result<Json<RoutineRunDto>, ApiError> {
     require_owner(&user)?;
     let routine = state
@@ -4133,12 +4144,27 @@ async fn run_routine_now(
         .await
         .map_err(store_err)?
         .ok_or_else(routine_not_found)?;
+    let req = body.map(|Json(b)| b).unwrap_or_default();
+    let reply = match req.reply.filter(|r| !r.trim().is_empty()) {
+        Some(text) => {
+            let runs = state.store.routine_runs(id).await.map_err(store_err)?;
+            let previous = req
+                .run_id
+                .and_then(|rid| runs.iter().find(|r| r.id == rid))
+                .or(runs.first())
+                .map(|r| r.output.clone())
+                .unwrap_or_default();
+            Some(crate::app::routine_run::RoutineReply { previous_output: previous, text })
+        }
+        None => None,
+    };
     let (_, row) = crate::app::routine_run::run_routine_manual(
         &state.app,
         &state.store,
         state.engine.as_ref(),
         state.engines.as_deref(),
         &routine,
+        reply.as_ref(),
     )
     .await
     .map_err(task_err)?;

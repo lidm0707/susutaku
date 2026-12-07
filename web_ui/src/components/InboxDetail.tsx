@@ -20,9 +20,12 @@ import {
 import { describe_cron } from "./RoutineEditor.js";
 import { toast } from "../ui/Toast.js";
 import MessageText from "./MessageText.js";
+import RoutineRuns from "./RoutineRuns.js";
 
 /// Live ```html frame height in the inbox — a run's page gets most of the pane.
 const INBOX_HTML_HEIGHT = "60vh";
+/// First line of a comment posted from a page's form submit.
+const PAGE_REPLY_HEAD = "reply from the page:";
 
 function when(iso: string): string {
   return new Date(iso).toLocaleString();
@@ -79,6 +82,17 @@ function CardRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () => v
     }
   }
 
+  /// A page in a comment submitted something: post it on the card.
+  async function reply_from_page(text: string) {
+    try {
+      await add_comment(card_id, `${PAGE_REPLY_HEAD}\n${text}`);
+      toast("reply posted on the card", "success");
+      await load();
+    } catch {
+      /* api() already toasted */
+    }
+  }
+
   function open_card() {
     const pid = card?.project_id;
     navigate(pid != null ? `/task?${PARAM_PROJECT}=${pid}&${PARAM_CARD}=${card_id}` : `/task?${PARAM_CARD}=${card_id}`);
@@ -114,7 +128,11 @@ function CardRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () => v
                 <strong>{c.author}</strong> <time dateTime={c.created_at}>{when(c.created_at)}</time>
               </p>
               <div className="inbox-comment-body">
-                <MessageText text={c.body} html_height={INBOX_HTML_HEIGHT} />
+                <MessageText
+                  text={c.body}
+                  html_height={INBOX_HTML_HEIGHT}
+                  on_reply={(text) => void reply_from_page(text)}
+                />
               </div>
             </li>
           ))}
@@ -219,19 +237,7 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
 
       <section className="inbox-activity" aria-labelledby="inbox-runs-h">
         <h3 id="inbox-runs-h">activity</h3>
-        {runs === null && <p className="inbox-empty">loading…</p>}
-        {runs?.length === 0 && <p className="inbox-empty">no runs yet</p>}
-        <ol className="inbox-comments">
-          {(runs ?? []).map((r) => (
-            <li key={r.id} className="inbox-comment">
-              <p className="inbox-comment-meta">
-                <Status ok={r.ok} /> <span>{r.trigger}</span>{" "}
-                <time dateTime={r.started_at}>{when(r.started_at)}</time>
-              </p>
-              {(r.output || r.summary) && <p className="inbox-comment-body">{r.output || r.summary}</p>}
-            </li>
-          ))}
-        </ol>
+        <RoutineRuns routine_id={routine_id} runs={runs} on_changed={() => void load()} />
       </section>
     </article>
   );

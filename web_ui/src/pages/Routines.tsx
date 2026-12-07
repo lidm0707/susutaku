@@ -20,6 +20,7 @@ import { Modal, SlideOver } from "../ui/Overlay.js";
 import { Button, IconButton } from "../ui/controls.js";
 import { toast } from "../ui/Toast.js";
 import { cron_valid, describe_cron, RoutineEditor } from "../components/RoutineEditor.js";
+import RoutineRuns from "../components/RoutineRuns.js";
 
 type Draft = RoutineInput & { id: number | null };
 
@@ -108,9 +109,10 @@ export default function Routines() {
     }
   }
 
-  async function open_runs(r: Routine) {
+  /// Open (or refresh, keeping the list on screen) a routine's detail.
+  async function open_runs(r: Routine, refresh = false) {
     setRunsFor(r);
-    setRuns(null);
+    if (!refresh) setRuns(null);
     try {
       setRuns(await fetch_routine_runs(r.id));
     } catch (err) {
@@ -146,7 +148,12 @@ export default function Routines() {
         )}
         {(routines ?? []).map((r) => (
           <article key={r.id} className={`routine-row ${r.enabled ? "" : "disabled"}`}>
-            <div className="routine-main">
+            <button
+              type="button"
+              className="routine-main"
+              onClick={() => open_runs(r)}
+              title="open routine"
+            >
               <span className="routine-name">{r.name}</span>
               <span className="routine-cron" title={r.cron}>
                 <CalendarClock size={12} /> {describe_cron(r.cron)}
@@ -162,9 +169,8 @@ export default function Routines() {
                   <BellRing size={12} /> discord
                 </span>
               )}
-            </div>
+            </button>
             <div className="routine-actions">
-              <Button onClick={() => open_runs(r)}>runs</Button>
               <Button disabled={runningId === r.id} onClick={() => run_now(r)}>
                 <Play size={12} /> {runningId === r.id ? "running…" : "run now"}
               </Button>
@@ -313,25 +319,32 @@ export default function Routines() {
         </form>
       </Modal>
 
-      <SlideOver open={runsFor != null} title={`runs — ${runsFor?.name ?? ""}`} on_close={() => setRunsFor(null)} size="half">
-        {runs === null && <p className="empty">loading…</p>}
-        {runs !== null && runs.length === 0 && <p className="empty">no runs yet — press run now to try it</p>}
-        {runs !== null && runs.length > 0 && (
-          <ol className="routine-runs">
-            {runs.map((run, i) => (
-              <li key={run.id}>
-                <details className="routine-run" open={i === 0}>
-                  <summary className="routine-run-row">
-                    <span className="routine-run-time">{run.started_at.replace("T", " ")}</span>
-                    <span className="routine-run-trigger">{run.trigger}</span>
-                    <span className={run.ok ? "run-ok-text" : "run-failed-text"}>{run.ok ? "ok" : "failed"}</span>
-                    <span className="routine-run-summary">{run.summary}</span>
-                  </summary>
-                  <pre className="routine-run-output">{run.output || run.summary || "(no output)"}</pre>
-                </details>
-              </li>
-            ))}
-          </ol>
+      <SlideOver open={runsFor != null} title={runsFor?.name ?? ""} on_close={() => setRunsFor(null)} size="half">
+        {runsFor && (
+          <article className="inbox-detail routine-detail" aria-label={`routine ${runsFor.name}`}>
+            <header className="inbox-detail-top">
+              <span className="inbox-source">
+                <CalendarClock size={13} /> {describe_cron(runsFor.cron)}
+              </span>
+              <span className="inbox-detail-actions">
+                <Button disabled={runningId === runsFor.id} onClick={() => void run_now(runsFor).then(() => open_runs(runsFor, true))}>
+                  <Play size={12} /> {runningId === runsFor.id ? "running…" : "run now"}
+                </Button>
+              </span>
+            </header>
+            {runsFor.instruction && <p className="inbox-detail-body">{runsFor.instruction}</p>}
+            <p className="inbox-detail-meta">
+              <Bot size={12} /> {runsFor.agent || "default engine"}
+              {!runsFor.enabled && <span> · paused</span>}
+              {runsFor.discord_notify && (
+                <span> · discord{runsFor.discord_mention ? ` ${runsFor.discord_mention}` : ""}</span>
+              )}
+            </p>
+            <section className="inbox-activity" aria-labelledby="routine-runs-h">
+              <h3 id="routine-runs-h">runs</h3>
+              <RoutineRuns routine_id={runsFor.id} runs={runs} on_changed={() => void open_runs(runsFor, true)} />
+            </section>
+          </article>
         )}
       </SlideOver>
     </main>

@@ -143,6 +143,7 @@ async fn run_due(
                 engines,
                 &routine,
                 task_rs::ROUTINE_TRIGGER_CRON,
+                None,
             )
             .await
             .is_ok()

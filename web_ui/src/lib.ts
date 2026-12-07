@@ -1462,6 +1462,18 @@ export async function run_routine(id: number): Promise<RoutineRun> {
   ).json();
 }
 
+/// Send what a run's HTML page submitted back to the agent: the routine runs
+/// again with that run's output and the reply in its prompt (owner only).
+export async function reply_routine(id: number, run_id: number, reply: string): Promise<RoutineRun> {
+  return (
+    await api(`/api/routines/${id}/run`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ run_id, reply }),
+    })
+  ).json();
+}
+
 export async function fetch_routine_runs(id: number): Promise<RoutineRun[]> {
   return (await api(`/api/routines/${id}/runs`)).json();
 }

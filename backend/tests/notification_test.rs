@@ -45,7 +45,7 @@ async fn routine_run_writes_notification() {
     let routine = store.get_routine(id).await.expect("get").expect("routine");
 
     // No engine: the run fails, and the failure still reaches the inbox.
-    let run = run_routine(&app, &store, None, None, &routine, ROUTINE_TRIGGER_MANUAL)
+    let run = run_routine(&app, &store, None, None, &routine, ROUTINE_TRIGGER_MANUAL, None)
         .await
         .expect("run");
     assert_eq!(run.status, RoutineRunStatus::Failed);

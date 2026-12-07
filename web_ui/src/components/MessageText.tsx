@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, Code2, Copy, Eye } from "lucide-react";
 import GraphView from "./GraphView.tsx";
 import { parse_plot_spec } from "../features/graph.js";
@@ -6,6 +6,27 @@ import { parse_plot_spec } from "../features/graph.js";
 const HTML_LANG = "html";
 /// Default live ```html frame height (chat bubbles).
 const HTML_FRAME_HEIGHT = "220px";
+
+/// A reply-enabled page runs scripts and forms, still in an opaque origin
+/// (no `allow-same-origin`): it can't read the app's token or call the API.
+const REPLY_SANDBOX = "allow-scripts allow-forms allow-modals";
+/// postMessage tag of a page reply.
+const REPLY_TAG = "susutaku:reply";
+/// Injected into reply-enabled pages: `susutaku.reply(value)`, and every form
+/// submit is sent as its fields instead of navigating.
+const REPLY_BRIDGE = `<script>(function(){
+function send(v){parent.postMessage({tag:${JSON.stringify(REPLY_TAG)},value:v},"*")}
+window.susutaku={reply:send};
+document.addEventListener("submit",function(e){e.preventDefault();var o={};
+new FormData(e.target).forEach(function(v,k){o[k]=String(v)});send(o)},true);
+})();</script>`;
+/// A whole HTML document (no fence) counts as one ```html block.
+const WHOLE_DOC_RE = /^\s*<(!doctype html|html)[\s>]/i;
+
+/// Text form of a page reply: strings as-is, anything else as pretty JSON.
+function reply_text(value: unknown): string {
+  return typeof value === "string" ? value : JSON.stringify(value, null, 2);
+}
 
 const FENCE_RE = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)(?:```|$)/g;
 const INLINE_CODE_RE = /`([^`\n]+)`/g;
@@ -164,12 +185,31 @@ function PlotFence({ body }: { body: string }) {
   );
 }
 
-function HtmlFence({ body, height }: { body: string; height: string }) {
+function HtmlFence({
+  body,
+  height,
+  on_reply,
+}: {
+  body: string;
+  height: string;
+  on_reply?: (text: string) => void;
+}) {
   const [raw, set_raw] = useState(false);
+  const frame = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    if (!on_reply) return;
+    const on_msg = (e: MessageEvent) => {
+      if (e.source !== frame.current?.contentWindow) return;
+      const data = e.data as { tag?: string; value?: unknown } | null;
+      if (data?.tag === REPLY_TAG) on_reply(reply_text(data.value));
+    };
+    window.addEventListener("message", on_msg);
+    return () => window.removeEventListener("message", on_msg);
+  }, [on_reply]);
   return (
     <div className="msg-code msg-html">
       <div className="msg-code-head">
-        <span>{HTML_LANG}</span>
+        <span>{HTML_LANG}{on_reply ? " · interactive — submitting replies to the agent" : ""}</span>
         <button
           type="button"
           onClick={() => set_raw((v) => !v)}
@@ -184,9 +224,10 @@ function HtmlFence({ body, height }: { body: string; height: string }) {
         <pre><code>{body}</code></pre>
       ) : (
         <iframe
+          ref={frame}
           className="msg-html-frame"
-          sandbox=""
-          srcDoc={body}
+          sandbox={on_reply ? REPLY_SANDBOX : ""}
+          srcDoc={on_reply ? REPLY_BRIDGE + body : body}
           title="html preview"
           style={{ height }}
         />
@@ -197,16 +238,22 @@ function HtmlFence({ body, height }: { body: string; height: string }) {
 
 /// Renders model output: fenced code, ```plot charts, ```html pages (live, in
 /// a fully sandboxed frame — no scripts, no app origin), tables and inline code.
-/// Shared by chat bubbles and the inbox run detail.
+/// With `on_reply`, pages run scripts/forms and a submit is handed back.
+/// Shared by chat bubbles, the inbox run detail and the routine view.
 export default function MessageText({
   text,
   html_height = HTML_FRAME_HEIGHT,
+  on_reply,
 }: {
   text: string;
   /// Height of a live ```html frame (CSS length).
   html_height?: string;
+  /// Called with what a page submitted (form fields as JSON, or text).
+  on_reply?: (text: string) => void;
 }) {
-  const segments = split_segments(text);
+  const segments = WHOLE_DOC_RE.test(text)
+    ? [{ kind: "code" as const, lang: HTML_LANG, body: text }]
+    : split_segments(text);
   return (
     <div className="msg-body">
       {segments.map((s, i) =>
@@ -214,7 +261,7 @@ export default function MessageText({
           s.lang === PLOT_LANG ? (
             <PlotFence key={i} body={s.body} />
           ) : s.lang === HTML_LANG ? (
-            <HtmlFence key={i} body={s.body} height={html_height} />
+            <HtmlFence key={i} body={s.body} height={html_height} on_reply={on_reply} />
           ) : (
             <CodeBlock key={i} lang={s.lang} body={s.body} />
           )
