@@ -6525,9 +6525,10 @@ section:first-child > .inbox-h {
   flex: 1;
   min-height: 24rem;
 }
-.artifact-fill .artifact-frame {
+.artifact-fill .artifact-frame-box.actual {
   flex: 1;
   min-height: 0;
+  resize: none;
 }
 .artifact-fill .artifact-image {
   max-height: none;

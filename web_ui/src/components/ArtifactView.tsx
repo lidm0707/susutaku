@@ -148,7 +148,8 @@ export default function ArtifactView({
 }) {
   const { loaded, error } = use_artifact(id, kind);
   const [expanded, set_expanded] = useState(false);
-  const [mode, set_mode] = useState(FrameMode.Fit);
+  // the reading panel opens at real size so the page fills it and scrolls
+  const [mode, set_mode] = useState(fill ? FrameMode.Actual : FrameMode.Fit);
   const fit = mode === FrameMode.Fit;
   return (
     <figure className={`artifact artifact-${kind}${fill ? " artifact-fill" : ""}`}>
@@ -177,7 +178,7 @@ export default function ArtifactView({
       </figcaption>
       {error && <p className="artifact-error" role="status">could not load: {error}</p>}
       {!error && !loaded && <p className="artifact-loading">loading…</p>}
-      {loaded && <Body kind={kind} name={name} loaded={loaded} height={fill ? "100%" : INLINE_FRAME_HEIGHT} />}
+      {loaded && <Body kind={kind} name={name} loaded={loaded} height={fill ? "100%" : INLINE_FRAME_HEIGHT} mode={mode} />}
       {loaded && (
         <Modal open={expanded} title={name} on_close={() => set_expanded(false)} wide>
           <div className="artifact-expanded">
