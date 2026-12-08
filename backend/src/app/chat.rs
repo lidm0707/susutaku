@@ -86,6 +86,11 @@ pub const ONE_TURN_PREFIX: &str = "turn-";
 pub const NOTE_NO_WORK_TREE: &str =
     "no isolated work tree could be created for this chat, so file tools are off this turn: ";
 /// Fed back when MEMORY runs but no note store is wired.
+/// Chat prompt line when the agent's `Network` rule opens the sandbox.
+pub const CHAT_NETWORK_ON: &str = "NETWORK: SHELL commands in this chat's sandbox have internet access (allowed by the agent's `Network` rule).\n";
+/// Chat prompt line when the sandbox is offline: says why and how it is
+/// turned on, so the model never calls the limit permanent.
+pub const CHAT_NETWORK_OFF: &str = "NETWORK: SHELL commands in this chat's sandbox have NO internet access, because this chat's agent has no `Network` allow rule. This is a per-agent setting, not a fixed limit: an owner can add `Network` to the agent's allow rules (Agent settings, permissions); sandbox card runs follow the same rule and a script routine has its own `network` switch. Until then get web data with SEARCH / FETCH, which run outside the sandbox.\n";
 pub const NOTE_NO_MEM_STORE: &str = "memory notes are not enabled on this server";
 
 /// Where one chat turn's file tools (shell, coding, own memory) run. Every
@@ -529,13 +534,22 @@ impl ChatUseCase {
             .map_err(|_| "fetch task panicked".to_string())?
     }
 
+    /// Runs one shell command; `network` = outbound internet (only when
+    /// the agent's policy has a `Network` allow rule).
     async fn shell_blocking_on(
         &self,
         runner: Arc<dyn Runner>,
         cmd: &str,
+        network: bool,
     ) -> Result<String, String> {
         let owned = cmd.to_string();
-        tokio::task::spawn_blocking(move || runner.run(&owned))
+        tokio::task::spawn_blocking(move || {
+            if network {
+                runner.run_online(&owned)
+            } else {
+                runner.run(&owned)
+            }
+        })
             .await
             .map_err(|_| "shell task panicked".to_string())?
     }
@@ -878,6 +892,8 @@ impl ChatUseCase {
         let think = cmd.think || think_level.on();
         let (available, policy) = self.agent_policy(cmd.agent.as_deref()).await;
         let tools = PermissionGate::offered(&available, &policy);
+        // Sandbox internet follows the agent's `Network` rule, as card runs do.
+        let network = policy.network_allowed();
         // This turn's own work tree (thread or one-turn), never a shared one.
         let base_runner = env.runner();
 
@@ -894,6 +910,13 @@ impl ChatUseCase {
             context.push_str(&format!(
                 "CHAT AGENT: {name} is bound to this chat — assign it to new cards with CARD_AGENT unless the user names another agent.\n"
             ));
+        }
+        if allow_tools && tools.allows(ToolKind::Shell) {
+            context.push_str(if network {
+                CHAT_NETWORK_ON
+            } else {
+                CHAT_NETWORK_OFF
+            });
         }
         if !agent_skills.is_empty() {
             context.push_str(PROJECT_SKILLS_HEADER);
@@ -1036,7 +1059,7 @@ impl ChatUseCase {
                     }
                     ToolCall::Shell(shell_cmd) if tools.allows(ToolKind::Shell) => {
                         let result = self
-                            .shell_blocking_on(Arc::clone(&runner), &shell_cmd)
+                            .shell_blocking_on(Arc::clone(&runner), &shell_cmd, network)
                             .await;
                         let mut use_ = ToolUse::new(ToolKind::Shell, &shell_cmd, &result);
                         if result.is_ok() {

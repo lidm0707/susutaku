@@ -1,7 +1,7 @@
 //! Sandbox adapter: agent shell tool backed by core_agent's podman sandbox.
 
 use crate::port::outbound::Runner;
-use core_agent::podman::{Sandbox, SandboxDir};
+use core_agent::podman::{NetworkPolicyChoice, Sandbox, SandboxDir, SandboxLimits};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -95,8 +95,9 @@ impl AgentSandbox {
     }
 }
 
-impl Runner for AgentSandbox {
-    fn run(&self, cmd: &str) -> Result<String, String> {
+impl AgentSandbox {
+    /// One shell step: pre-step snapshot, the command, the run hook.
+    fn shell_step(&self, cmd: &str, network: NetworkPolicyChoice) -> Result<String, String> {
         // Per-step snapshot before the command runs: the pre-step workspace
         // can be diffed/restored after the fact. Best-effort: a snapshot
         // failure must not block the agent's shell step.
@@ -104,11 +105,27 @@ impl Runner for AgentSandbox {
         if let Err(e) = self.inner.snapshot(&format!("{STEP_PREFIX}-{step:04}")) {
             eprintln!("sandbox: pre-step snapshot failed: {e}");
         }
-        let result = self.inner.run(cmd).map_err(|e| e.to_string());
+        let result = self
+            .inner
+            .run_with(cmd, &SandboxLimits::default(), network)
+            .map_err(|e| e.to_string());
         if let Some(hook) = &self.on_run {
             hook(cmd);
         }
         result
+    }
+}
+
+impl Runner for AgentSandbox {
+    fn run(&self, cmd: &str) -> Result<String, String> {
+        self.shell_step(cmd, NetworkPolicyChoice::Disabled)
+    }
+
+    /// Outbound internet (podman's default rootless network instead of
+    /// `--network=none`); the session container is replaced when the
+    /// choice differs from the previous command's.
+    fn run_online(&self, cmd: &str) -> Result<String, String> {
+        self.shell_step(cmd, NetworkPolicyChoice::Enabled)
     }
 
     fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
