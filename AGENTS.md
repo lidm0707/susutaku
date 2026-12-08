@@ -234,8 +234,12 @@ susutaku/
   Shell rules are matched per chained segment; command substitution never
   matches an allow rule.
 - `Network` (no pattern — podman networking is all-or-nothing): sandbox card
-  runs get outbound internet ONLY with a `Network` allow rule; no mode turns
-  it on. The work prompt tells the model whether it has internet.
+  runs AND chat `SHELL` commands get outbound internet ONLY with a `Network`
+  allow rule on the agent; no mode turns it on. Per agent: one agent can be
+  online while the rest stay `--network=none`. The work prompt and the chat
+  prompt (`CHAT_NETWORK_ON` / `CHAT_NETWORK_OFF` in `chat.rs`) tell the model
+  whether it has internet and how the rule is turned on. Script routines use
+  the routine's own `network` switch instead.
 - ONE gate: `backend/src/domain/service/permission.rs` (`PermissionGate`) —
   every chat and card-run tool call (and chat's auto card create/run) passes it.
   Hard denies no rule can lift: fetch to internal/private/metadata hosts

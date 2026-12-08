@@ -163,6 +163,12 @@ primed with its tail (`card_run::previous_session_context`).
 - `NetworkPolicyChoice::Enabled` gives the agent outbound internet via
   rootless slirp4netns — works on hosts; inside the deploy container it
   requires the privileged setup above.
+- Who gets `Enabled`: sandbox card runs and chat `SHELL` commands of an
+  agent whose permissions have a `Network` allow rule
+  (`Permissions::network_allowed`), and script routines with `network` on.
+  Everything else runs with `--network=none`. A chat thread's session
+  container is replaced when the choice changes (rule added or removed
+  between turns).
 
 ### Resource limits (keep the host alive)
 
