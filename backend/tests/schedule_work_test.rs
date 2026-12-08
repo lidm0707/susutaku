@@ -49,7 +49,7 @@ async fn routine_scheduling_scenarios() {
         .await
         .expect("add");
     let handle = ScheduleHandle::new();
-    schedule_work::run_once(&app, None, None, None, &handle).await;
+    schedule_work::run_once(&app, None, None, None, None, &handle).await;
     let entries = handle.entries();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].card_id, id);
@@ -58,7 +58,7 @@ async fn routine_scheduling_scenarios() {
 
     // removed routine -> entry pruned on the next pass
     store.remove_routine(id).await.expect("remove");
-    schedule_work::run_once(&app, None, None, None, &handle).await;
+    schedule_work::run_once(&app, None, None, None, None, &handle).await;
     assert!(handle.entries().is_empty());
 
     // disabled or bad-cron routines never schedule
@@ -79,7 +79,7 @@ async fn routine_scheduling_scenarios() {
         })
         .await
         .expect("add paused");
-    schedule_work::run_once(&app, None, None, None, &handle).await;
+    schedule_work::run_once(&app, None, None, None, None, &handle).await;
     assert!(handle.entries().is_empty());
 
     // cleanup

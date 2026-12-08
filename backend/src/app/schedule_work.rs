@@ -10,9 +10,9 @@ use crate::domain::valueobject::cron::Cron;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::task::TaskApp;
 use super::card_run::WorkTree;
-use super::routine_run::RoutineRunners;
+use super::routine_run::{RoutineRunners, WebTools};
+use super::task::TaskApp;
 use crate::port::outbound::{Inference, ModelEngines};
 
 pub const TICK_SECS: u64 = 30;
@@ -68,9 +68,16 @@ pub async fn run_once(
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
     wt: Option<&WorkTree>,
+    web: Option<&WebTools>,
     handle: &ScheduleHandle,
 ) {
-    run_due(app, RoutineRunners { engine, engines, wt }, &handle.state).await;
+    let runners = RoutineRunners {
+        engine,
+        engines,
+        wt,
+        web,
+    };
+    run_due(app, runners, &handle.state).await;
 }
 
 /// Spawns the background ticker; returns the shared inspection handle.
@@ -79,6 +86,7 @@ pub fn spawn(
     engine: Option<Arc<dyn Inference>>,
     engines: Option<Arc<dyn ModelEngines>>,
     wt: Option<Arc<WorkTree>>,
+    web: Option<WebTools>,
 ) -> ScheduleHandle {
     let handle = ScheduleHandle::new();
     let state = Arc::clone(&handle.state);
@@ -90,6 +98,7 @@ pub fn spawn(
                 engine: engine.as_ref(),
                 engines: engines.as_deref(),
                 wt: wt.as_deref(),
+                web: web.as_ref(),
             };
             run_due(&app, runners, &state).await;
         }
@@ -105,11 +114,7 @@ pub fn unix_now() -> u64 {
 }
 
 /// Due decisions keep the lock scope tiny; pipeline runs happen unlocked.
-async fn run_due(
-    app: &TaskApp,
-    runners: RoutineRunners<'_>,
-    state: &Arc<RwLock<State>>,
-) {
+async fn run_due(app: &TaskApp, runners: RoutineRunners<'_>, state: &Arc<RwLock<State>>) {
     let now = unix_now();
     let routines = app
         .store

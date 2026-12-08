@@ -193,6 +193,13 @@ susutaku/
   `ROUTINE_CREATE <cron> <agent> <name> | <instruction>` and changes them by
   routine id (`ROUTINE_CRON`, `ROUTINE_AGENT`, `ROUTINE_DELETE`; owner only);
   `CARD_AGENT` touches the card only.
+  Routine agent step (`backend/src/app/routine_run.rs`, kinds `agent` and
+  `script_agent`): the prompt opens with a routine context block (unattended run, where the output
+  goes, current time); the agent may call `TOOL: SEARCH` / `TOOL: FETCH`
+  (max `ROUTINE_TOOL_ROUNDS`) through the `PermissionGate`, unattended — an
+  `ask` is not run, so `Fetch` needs an allow rule. Output goes to the run
+  history, an inbox notification, and Discord when the routine opts in and a
+  webhook is set — never into a chat or the Artifacts page.
   Finish notifications (`notifications` table): every finished card run
   (ok/failed, not `needs_approval` — that is already an approval) and
   routine run writes one row; the dock inbox lists them under the

@@ -324,6 +324,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         Some(std::sync::Arc::new(crate::app::card_run::WorkTree::new(
             manager.clone(),
         ))),
+        Some(routine_web_tools()),
     ));
     let engine = use_case.inference();
     core.merge(auth)
@@ -4239,6 +4240,11 @@ struct RoutineRunRequest {
     reply: Option<String>,
 }
 
+/// Live web tools for routine runs (same search/fetch adapters as chat).
+fn routine_web_tools() -> crate::app::routine_run::WebTools {
+    crate::app::routine_run::WebTools::new(Arc::new(WebSearch), Arc::new(PageFetcher))
+}
+
 /// Run a routine right now; the run record is stored for owner review.
 async fn run_routine_now(
     State(state): State<TaskStore>,
@@ -4277,6 +4283,7 @@ async fn run_routine_now(
             engine: state.engine.as_ref(),
             engines: state.engines.as_deref(),
             wt: state.wt.as_deref(),
+            web: Some(&routine_web_tools()),
         },
         &routine,
         reply.as_ref(),
