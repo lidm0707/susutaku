@@ -10,7 +10,8 @@ use crate::domain::valueobject::cron::Cron;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use super::routine_run::{RoutineDeps, WebTools};
+use super::card_run::WorkTree;
+use super::routine_run::{RoutineRunners, WebTools};
 use super::task::TaskApp;
 use crate::port::outbound::{Inference, ModelEngines};
 
@@ -66,15 +67,17 @@ pub async fn run_once(
     app: &TaskApp,
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
+    wt: Option<&WorkTree>,
     web: Option<&WebTools>,
     handle: &ScheduleHandle,
 ) {
-    let deps = RoutineDeps {
+    let runners = RoutineRunners {
         engine,
         engines,
+        wt,
         web,
     };
-    run_due(app, &deps, &handle.state).await;
+    run_due(app, runners, &handle.state).await;
 }
 
 /// Spawns the background ticker; returns the shared inspection handle.
@@ -82,6 +85,7 @@ pub fn spawn(
     app: Arc<TaskApp>,
     engine: Option<Arc<dyn Inference>>,
     engines: Option<Arc<dyn ModelEngines>>,
+    wt: Option<Arc<WorkTree>>,
     web: Option<WebTools>,
 ) -> ScheduleHandle {
     let handle = ScheduleHandle::new();
@@ -90,12 +94,13 @@ pub fn spawn(
         let mut tick = tokio::time::interval(Duration::from_secs(TICK_SECS));
         loop {
             tick.tick().await;
-            let deps = RoutineDeps {
+            let runners = RoutineRunners {
                 engine: engine.as_ref(),
                 engines: engines.as_deref(),
+                wt: wt.as_deref(),
                 web: web.as_ref(),
             };
-            run_due(&app, &deps, &state).await;
+            run_due(&app, runners, &state).await;
         }
     });
     handle
@@ -109,7 +114,7 @@ pub fn unix_now() -> u64 {
 }
 
 /// Due decisions keep the lock scope tiny; pipeline runs happen unlocked.
-async fn run_due(app: &TaskApp, deps: &RoutineDeps<'_>, state: &Arc<RwLock<State>>) {
+async fn run_due(app: &TaskApp, runners: RoutineRunners<'_>, state: &Arc<RwLock<State>>) {
     let now = unix_now();
     let routines = app
         .store
@@ -147,7 +152,7 @@ async fn run_due(app: &TaskApp, deps: &RoutineDeps<'_>, state: &Arc<RwLock<State
             super::routine_run::run_routine(
                 app,
                 &app.store,
-                deps,
+                runners,
                 &routine,
                 task_rs::ROUTINE_TRIGGER_CRON,
                 None,

@@ -6884,3 +6884,29 @@ section:first-child > .inbox-h {
   opacity: 0.4;
   cursor: default;
 }
+
+/* Routine script (script kinds): code editor in the form, read-only view in the detail. */
+.routine-script {
+  display: contents;
+}
+
+.routine-field textarea.routine-script-code,
+.routine-script-view {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  tab-size: 4;
+  white-space: pre;
+  overflow-x: auto;
+}
+
+.routine-script-view {
+  margin: 0.4rem 0;
+  padding: 0.6rem 0.7rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  background: #1a1a22;
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  color: #e6e6ea;
+}

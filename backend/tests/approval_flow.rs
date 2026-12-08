@@ -148,6 +148,7 @@ fn cmd() -> ChatCmd {
         model: None,
         image: None,
         thread_id: None,
+        history: String::new(),
         card_id: None,
         project_id: None,
     }

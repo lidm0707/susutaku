@@ -124,6 +124,16 @@ impl TurnEnv {
         }
     }
 
+    /// Key of this turn's chat for per-chat agent sandboxes (`AGENT_RUN`):
+    /// the thread id, else a one-turn key (the work tree's when there is one).
+    fn chat_key(&self, thread_id: Option<&str>) -> String {
+        match (thread_id.map(str::trim).filter(|t| !t.is_empty()), self) {
+            (Some(thread), _) => thread.to_owned(),
+            (None, Self::OneTurn { key, .. }) => key.clone(),
+            (None, _) => one_turn_key(),
+        }
+    }
+
     /// Ends the turn: a one-turn work tree (and its own memory) is deleted.
     fn release(&self, envs: Option<&Arc<dyn ThreadEnvs>>) {
         if let (Self::OneTurn { key, .. }, Some(envs)) = (self, envs) {
@@ -805,8 +815,15 @@ impl ChatHandling for ChatUseCase {
         // No agent picked for the turn → the saved default agent.
         cmd.agent = crate::infra::settings::default_agent::or_default(cmd.agent.as_deref());
         let env = self.turn_env(cmd.thread_id.as_deref(), cmd.agent.as_deref());
-        let outcome = self.run_turn(cmd, &env).await;
+        let chat = env.chat_key(cmd.thread_id.as_deref());
+        // A chat without a thread ends with this turn: so do its agent sandboxes.
+        let one_turn = cmd.thread_id.as_deref().is_none_or(|t| t.trim().is_empty());
+        let outcome = self.run_turn(cmd, &env, &chat).await;
         env.release(self.thread_envs.as_ref());
+        if let (true, Some(run)) = (one_turn, self.agent_run.as_ref()) {
+            let run = Arc::clone(run);
+            let _ = tokio::task::spawn_blocking(move || run.end_chat(&chat)).await;
+        }
         outcome
     }
 }
@@ -848,7 +865,12 @@ impl ChatUseCase {
     }
 
     /// Zed-style agentic loop: the model may call tools before answering.
-    async fn run_turn(&self, cmd: ChatCmd, env: &TurnEnv) -> Result<ChatOutcome, String> {
+    async fn run_turn(
+        &self,
+        cmd: ChatCmd,
+        env: &TurnEnv,
+        chat: &str,
+    ) -> Result<ChatOutcome, String> {
         let allow_tools = cmd.mode == SearchMode::Auto;
         let think_level = self.agent_think_level(cmd.agent.as_deref()).await;
         // Agent-configured thinking joins the per-request toggle: either one
@@ -887,6 +909,12 @@ impl ChatUseCase {
         }
         if let Some(hint) = think_hint(think_level) {
             context.push_str(hint);
+            context.push('\n');
+        }
+        // Earlier turns of this thread: every model call is one-shot, so the
+        // conversation only continues when it travels in the prompt.
+        if !cmd.history.is_empty() {
+            context.push_str(&cmd.history);
             context.push('\n');
         }
         let mut trace: Vec<ToolUse> = Vec::new();
@@ -1048,8 +1076,8 @@ impl ChatUseCase {
                         let label = format!("run {agent}: {cmd}");
                         let result = match self.agent_run.as_ref() {
                             Some(run) => {
-                                let run = Arc::clone(run);
-                                tokio::task::spawn_blocking(move || run.run_for(&agent, &cmd))
+                                let (run, chat) = (Arc::clone(run), chat.to_owned());
+                                tokio::task::spawn_blocking(move || run.run_for(&agent, &chat, &cmd))
                                     .await
                                     .map_err(|_| "agent run task panicked".to_string())
                                     .and_then(|inner| inner)

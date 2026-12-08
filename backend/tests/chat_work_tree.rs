@@ -200,6 +200,7 @@ fn cmd(thread: Option<&str>, project: Option<i64>) -> ChatCmd {
         model: None,
         image: None,
         thread_id: thread.map(str::to_owned),
+        history: String::new(),
         card_id: None,
         project_id: project,
     }

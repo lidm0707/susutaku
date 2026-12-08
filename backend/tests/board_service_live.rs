@@ -178,13 +178,8 @@ async fn board_service_routine_tools_manage_standalone_routines() {
 
     // Cron change by routine id keeps the rest (a disabled routine stays off).
     let draft = task_rs::RoutineDraft {
-        name: r.name.clone(),
-        cron: r.cron.clone(),
-        agent: r.agent.clone(),
-        instruction: r.instruction.clone(),
         enabled: false,
-        discord_notify: r.discord_notify,
-        discord_mention: r.discord_mention.clone(),
+        ..task_rs::RoutineDraft::from(&r)
     };
     store.update_routine(r.id, &draft).await.expect("disable");
     board

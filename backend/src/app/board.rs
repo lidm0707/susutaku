@@ -382,6 +382,7 @@ impl BoardService {
             enabled: true,
             discord_notify: true,
             discord_mention: String::new(),
+            ..Default::default()
         };
         let id = self
             .store
@@ -435,15 +436,7 @@ impl BoardService {
         routine: &task_rs::RoutineRow,
         change: impl FnOnce(&mut task_rs::RoutineDraft),
     ) -> Result<(), String> {
-        let mut draft = task_rs::RoutineDraft {
-            name: routine.name.clone(),
-            cron: routine.cron.clone(),
-            agent: routine.agent.clone(),
-            instruction: routine.instruction.clone(),
-            enabled: routine.enabled,
-            discord_notify: routine.discord_notify,
-            discord_mention: routine.discord_mention.clone(),
-        };
+        let mut draft = task_rs::RoutineDraft::from(routine);
         change(&mut draft);
         self.store
             .update_routine(routine.id, &draft)

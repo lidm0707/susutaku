@@ -1,11 +1,15 @@
-//! Runs a routine: submits its instruction to the model (through the named
-//! agent's config when set) and records a `RoutineRun`. Routines never touch
+//! Runs a routine and records a `RoutineRun`. By [`task_rs::RoutineKind`]:
+//! `agent` submits its instruction to the model (through the named agent's
+//! config when set); `script` runs its script (Rust by default) in a podman sandbox slot
+//! (same manager + limits as card runs); `script_agent` runs the script, then
+//! hands its output to the agent with the instruction. Routines never touch
 //! the task board — recurring automation is a separate entity from tasks.
 
 use std::sync::Arc;
 
 use task_rs::{
-    ROUTINE_TRIGGER_MANUAL, ROUTINE_TRIGGER_REPLY, RoutineRow, RoutineRunRow, StoreError,
+    ROUTINE_TRIGGER_MANUAL, ROUTINE_TRIGGER_REPLY, RoutineKind, RoutineRow, RoutineRunRow,
+    StoreError,
 };
 
 use task_rs::{Decision, Permissions};
@@ -15,11 +19,15 @@ use crate::domain::{
 };
 use crate::port::outbound::{Fetcher, Inference, ModelEngines, Searcher};
 
+use super::card_run::{SLOT_KEY_SEP, WorkTree};
+
 use super::task::TaskApp;
 
 /// Reply budget of one routine run; routines write reports, so keep room.
 pub const INFER_MAX_TOKENS: usize = 4096;
 pub const NOTE_NO_ENGINE: &str = "no inference engine configured";
+pub const NOTE_NO_SANDBOX: &str = "no sandbox (work tree manager) available to run the script";
+
 /// Web tool calls one routine run may make before it must answer.
 pub const ROUTINE_TOOL_ROUNDS: usize = 8;
 /// Cap on one tool result fed back into the prompt (chars).
@@ -47,6 +55,40 @@ pub const CONTEXT_DELIVERY_TAIL: &str = ". Never say you cannot schedule, send o
 pub const CONTEXT_NO_WEB: &str = "WEB: you have NO web access in this run. If the task needs live data, name the missing data in one line and then give the best answer you can.\n";
 pub const CONTEXT_WEB: &str = "WEB: you have live web access through the tools below. For anything current (prices, news, dates) call them first — never answer current facts from memory.\n";
 
+/// Manager agent name of a routine's sandbox: one image cache per routine,
+/// so packages a script installs are there on its next run.
+pub const SCRIPT_AGENT_PREFIX: &str = "routine-";
+/// Manager task string of a script run (slot key `routine-<id>#run`).
+pub const SCRIPT_TASK: &str = "run";
+/// Heads of the script output inside a `script_agent` prompt.
+const SCRIPT_OUTPUT_HEAD: &str = "\n\n--- output of this routine's script ---\n";
+const SCRIPT_FAILED_HEAD: &str = "\n\n--- this routine's script FAILED; its output ---\n";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineRunStatus {
+    Ok,
+    Failed,
+}
+
+/// A reply sent from a run's HTML page: the routine runs again with its
+/// previous output and what the user submitted.
+#[derive(Debug, Clone)]
+pub struct RoutineReply {
+    pub previous_output: String,
+    pub text: String,
+}
+
+const REPLY_PREVIOUS_HEAD: &str = "\n\n--- your previous output ---\n";
+const REPLY_USER_HEAD: &str = "\n\n--- the user replied (from the page you made) ---\n";
+const REPLY_TAIL: &str = "\n\nContinue from the reply.";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct RoutineRun {
+    pub status: RoutineRunStatus,
+    pub output: String,
+}
+
 /// Web tools a routine run may call (search + fetch).
 #[derive(Clone)]
 pub struct WebTools {
@@ -60,12 +102,15 @@ impl WebTools {
     }
 }
 
-/// What a routine run needs to reach a model and the web. No engine = the
-/// run fails; no `web` = a text-only run.
+/// What a routine run can use: the shared model engine, the provider
+/// registry (an agent's `provider:model`), the sandbox manager for script
+/// kinds, and the web tools of the agent step (none = a text-only agent).
+/// Any of them may be missing (tests, misconfigured hosts).
 #[derive(Clone, Copy, Default)]
-pub struct RoutineDeps<'a> {
+pub struct RoutineRunners<'a> {
     pub engine: Option<&'a Arc<dyn Inference>>,
     pub engines: Option<&'a dyn ModelEngines>,
+    pub wt: Option<&'a WorkTree>,
     pub web: Option<&'a WebTools>,
 }
 
@@ -100,42 +145,17 @@ pub fn routine_context(facts: &RunFacts<'_>) -> String {
     )
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RoutineRunStatus {
-    Ok,
-    Failed,
-}
-
-/// A reply sent from a run's HTML page: the routine runs again with its
-/// previous output and what the user submitted.
-#[derive(Debug, Clone)]
-pub struct RoutineReply {
-    pub previous_output: String,
-    pub text: String,
-}
-
-const REPLY_PREVIOUS_HEAD: &str = "\n\n--- your previous output ---\n";
-const REPLY_USER_HEAD: &str = "\n\n--- the user replied (from the page you made) ---\n";
-const REPLY_TAIL: &str = "\n\nContinue from the reply.";
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
-pub struct RoutineRun {
-    pub status: RoutineRunStatus,
-    pub output: String,
-}
-
 /// Execute one routine run and store its record. Owner-driven: the API gate
 /// keeps this behind the owner role; the scheduler passes the same path.
 pub async fn run_routine(
     app: &TaskApp,
     store: &crate::infra::postgres::Store,
-    deps: &RoutineDeps<'_>,
+    runners: RoutineRunners<'_>,
     routine: &RoutineRow,
     trigger: &'static str,
     reply: Option<&RoutineReply>,
 ) -> Result<RoutineRun, StoreError> {
-    let outcome = execute(app, deps, routine, trigger, reply).await;
+    let outcome = execute(app, runners, routine, trigger, reply).await;
     let ok = outcome.status == RoutineRunStatus::Ok;
     let summary = summarize(&outcome);
     store
@@ -186,7 +206,7 @@ fn discord_alert(routine: &RoutineRow, ok: bool, trigger: &str, output: &str) {
 pub async fn run_routine_manual(
     app: &TaskApp,
     store: &crate::infra::postgres::Store,
-    deps: &RoutineDeps<'_>,
+    runners: RoutineRunners<'_>,
     routine: &RoutineRow,
     reply: Option<&RoutineReply>,
 ) -> Result<(RoutineRun, RoutineRunRow), StoreError> {
@@ -195,7 +215,7 @@ pub async fn run_routine_manual(
     } else {
         ROUTINE_TRIGGER_MANUAL
     };
-    let run = run_routine(app, store, deps, routine, trigger, reply).await?;
+    let run = run_routine(app, store, runners, routine, trigger, reply).await?;
     let row = store
         .latest_routine_run(routine.id)
         .await?
@@ -205,18 +225,90 @@ pub async fn run_routine_manual(
 
 async fn execute(
     app: &TaskApp,
-    deps: &RoutineDeps<'_>,
+    runners: RoutineRunners<'_>,
     routine: &RoutineRow,
     trigger: &str,
     reply: Option<&RoutineReply>,
 ) -> RoutineRun {
-    let Some(engine) = deps.engine else {
+    let ask = Ask {
+        routine,
+        trigger,
+        reply,
+    };
+    match routine.kind {
+        RoutineKind::Agent => ask_agent(app, runners, ask, None).await,
+        RoutineKind::Script => run_script(runners.wt, routine).await,
+        RoutineKind::ScriptAgent => {
+            let script = run_script(runners.wt, routine).await;
+            let mut run = ask_agent(app, runners, ask, Some(&script)).await;
+            // A failed script fails the run even when the agent reported on it.
+            if script.status == RoutineRunStatus::Failed {
+                run.status = RoutineRunStatus::Failed;
+            }
+            run
+        }
+    }
+}
+
+/// Run the routine's script in its own sandbox slot (`routine-<id>#run`):
+/// write it into the fresh work tree (from inside the sandbox), run it the way its [`task_rs::ScriptLang`]
+/// says (Rust: `rustc` then the binary; stderr merged), tear the
+/// slot down. A non-zero exit fails the run with the script's output.
+async fn run_script(wt: Option<&WorkTree>, routine: &RoutineRow) -> RoutineRun {
+    let Some(wt) = wt else {
+        return fail(NOTE_NO_SANDBOX);
+    };
+    let agent = format!("{SCRIPT_AGENT_PREFIX}{}", routine.id);
+    let slot = format!("{agent}{SLOT_KEY_SEP}{SCRIPT_TASK}");
+    let image = Some(routine.image.trim())
+        .filter(|i| !i.is_empty())
+        .map(str::to_owned);
+    if let Err(e) = wt.spawn_task(&agent, &slot, SCRIPT_TASK, image).await {
+        return fail(&format!("sandbox not started: {e}"));
+    }
+    let cmd = routine.script_lang.write_and_run(&routine.script);
+    let result = wt.run(&slot, &cmd, routine.network).await;
+    if let Err(e) = wt.finish(&slot).await {
+        tracing::warn!("routine {}: sandbox teardown: {e}", routine.id);
+    }
+    match result {
+        Ok(output) => RoutineRun {
+            status: RoutineRunStatus::Ok,
+            output,
+        },
+        Err(e) => fail(&e),
+    }
+}
+
+/// One question to the agent: which routine, why it runs, a page reply.
+#[derive(Clone, Copy)]
+struct Ask<'a> {
+    routine: &'a RoutineRow,
+    trigger: &'a str,
+    reply: Option<&'a RoutineReply>,
+}
+
+/// Ask the agent: the routine context block, its persona + the instruction
+/// (+ the script's output for `script_agent`, + a page reply) through its
+/// model, with the web tools its tool list and policy offer.
+async fn ask_agent(
+    app: &TaskApp,
+    runners: RoutineRunners<'_>,
+    ask: Ask<'_>,
+    script: Option<&RoutineRun>,
+) -> RoutineRun {
+    let Ask {
+        routine,
+        trigger,
+        reply,
+    } = ask;
+    let Some(engine) = runners.engine else {
         return fail(NOTE_NO_ENGINE);
     };
     // A named agent contributes its persona/prompt/output-format, its tool
     // list and its permission policy; the routine's instruction is the task
-    // text. The agent's configured model routes through `engines` first
-    // (cloud models), else the shared engine.
+    // text. The agent's configured model
+    // routes through `engines` first (cloud models), else the shared engine.
     // No agent on the routine → the saved default agent, if any.
     let cfg = match crate::infra::settings::default_agent::or_default(Some(&routine.agent)) {
         None => None,
@@ -231,7 +323,7 @@ async fn execute(
         ),
         None => (ToolSet::all(), Permissions::default()),
     };
-    let offered = offered_web(deps.web, &tools, &policy);
+    let offered = offered_web(runners.web, &tools, &policy);
     let now = super::card_run::now_iso();
     let mut prompt = routine_context(&RunFacts {
         name: &routine.name,
@@ -250,6 +342,13 @@ async fn execute(
     }
     prompt.push_str(&offered.instruction());
     prompt.push_str(&routine.instruction);
+    if let Some(s) = script {
+        prompt.push_str(match s.status {
+            RoutineRunStatus::Ok => SCRIPT_OUTPUT_HEAD,
+            RoutineRunStatus::Failed => SCRIPT_FAILED_HEAD,
+        });
+        prompt.push_str(&s.output);
+    }
     if let Some(r) = reply {
         prompt.push_str(REPLY_PREVIOUS_HEAD);
         prompt.push_str(&r.previous_output);
@@ -258,12 +357,12 @@ async fn execute(
         prompt.push_str(REPLY_TAIL);
     }
     let model = cfg.as_ref().map(|c| c.model.trim()).unwrap_or("");
-    let routed = deps
+    let routed = runners
         .engines
         .and_then(|e| e.engine_for(model))
         .filter(|_| !model.is_empty());
     let target = routed.as_ref().unwrap_or(engine);
-    run_with_tools(target, deps.web, &offered, &policy, prompt).await
+    run_with_tools(target, runners.web, &offered, &policy, prompt).await
 }
 
 /// The web tools one run may call: the agent's tool list minus what its
