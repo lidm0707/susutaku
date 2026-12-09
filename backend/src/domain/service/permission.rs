@@ -30,6 +30,9 @@ const OP_ROUTINE_CREATE: &str = "ROUTINE_CREATE";
 const OP_ROUTINE_CRON: &str = "ROUTINE_CRON";
 const OP_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
 const OP_ROUTINE_DELETE: &str = "ROUTINE_DELETE";
+const OP_ROUTINE_SHOW: &str = "ROUTINE_SHOW";
+const OP_ROUTINE_RUN: &str = "ROUTINE_RUN";
+const OP_ROUTINE_EDIT: &str = "ROUTINE_EDIT";
 
 /// Fed back to the model when a call is not run.
 pub const NOTE_DENIED: &str = "tool denied by the agent's permission rules";
@@ -199,6 +202,9 @@ impl PermissionGate {
             ToolCall::RoutineCron { .. } => (PermTool::Routine, OP_ROUTINE_CRON.to_owned()),
             ToolCall::RoutineAgent { .. } => (PermTool::Routine, OP_ROUTINE_AGENT.to_owned()),
             ToolCall::RoutineDelete { .. } => (PermTool::Routine, OP_ROUTINE_DELETE.to_owned()),
+            ToolCall::RoutineShow { .. } => (PermTool::Board, OP_ROUTINE_SHOW.to_owned()),
+            ToolCall::RoutineRun { .. } => (PermTool::Routine, OP_ROUTINE_RUN.to_owned()),
+            ToolCall::RoutineEdit { .. } => (PermTool::Routine, OP_ROUTINE_EDIT.to_owned()),
         }
     }
 

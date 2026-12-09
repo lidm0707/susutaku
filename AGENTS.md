@@ -191,7 +191,9 @@ susutaku/
   default). Runner: `backend/src/app/routine_run.rs`.
   Routines are never built from or linked to a card: chat makes them with
   `ROUTINE_CREATE <cron> <agent> <name> | <instruction>` and changes them by
-  routine id (`ROUTINE_CRON`, `ROUTINE_AGENT`, `ROUTINE_DELETE`; owner only);
+  routine id (`ROUTINE_CRON`, `ROUTINE_AGENT`, `ROUTINE_EDIT` = instruction,
+  `ROUTINE_RUN` = run now, `ROUTINE_DELETE`; owner only) and reads one with
+  `ROUTINE_SHOW` (instruction + latest runs; gated as `Board`);
   `CARD_AGENT` touches the card only.
   Routine agent step (`backend/src/app/routine_run.rs`, kinds `agent` and
   `script_agent`): the prompt opens with a routine context block (unattended run, where the output

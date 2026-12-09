@@ -331,3 +331,77 @@ async fn card_agent_leaves_routines_alone_and_routine_agent_sets_by_id() {
     store.logout(&owner).await.expect("logout");
     store.logout(&editor).await.expect("logout");
 }
+
+/// ROUTINE_SHOW / ROUTINE_EDIT / ROUTINE_RUN work on the routine itself:
+/// the run lands in the routine's own run history, never on a card.
+#[tokio::test]
+async fn routine_show_edit_run_by_routine_id() {
+    const NEW_INSTRUCTION: &str = "list TH and US trends in two sections";
+    let store = Arc::new(Store::connect(Store::default_url()).await.expect("connect"));
+    let owner = user_token(&store, "rshow_owner", Role::Owner).await;
+    let editor = user_token(&store, "rshow_editor", Role::Editor).await;
+    let board = BoardService::new(Arc::clone(&store), None, None, None);
+    let name = unique_name("show-routine");
+    // discord off: a test run must never post to a real webhook
+    let draft = task_rs::RoutineDraft {
+        name: name.clone(),
+        cron: CRON_DAILY.to_string(),
+        instruction: "old plan".to_string(),
+        enabled: false,
+        discord_notify: false,
+        ..Default::default()
+    };
+    let id = store.add_routine(&draft).await.expect("add routine");
+
+    // Any editor may read it; nothing has run yet.
+    let shown = board
+        .exec(req(&editor, BoardOp::ShowRoutine { routine_id: id }))
+        .await
+        .expect("show");
+    assert!(shown.contains("old plan") && shown.contains("none yet"), "{shown}");
+
+    // Edit and run are owner-only.
+    let edit = |token: &str| {
+        req(
+            token,
+            BoardOp::SetRoutineInstruction {
+                routine_id: id,
+                instruction: NEW_INSTRUCTION.to_string(),
+            },
+        )
+    };
+    assert!(board.exec(edit(&editor)).await.is_err());
+    assert!(
+        board
+            .exec(req(&editor, BoardOp::RunRoutine { routine_id: id }))
+            .await
+            .is_err()
+    );
+    board.exec(edit(&owner)).await.expect("edit");
+    let row = store.get_routine(id).await.expect("get").expect("routine");
+    assert_eq!(row.instruction, NEW_INSTRUCTION);
+    assert!(!row.enabled && !row.discord_notify);
+
+    // No engine here, so the run fails — but it is recorded on the routine.
+    let ran = board
+        .exec(req(&owner, BoardOp::RunRoutine { routine_id: id }))
+        .await
+        .expect("run");
+    assert!(ran.contains(&format!("routine {id}")) && ran.contains("failed"), "{ran}");
+    assert_eq!(store.routine_runs(id).await.expect("runs").len(), 1);
+    let shown = board
+        .exec(req(&owner, BoardOp::ShowRoutine { routine_id: id }))
+        .await
+        .expect("show");
+    assert!(shown.contains(NEW_INSTRUCTION) && shown.contains("1 total"), "{shown}");
+
+    // A card id is not a routine id.
+    let missing = board
+        .exec(req(&owner, BoardOp::RunRoutine { routine_id: i64::MAX }))
+        .await;
+    assert!(matches!(&missing, Err(e) if e.contains("no such routine")), "{missing:?}");
+
+    store.remove_routine(id).await.expect("cleanup");
+    store.logout(&owner).await.expect("logout");
+    store.logout(&editor).await.expect("logout");
+}

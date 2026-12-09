@@ -61,7 +61,7 @@ graph TD
        work tree,
      - `TOOL: CARD_FIND | BOARD_LIST | CARD_CREATE | CARD_AGENT | CARD_IMAGE |
        CARD_RUN` → task-board operations through `BoardService`,
-     - `TOOL: ROUTINE_CREATE | ROUTINE_CRON | ROUTINE_AGENT | ROUTINE_DELETE`
+     - `TOOL: ROUTINE_CREATE | ROUTINE_CRON | ROUTINE_AGENT | ROUTINE_EDIT | ROUTINE_RUN | ROUTINE_SHOW | ROUTINE_DELETE`
        → standalone routines (owner only; never linked to a card),
      - `TOOL: AGENT_RUN <agent> <cmd>` → runs one command as a named agent in
        its own sandbox (see `docs/agent-run-tool.md`).

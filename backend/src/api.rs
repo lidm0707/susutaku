@@ -148,14 +148,17 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         fetcher: Arc::new(PageFetcher),
         runner,
         models: models as Arc<dyn ModelSwitch>,
-        board: Arc::new(BoardService::new(
-            task_store.clone(),
-            engine,
-            Some(providers),
-            Some(Arc::new(crate::app::card_run::WorkTree::new(
-                manager.clone(),
-            ))),
-        )),
+        board: Arc::new(
+            BoardService::new(
+                task_store.clone(),
+                engine,
+                Some(providers),
+                Some(Arc::new(crate::app::card_run::WorkTree::new(
+                    manager.clone(),
+                ))),
+            )
+            .with_web(routine_web_tools()),
+        ),
         agents: Arc::new(crate::infra::postgres::PgTask::new(task_store.clone())),
         settings,
         store: task_store,

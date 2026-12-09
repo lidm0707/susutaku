@@ -310,3 +310,42 @@ async fn board_port_executes_with_token() {
         .await;
     assert_eq!(out.unwrap(), "agent nightly assigned to card 3");
 }
+
+/// Routines get their own show / run / edit tools so an agent never has to
+/// fake them with a card.
+#[test]
+fn routine_show_run_edit_parse_line_and_xml() {
+    assert_eq!(
+        ToolCall::parse("TOOL: ROUTINE_SHOW 26"),
+        Some(ToolCall::RoutineShow { routine_id: 26 })
+    );
+    assert_eq!(
+        ToolCall::parse("TOOL: ROUTINE_RUN 26"),
+        Some(ToolCall::RoutineRun { routine_id: 26 })
+    );
+    let edit = Some(ToolCall::RoutineEdit {
+        routine_id: 26,
+        instruction: "fetch TH and US trends | two sections".to_string(),
+    });
+    assert_eq!(
+        ToolCall::parse("TOOL: ROUTINE_EDIT 26 | fetch TH and US trends | two sections"),
+        edit
+    );
+    assert_eq!(
+        ToolCall::parse(
+            "<invoke name=\"routine_edit\"><parameter name=\"routine_id\">26</parameter><parameter name=\"instruction\">fetch TH and US trends | two sections</parameter></invoke>"
+        ),
+        edit
+    );
+    assert_eq!(
+        ToolCall::parse(
+            "<invoke name=\"routine_run\"><parameter name=\"routine_id\">26</parameter></invoke>"
+        ),
+        Some(ToolCall::RoutineRun { routine_id: 26 })
+    );
+    // a missing id or an empty instruction is not a call
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_RUN digest"), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_SHOW"), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_EDIT 26 |  "), None);
+    assert_eq!(ToolCall::parse("TOOL: ROUTINE_EDIT 26 new text"), None);
+}
