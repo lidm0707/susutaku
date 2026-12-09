@@ -28,6 +28,12 @@ pub enum BoardOp {
     SetRoutineAgent { routine_id: i64, agent: String },
     /// Delete a routine by its routine id. Owner only.
     DeleteRoutine { routine_id: i64 },
+    /// One routine in full: instruction, settings, latest runs. Read-only.
+    ShowRoutine { routine_id: i64 },
+    /// Run a routine once, right now (manual trigger). Owner only.
+    RunRoutine { routine_id: i64 },
+    /// Replace a routine's instruction by its routine id. Owner only.
+    SetRoutineInstruction { routine_id: i64, instruction: String },
     /// Run the card's assigned agent once, right now.
     RunCard { card_id: i64 },
     /// Projects/cards summary with ids.

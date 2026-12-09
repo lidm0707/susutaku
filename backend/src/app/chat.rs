@@ -748,6 +748,19 @@ impl ChatUseCase {
             ToolCall::RoutineDelete { routine_id } => Some(BoardOp::DeleteRoutine {
                 routine_id: *routine_id,
             }),
+            ToolCall::RoutineShow { routine_id } => Some(BoardOp::ShowRoutine {
+                routine_id: *routine_id,
+            }),
+            ToolCall::RoutineRun { routine_id } => Some(BoardOp::RunRoutine {
+                routine_id: *routine_id,
+            }),
+            ToolCall::RoutineEdit {
+                routine_id,
+                instruction,
+            } => Some(BoardOp::SetRoutineInstruction {
+                routine_id: *routine_id,
+                instruction: instruction.clone(),
+            }),
             ToolCall::CardRun { card_id } => Some(BoardOp::RunCard { card_id: *card_id }),
             ToolCall::BoardList => Some(BoardOp::Summary),
             ToolCall::CardFind { query } => Some(BoardOp::FindCards {
@@ -760,7 +773,9 @@ impl ChatUseCase {
     /// Which permission kind this board toolcall needs.
     fn board_kind(call: &ToolCall) -> Option<ToolKind> {
         match call {
-            ToolCall::BoardList | ToolCall::CardFind { .. } => Some(ToolKind::Board),
+            ToolCall::BoardList | ToolCall::CardFind { .. } | ToolCall::RoutineShow { .. } => {
+                Some(ToolKind::Board)
+            }
             ToolCall::CardCreate { .. }
             | ToolCall::CardAgent { .. }
             | ToolCall::CardImage { .. }
@@ -768,7 +783,9 @@ impl ChatUseCase {
             ToolCall::RoutineCreate { .. }
             | ToolCall::RoutineCron { .. }
             | ToolCall::RoutineAgent { .. }
-            | ToolCall::RoutineDelete { .. } => Some(ToolKind::Routine),
+            | ToolCall::RoutineDelete { .. }
+            | ToolCall::RoutineRun { .. }
+            | ToolCall::RoutineEdit { .. } => Some(ToolKind::Routine),
             _ => None,
         }
     }

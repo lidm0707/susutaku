@@ -50,6 +50,19 @@ pub enum ToolCall {
     RoutineDelete {
         routine_id: i64,
     },
+    /// Read one routine: instruction, settings and its latest runs.
+    RoutineShow {
+        routine_id: i64,
+    },
+    /// Run a routine once, right now (manual trigger).
+    RoutineRun {
+        routine_id: i64,
+    },
+    /// Replace a routine's instruction (what each run does).
+    RoutineEdit {
+        routine_id: i64,
+        instruction: String,
+    },
     BoardList,
     CardFind {
         query: String,
@@ -95,6 +108,9 @@ const XML_ROUTINE_CREATE: &str = "routine_create";
 const XML_ROUTINE_CRON: &str = "routine_cron";
 const XML_ROUTINE_AGENT: &str = "routine_agent";
 const XML_ROUTINE_DELETE: &str = "routine_delete";
+const XML_ROUTINE_SHOW: &str = "routine_show";
+const XML_ROUTINE_RUN: &str = "routine_run";
+const XML_ROUTINE_EDIT: &str = "routine_edit";
 const XML_BOARD_LIST: &str = "board_list";
 const XML_CARD_FIND: &str = "card_find";
 const XML_CARD_FIND_ALIAS: &str = "find_card";
@@ -113,6 +129,9 @@ const TOOL_ROUTINE_CREATE: &str = "ROUTINE_CREATE";
 const TOOL_ROUTINE_CRON: &str = "ROUTINE_CRON";
 const TOOL_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
 const TOOL_ROUTINE_DELETE: &str = "ROUTINE_DELETE";
+const TOOL_ROUTINE_SHOW: &str = "ROUTINE_SHOW";
+const TOOL_ROUTINE_RUN: &str = "ROUTINE_RUN";
+const TOOL_ROUTINE_EDIT: &str = "ROUTINE_EDIT";
 /// Fields of a cron expression (`m h dom mon dow`).
 const CRON_FIELDS: usize = 5;
 const TOOL_BOARD_LIST: &str = "BOARD_LIST";
@@ -210,6 +229,16 @@ impl ToolCall {
             TOOL_ROUTINE_DELETE => Some(Self::RoutineDelete {
                 routine_id: arg.parse().ok()?,
             }),
+            TOOL_ROUTINE_SHOW => Some(Self::RoutineShow {
+                routine_id: arg.parse().ok()?,
+            }),
+            TOOL_ROUTINE_RUN => Some(Self::RoutineRun {
+                routine_id: arg.parse().ok()?,
+            }),
+            TOOL_ROUTINE_EDIT => {
+                let (routine_id, instruction) = arg.split_once(DESC_SEP.trim())?;
+                Self::routine_edit(routine_id, instruction)
+            }
             TOOL_CARD_RUN => Some(Self::CardRun {
                 card_id: arg.parse().ok()?,
             }),
@@ -313,6 +342,13 @@ impl ToolCall {
             XML_ROUTINE_DELETE => Some(Self::RoutineDelete {
                 routine_id: p("routine_id")?.trim().parse().ok()?,
             }),
+            XML_ROUTINE_SHOW => Some(Self::RoutineShow {
+                routine_id: p("routine_id")?.trim().parse().ok()?,
+            }),
+            XML_ROUTINE_RUN => Some(Self::RoutineRun {
+                routine_id: p("routine_id")?.trim().parse().ok()?,
+            }),
+            XML_ROUTINE_EDIT => Self::routine_edit(p("routine_id")?, p("instruction")?),
             XML_CARD_RUN => Some(Self::CardRun {
                 card_id: p("card_id")?.trim().parse().ok()?,
             }),
@@ -389,6 +425,19 @@ impl ToolCall {
             cron,
             agent: agent.trim().to_string(),
             name: name.to_string(),
+            instruction: instruction.to_string(),
+        })
+    }
+
+    /// `ROUTINE_EDIT <routine_id> | <instruction>`; an empty instruction is
+    /// not a call.
+    fn routine_edit(routine_id: &str, instruction: &str) -> Option<Self> {
+        let instruction = instruction.trim();
+        if instruction.is_empty() {
+            return None;
+        }
+        Some(Self::RoutineEdit {
+            routine_id: routine_id.trim().parse().ok()?,
             instruction: instruction.to_string(),
         })
     }

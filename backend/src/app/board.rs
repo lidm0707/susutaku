@@ -16,9 +16,17 @@ pub struct BoardService {
     engine: Option<Arc<dyn Inference>>,
     engines: Option<Arc<dyn ModelEngines>>,
     wt: Option<Arc<super::card_run::WorkTree>>,
+    /// Web tools of a routine's agent step (ROUTINE_RUN); none = text only.
+    web: Option<super::routine_run::WebTools>,
 }
 
 impl BoardService {
+    /// Give ROUTINE_RUN the same search/fetch a scheduled run has.
+    pub fn with_web(mut self, web: super::routine_run::WebTools) -> Self {
+        self.web = Some(web);
+        self
+    }
+
     pub fn new(
         store: Arc<crate::infra::postgres::Store>,
         engine: Option<Arc<dyn Inference>>,
@@ -32,6 +40,7 @@ impl BoardService {
             engine,
             engines,
             wt,
+            web: None,
         }
     }
 
@@ -61,6 +70,13 @@ const FORBIDDEN_ROUTINE: &str = "forbidden: owner role required to manage routin
 const NO_ROUTINE_AGENT: &str = "default";
 /// BOARD_LIST line before the routines: they are not cards.
 const ROUTINES_HEADER: &str = "routines (separate from cards — use ROUTINE_* tools with the routine id):";
+/// Latest runs ROUTINE_SHOW prints.
+const SHOW_RUNS_MAX: i64 = 3;
+/// Output preview per run in ROUTINE_SHOW / ROUTINE_RUN results.
+const ROUTINE_OUTPUT_PREVIEW_MAX: usize = 600;
+const NO_RUNS: &str = "runs: none yet";
+const RUN_OK: &str = "ok";
+const RUN_FAILED: &str = "failed";
 const FIND_HITS_MAX: usize = 8;
 const TITLE_WEIGHT: u32 = 3;
 const EXACT_SUBSTR_SCORE: u32 = 100;
@@ -104,6 +120,24 @@ fn routine_line(r: &task_rs::RoutineRow) -> String {
         "routine {} `{}` (cron `{}` UTC, agent {}, {})",
         r.id, r.name, r.cron, agent, state
     )
+}
+
+fn run_status(ok: bool) -> &'static str {
+    if ok { RUN_OK } else { RUN_FAILED }
+}
+
+fn output_preview(output: &str) -> String {
+    let preview: String = output.chars().take(ROUTINE_OUTPUT_PREVIEW_MAX).collect();
+    preview.trim().to_owned()
+}
+
+/// Where a routine's output goes, as one phrase.
+fn routine_delivery(r: &task_rs::RoutineRow) -> &'static str {
+    if r.discord_notify {
+        "run history + inbox + Discord (when a webhook is set in Settings → alerts)"
+    } else {
+        "run history + inbox (discord off)"
+    }
 }
 
 fn run_summary(card_id: i64, r: &super::card_run::RunRecord) -> String {
@@ -220,6 +254,18 @@ impl BoardOps for BoardService {
             BoardOp::SetRoutineAgent { routine_id, agent } => {
                 require_owner(role)?;
                 self.set_routine_agent(routine_id, &agent).await
+            }
+            BoardOp::ShowRoutine { routine_id } => self.show_routine(routine_id).await,
+            BoardOp::RunRoutine { routine_id } => {
+                require_owner(role)?;
+                self.run_routine(routine_id).await
+            }
+            BoardOp::SetRoutineInstruction {
+                routine_id,
+                instruction,
+            } => {
+                require_owner(role)?;
+                self.set_routine_instruction(routine_id, &instruction).await
             }
             BoardOp::SetImage { card_id, image } => {
                 self.store
@@ -426,6 +472,85 @@ impl BoardService {
         .await;
         Ok(format!(
             "routine {routine_id} `{}` now runs agent {label}",
+            routine.name
+        ))
+    }
+
+    /// The routine in full plus its latest runs — how an agent checks
+    /// whether a routine works without running anything.
+    async fn show_routine(&self, routine_id: i64) -> BoardResult {
+        let r = self.routine(routine_id).await?;
+        let (runs, total) = self
+            .store
+            .routine_runs_page(routine_id, SHOW_RUNS_MAX, 0)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut lines = vec![
+            routine_line(&r),
+            format!("kind: {}", r.kind.as_str()),
+            format!("output goes to: {}", routine_delivery(&r)),
+            format!("instruction: {}", r.instruction),
+        ];
+        if runs.is_empty() {
+            lines.push(NO_RUNS.to_owned());
+        } else {
+            lines.push(format!("runs: {total} total, newest first"));
+        }
+        for run in &runs {
+            lines.push(format!(
+                "- run {} at {} ({}): {}\n  output: {}",
+                run.id,
+                run.started_at,
+                run.trigger,
+                run_status(run.ok),
+                output_preview(&run.output)
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// Run the routine once now, exactly as the Routines page "run" does:
+    /// stored in its run history, inbox alert, Discord when it opted in.
+    async fn run_routine(&self, routine_id: i64) -> BoardResult {
+        let routine = self.routine(routine_id).await?;
+        let runners = super::routine_run::RoutineRunners {
+            engine: self.engine.as_ref(),
+            engines: self.engines.as_deref(),
+            wt: self.wt.as_deref(),
+            web: self.web.as_ref(),
+        };
+        let (_, row) = super::routine_run::run_routine_manual(
+            &self.app, &self.store, runners, &routine, None,
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        self.log_routine(format!("ran routine #{routine_id} `{}` from chat", routine.name))
+            .await;
+        Ok(format!(
+            "routine {routine_id} `{}` ran (run {}): {}\noutput went to: {}\noutput: {}",
+            routine.name,
+            row.id,
+            run_status(row.ok),
+            routine_delivery(&routine),
+            output_preview(&row.output)
+        ))
+    }
+
+    async fn set_routine_instruction(&self, routine_id: i64, instruction: &str) -> BoardResult {
+        let instruction = instruction.trim().to_owned();
+        if instruction.is_empty() {
+            return Err("the instruction is empty".to_owned());
+        }
+        let routine = self.routine(routine_id).await?;
+        self.write_routine(&routine, |d| d.instruction = instruction.clone())
+            .await?;
+        self.log_routine(format!(
+            "routine #{routine_id} `{}` instruction changed",
+            routine.name
+        ))
+        .await;
+        Ok(format!(
+            "routine {routine_id} `{}` instruction updated; the next run uses it",
             routine.name
         ))
     }

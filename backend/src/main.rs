@@ -97,14 +97,20 @@ async fn main() {
         model.clone(),
         codex_workspace.clone(),
     ));
-    let board = Arc::new(BoardService::new(
-        task_store.clone(),
-        Some(model.clone()),
-        Some(providers.clone()),
-        Some(Arc::new(backend::app::card_run::WorkTree::new(
-            manager.clone(),
-        ))),
-    ));
+    let board = Arc::new(
+        BoardService::new(
+            task_store.clone(),
+            Some(model.clone()),
+            Some(providers.clone()),
+            Some(Arc::new(backend::app::card_run::WorkTree::new(
+                manager.clone(),
+            ))),
+        )
+        .with_web(backend::app::routine_run::WebTools::new(
+            Arc::new(WebSearch),
+            Arc::new(PageFetcher),
+        )),
+    );
     api::seed_project_skill(&task_store).await;
     let skills = Arc::new(backend::domain::SkillService::new(Arc::new(
         backend::infra::postgres::PgTask::new(task_store.clone()),
