@@ -550,7 +550,7 @@ impl BoardService {
         ))
         .await;
         Ok(format!(
-            "routine {routine_id} `{}` instruction updated; the next run uses it",
+            "routine {routine_id} `{}` instruction updated. It has NOT run yet: the next scheduled run uses it; to try it now call ROUTINE_RUN {routine_id}",
             routine.name
         ))
     }

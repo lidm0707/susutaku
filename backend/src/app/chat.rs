@@ -42,6 +42,13 @@ const TOOL_ERROR: &str = "tool failed: ";
 const TOOL_FALLBACK_NOTE: &str = "(the model could not finish this run; try again)";
 const TOOL_MALFORMED: &str = "malformed tool line: nothing was run. The format is exactly `TOOL: KIND arg` — e.g. `TOOL: CARD_CREATE <numeric project_id> <short title> | <description>`. Ids are numbers: call BOARD_LIST (or CARD_FIND) first when you don't know them, then repeat the tool line.";
 
+/// Fed back when the model repeats the board call it just made: the call is
+/// not run a second time (no double edit, run or Discord post).
+pub const TOOL_REPEATED: &str = "that exact call already ran in this turn and succeeded (its result is above); it was NOT run again. Do the NEXT step of the user's request with a different tool line, or answer.";
+/// Repeated calls that cost no tool round; later repeats eat the budget so
+/// a model stuck on one line still ends the turn.
+pub const REPEAT_FREE_MAX: usize = 3;
+
 pub const AUTO_TITLE_MAX_CHARS: usize = 60;
 pub const AUTO_DESC_MAX_CHARS: usize = 2000;
 pub const CLASSIFY_MAX_TOKENS: usize = 8;
@@ -998,6 +1005,9 @@ impl ChatUseCase {
         let mut last_good = (reply.text.clone(), reply.model.clone(), reply.stats);
 
         let mut rounds = 0usize;
+        // The last board call that succeeded: the same call again is skipped.
+        let mut done_board: Option<ToolCall> = None;
+        let mut repeats = 0usize;
         loop {
             let call = match self.next_call(&reply, allow_tools, rounds) {
                 Some(call) => call,
@@ -1034,14 +1044,23 @@ impl ChatUseCase {
             rounds += 1;
             let runner = base_runner.clone();
             // Every call passes the permission gate before it runs.
+            let repeated = done_board.as_ref() == Some(&call);
             let mut verdict = PermissionGate::check(&policy, &call, false);
-            if verdict.decision == Decision::Ask
+            if !repeated
+                && verdict.decision == Decision::Ask
                 && let Some(approvals) = self.approvals.as_ref()
             {
                 let pending = PermissionGate::pending(&call, &verdict, cmd.agent.as_deref());
                 verdict = PermissionGate::answered(approvals.ask(pending).await);
             }
-            if verdict.decision != Decision::Allow {
+            if repeated {
+                if repeats < REPEAT_FREE_MAX {
+                    rounds -= 1;
+                }
+                repeats += 1;
+                context.push_str(TOOL_RESULT_HEADER);
+                context.push_str(TOOL_REPEATED);
+            } else if verdict.decision != Decision::Allow {
                 let (tool, subject) = PermissionGate::request(&call);
                 let note = PermissionGate::note(&verdict);
                 trace.push(ToolUse::refused(
@@ -1171,6 +1190,10 @@ impl ChatUseCase {
                             _ => {}
                         }
                         let ok = !out.starts_with(BOARD_ERROR_PREFIX);
+                        // name the call beside its result: the model's rounds
+                        // are one-shot, it cannot see what it asked for
+                        let (_, op_name) = PermissionGate::request(&call);
+                        done_board = ok.then_some(call);
                         trace.push(ToolUse {
                             kind,
                             input: String::new(),
@@ -1180,7 +1203,7 @@ impl ChatUseCase {
                         });
                         emit_tool(trace.last().expect("just pushed"));
                         context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&out);
+                        context.push_str(&format!("{op_name}: {out}"));
                     }
                     _ => {
                         trace.push(ToolUse::denied(ToolKind::Search, ""));
