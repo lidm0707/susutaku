@@ -25,6 +25,7 @@ import { SplitLayout, type SideItem } from "../ui/SplitLayout.jsx";
 import CodexLogin from "../components/CodexLogin.tsx";
 import ClaudeLogin from "../components/ClaudeLogin.tsx";
 import McpConnections from "../features/connections/McpConnections.tsx";
+import GithubConnection from "../features/connections/GithubConnection.tsx";
 import SearchEngineSettings from "../features/search/SearchEngineSettings.tsx";
 import SandboxLimitsSettings from "../features/sandbox/SandboxLimitsSettings.tsx";
 import DefaultAgentSettings from "../features/agents/DefaultAgentSettings.tsx";
@@ -69,6 +70,7 @@ type Tab =
   | "users"
   | "envvars"
   | "connections"
+  | "github"
   | "search"
   | "sandbox";
 
@@ -79,6 +81,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "agent", label: "default agent" },
   { id: "providers", label: "ai providers" },
   { id: "connections", label: "MCP" },
+  { id: "github", label: "GitHub" },
   { id: "search", label: "web search" },
   { id: "sandbox", label: "sandbox" },
   { id: "alerts", label: "alerts" },
@@ -124,6 +127,7 @@ export default function Settings() {
         {tab === "users" && <UsersTab />}
         {tab === "envvars" && <EnvVarsTab />}
         {tab === "connections" && <McpConnections />}
+        {tab === "github" && <GithubConnection />}
         {tab === "search" && <SearchEngineSettings />}
         {tab === "sandbox" && <SandboxLimitsSettings />}
       </section>

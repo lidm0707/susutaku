@@ -38,6 +38,12 @@ const { chromium } = require("playwright-core");
 
 ## Setup (owner, once per agent)
 
+**Quick way: Settings → GitHub.** Pick the agent, paste the token, press
+connect. The page asks GitHub whose token it is (straight from your browser
+to api.github.com), saves `GH_TOKEN` + the commit identity as the agent's
+env vars and adds the github permission rules. Step 1 below is still yours
+to do on GitHub; steps 2–3 are what the page does for you.
+
 1. **Token.** Sign in to GitHub as the agent's account → Settings → Developer
    settings → Personal access tokens → classic. Scopes for full control of
    the account's repositories: `repo`, `workflow`, `delete_repo`, `gist`,

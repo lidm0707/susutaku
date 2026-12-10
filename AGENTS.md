@@ -112,7 +112,10 @@ susutaku/
 - GitHub + browser: the default sandbox image ships `git`, `gh` and `browser`
   (headless Chromium wrapper) plus `playwright-core`; git asks `gh` for the
   github.com credential, so an agent with a `GH_TOKEN` env var is signed in
-  with no token in any URL or command. Setup: `docs/github-agent.md`.
+  with no token in any URL or command. Settings → GitHub
+  (`web_ui/src/features/connections/GithubConnection.tsx`) connects an agent:
+  token + commit identity into the agent's env, github rules into its
+  permissions (`features/agents/githubPreset.ts`). Setup: `docs/github-agent.md`.
 - Agent sandbox network defaults to `--network=none`: agent commands have no
   internet unless a run explicitly enables it (e.g. card runs fetching dependencies);
   `claude`/`codex` CLIs must be baked into the image to be usable.
