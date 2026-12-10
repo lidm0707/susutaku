@@ -417,6 +417,12 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/mcp/servers/{name}", delete(delete_mcp_server))
         .route("/api/mcp/servers/{name}/test", post(test_mcp_server))
+        .route(
+            "/api/mcp/servers/{name}/oauth",
+            post(start_mcp_oauth).delete(disconnect_mcp_oauth),
+        )
+        .route("/api/mcp/oauth/finish", post(finish_mcp_oauth))
+        .route(MCP_OAUTH_CALLBACK_ROUTE, get(mcp_oauth_callback))
         .route("/api/activity", get(list_activity))
         .route("/api/agent-sessions", get(list_agent_sessions))
         .route("/api/agent-sessions/{id}/context", get(agent_session_context))
@@ -4345,6 +4351,7 @@ async fn delete_routine(
 ) -> Result<&'static str, ApiError> {
     require_owner(&user)?;
     state.store.remove_routine(id).await.map_err(store_err)?;
+    crate::app::routine_run::forget_folder(id);
     record_activity(&state.store, "routine", format!("deleted routine #{id}")).await;
     Ok("ok")
 }
@@ -6237,6 +6244,101 @@ async fn test_mcp_server(
             )
         })?;
     Ok(Json(mcp_view(&reg, &server)))
+}
+
+// ── MCP OAuth sign-in (owner starts it; the provider redirects the browser back) ──
+
+/// The redirect URI registered at the provider ends in this route.
+pub const MCP_OAUTH_CALLBACK_ROUTE: &str = "/api/mcp/oauth/callback";
+const OAUTH_PAGE_OK: &str = "Signed in";
+const OAUTH_PAGE_FAILED: &str = "Sign-in failed";
+const OAUTH_PAGE_CLOSE: &str = "You can close this tab and go back to susutaku.";
+
+#[derive(Serialize)]
+struct McpOAuthStart {
+    /// The provider's consent page: open it in the owner's browser.
+    url: String,
+}
+
+/// Start a sign-in for one server.
+async fn start_mcp_oauth(
+    user: AuthUser,
+    Path(name): Path<String>,
+) -> Result<Json<McpOAuthStart>, ApiError> {
+    require_owner(&user)?;
+    crate::infra::mcp::registry()
+        .oauth_begin(&name)
+        .map(|url| Json(McpOAuthStart { url }))
+        .map_err(|e| ApiError(e, StatusCode::BAD_REQUEST))
+}
+
+/// Trade the provider's redirect for tokens and connect. Blocking work.
+async fn finish_oauth(redirected: String) -> Result<String, String> {
+    let reg = crate::infra::mcp::registry();
+    tokio::task::spawn_blocking(move || {
+        let callback = crate::infra::mcp_oauth::parse_callback(&redirected)?;
+        reg.oauth_finish(&callback)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|inner| inner)
+}
+
+#[derive(Deserialize)]
+struct McpOAuthFinish {
+    /// The address the browser landed on after consent (or its query).
+    url: String,
+}
+
+/// Paste-back: for a browser that cannot reach the redirect URI itself.
+async fn finish_mcp_oauth(
+    user: AuthUser,
+    Json(body): Json<McpOAuthFinish>,
+) -> Result<Json<Vec<McpServerView>>, ApiError> {
+    require_owner(&user)?;
+    finish_oauth(body.url)
+        .await
+        .map_err(|e| ApiError(e, StatusCode::BAD_REQUEST))?;
+    Ok(mcp_list(&crate::infra::mcp::registry()))
+}
+
+fn html_escape(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '&' => "&amp;".to_owned(),
+            '<' => "&lt;".to_owned(),
+            '>' => "&gt;".to_owned(),
+            '"' => "&quot;".to_owned(),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// The provider's redirect. No login here: the browser arrives without the
+/// bearer token, and the single-use `state` of a sign-in the owner started
+/// is what authorizes it.
+async fn mcp_oauth_callback(parts: axum::extract::RawQuery) -> Response {
+    let (status, title, detail) = match finish_oauth(parts.0.unwrap_or_default()).await {
+        Ok(server) => (StatusCode::OK, OAUTH_PAGE_OK, format!("{server} is connected.")),
+        Err(e) => (StatusCode::BAD_REQUEST, OAUTH_PAGE_FAILED, e),
+    };
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title></head><body><main><h1>{title}</h1><p>{}</p><p>{OAUTH_PAGE_CLOSE}</p></main></body></html>",
+        html_escape(&detail)
+    );
+    (status, axum::response::Html(page)).into_response()
+}
+
+/// Sign out of one server (forget its refresh token).
+async fn disconnect_mcp_oauth(
+    user: AuthUser,
+    Path(name): Path<String>,
+) -> Result<Json<Vec<McpServerView>>, ApiError> {
+    require_owner(&user)?;
+    let reg = crate::infra::mcp::registry();
+    reg.oauth_disconnect(&name)
+        .map_err(|e| ApiError(e, StatusCode::BAD_REQUEST))?;
+    Ok(mcp_list(&reg))
 }
 
 // ── sandbox resource limits (owner only: they guard the host) ──

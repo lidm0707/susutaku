@@ -14,6 +14,85 @@ pub const NAME_MAX: usize = 32;
 pub const SERVERS_MAX: usize = 32;
 const HTTP_SCHEMES: [&str; 2] = ["http://", "https://"];
 
+fn is_http_url(url: &str) -> bool {
+    HTTP_SCHEMES.iter().any(|s| url.starts_with(s))
+}
+
+/// OAuth 2.0 sign-in for an HTTP server (authorization code + PKCE). The
+/// owner registers the client at the provider; the backend keeps the
+/// refresh token and sends a fresh `Authorization: Bearer` on every connect.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpOAuth {
+    pub client_id: String,
+    /// Secret: masked in replies.
+    #[serde(default)]
+    pub client_secret: String,
+    /// The provider's consent page.
+    pub auth_url: String,
+    /// The provider's token endpoint.
+    pub token_url: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    /// Where the provider sends the browser back; must be registered on the
+    /// client and end in the backend's callback route (or be pasted back).
+    pub redirect_uri: String,
+    /// Secret, set by the sign-in only: the API never accepts a value, and
+    /// replies show the mask when one is stored (= signed in).
+    #[serde(default)]
+    pub refresh_token: String,
+}
+
+impl McpOAuth {
+    pub const fn signed_in(&self) -> bool {
+        !self.refresh_token.is_empty()
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.client_id.trim().is_empty() {
+            return Err("oauth needs a client id".to_owned());
+        }
+        let urls = [
+            ("authorization URL", &self.auth_url),
+            ("token URL", &self.token_url),
+            ("redirect URI", &self.redirect_uri),
+        ];
+        match urls.iter().find(|(_, url)| !is_http_url(url)) {
+            Some((label, _)) => Err(format!("oauth {label} must be an http(s):// URL")),
+            None => Ok(()),
+        }
+    }
+
+    /// The same client at the same provider: a stored sign-in still fits.
+    fn same_client(&self, old: &Self) -> bool {
+        self.client_id == old.client_id && self.token_url == old.token_url
+    }
+
+    fn masked(&self) -> Self {
+        let mask = |v: &str| match v.is_empty() {
+            true => String::new(),
+            false => SECRET_MASK.to_owned(),
+        };
+        Self {
+            client_secret: mask(&self.client_secret),
+            refresh_token: mask(&self.refresh_token),
+            ..self.clone()
+        }
+    }
+
+    /// A masked client secret keeps the stored one; the refresh token always
+    /// comes from `old` (dropped when the client changed).
+    fn unmask_from(mut self, old: Option<&Self>) -> Self {
+        if self.client_secret == SECRET_MASK {
+            self.client_secret = old.map(|o| o.client_secret.clone()).unwrap_or_default();
+        }
+        self.refresh_token = old
+            .filter(|o| self.same_client(o))
+            .map(|o| o.refresh_token.clone())
+            .unwrap_or_default();
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServer {
     /// Short id the model uses: `TOOL: MCP <name>.<tool> {…}`.
@@ -22,6 +101,9 @@ pub struct McpServer {
     pub enabled: bool,
     #[serde(flatten)]
     pub transport: Transport,
+    /// OAuth sign-in (HTTP servers only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpOAuth>,
 }
 
 const fn enabled_default() -> bool {
@@ -41,13 +123,17 @@ impl McpServer {
                 "server name must be 1-{NAME_MAX} letters, digits, '-' or '_'"
             ));
         }
-        match &self.transport {
-            Transport::Stdio { command, .. } if command.trim().is_empty() => {
+        match (&self.transport, &self.oauth) {
+            (Transport::Stdio { command, .. }, _) if command.trim().is_empty() => {
                 Err("stdio server needs a command".to_owned())
             }
-            Transport::Http { url, .. } if !HTTP_SCHEMES.iter().any(|s| url.starts_with(s)) => {
+            (Transport::Stdio { .. }, Some(_)) => {
+                Err("oauth sign-in is for http servers only".to_owned())
+            }
+            (Transport::Http { url, .. }, _) if !is_http_url(url) => {
                 Err("http server needs an http(s):// URL".to_owned())
             }
+            (_, Some(oauth)) => oauth.validate(),
             _ => Ok(()),
         }
     }
@@ -72,6 +158,7 @@ impl McpServer {
         };
         Self {
             transport,
+            oauth: self.oauth.as_ref().map(McpOAuth::masked),
             ..self.clone()
         }
     }
@@ -92,6 +179,13 @@ impl McpServer {
             }
             _ => {}
         }
+        self.oauth = self.oauth.map(|o| o.unmask_from(old.oauth.as_ref()));
+        self
+    }
+
+    /// A new server takes no sign-in from the API.
+    pub fn without_sign_in(mut self) -> Self {
+        self.oauth = self.oauth.map(|o| o.unmask_from(None));
         self
     }
 }

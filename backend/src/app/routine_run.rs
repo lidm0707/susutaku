@@ -5,6 +5,7 @@
 //! hands its output to the agent with the instruction. Routines never touch
 //! the task board — recurring automation is a separate entity from tasks.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use task_rs::{
@@ -14,10 +15,13 @@ use task_rs::{
 
 use task_rs::{Decision, Permissions};
 
+use crate::domain::valueobject::{MemName, MemScope};
 use crate::domain::{
     PermissionGate, Prompt, TOOL_RESULT_HEADER, TOOL_WEB_INSTRUCTION, ToolCall, ToolKind, ToolSet,
 };
-use crate::port::outbound::{Fetcher, Inference, ModelEngines, Searcher};
+use crate::infra::mem_notes::{MemNotes, OWN_MEM_DIR};
+use crate::infra::postgres::Store;
+use crate::port::outbound::{Fetcher, Inference, MemNoteStore, ModelEngines, Searcher};
 
 use super::card_run::{SLOT_KEY_SEP, WorkTree};
 
@@ -28,8 +32,42 @@ pub const INFER_MAX_TOKENS: usize = 4096;
 pub const NOTE_NO_ENGINE: &str = "no inference engine configured";
 pub const NOTE_NO_SANDBOX: &str = "no sandbox (work tree manager) available to run the script";
 
-/// Web tool calls one routine run may make before it must answer.
-pub const ROUTINE_TOOL_ROUNDS: usize = 8;
+/// Tool calls one routine run may make before it must answer.
+pub const ROUTINE_TOOL_ROUNDS: usize = 12;
+
+/// Every routine keeps one folder here (`<root>/<routine id>`): the files
+/// its agent writes and its own memory notes. Kept between runs, removed
+/// with the routine.
+pub const ROUTINES_ROOT: &str = "work/routines";
+/// Files one routine folder may hold (a runaway routine cannot fill the disk
+/// with entries; each file is at most one model reply).
+pub const FOLDER_FILES_MAX: usize = 200;
+/// File names of the folder listed in the prompt.
+pub const FOLDER_LIST_MAX: usize = 60;
+/// Earlier runs shown to a new run, and how much of each (chars).
+pub const EARLIER_RUNS_MAX: i64 = 3;
+pub const EARLIER_RUN_CHARS: usize = 1500;
+/// Times a reply cut at the length limit is asked to continue.
+pub const CONTINUE_MAX: usize = 3;
+/// A reply this close to [`INFER_MAX_TOKENS`] counts as cut off.
+pub const CUT_MARGIN_TOKENS: usize = 8;
+
+pub const NOTE_FILE_WRITTEN: &str = "file written";
+pub const NOTE_NO_FOLDER: &str = "this run has no folder to write to";
+pub const NOTE_FOLDER_FULL: &str = "the routine folder is full: overwrite an existing file instead";
+pub const NOTE_SYMLINK: &str = "refused: that path is a symlink";
+pub const NOTE_NO_BOARD: &str = "the board cannot be read in this run";
+/// Fed back when a reply holding a tool call was cut at the length limit.
+pub const NOTE_CALL_CUT: &str = "your reply was cut off at the length limit before the tool call was complete: nothing was run. Send a smaller call (split a long file into several files).";
+/// Appended when a final answer is still cut after [`CONTINUE_MAX`] tries.
+pub const NOTE_CUT: &str = "\n\n[output cut off at the length limit]";
+const CONTINUE_HEAD: &str = "\n\n--- your answer so far (it was cut off at the length limit) ---\n";
+const CONTINUE_TAIL: &str = "\n\n--- continue exactly where it stopped: write only the rest, repeat nothing, no TOOL line ---\n";
+pub const FILES_WRITTEN_HEAD: &str = "\n\n---\nfiles written this run (kept in the routine folder ";
+pub const EARLIER_RUNS_HEAD: &str = "--- your earlier runs of this routine, newest first (continue from them; do not start over) ---\n";
+pub const EARLIER_RUNS_TAIL: &str = "--- end of earlier runs ---\n\n";
+pub const FOLDER_LIST_HEAD: &str = "--- files already in this routine's folder ---\n";
+pub const FOLDER_LIST_MORE: &str = "… more files not listed\n";
 /// Cap on one tool result fed back into the prompt (chars).
 pub const TOOL_RESULT_MAX: usize = 6000;
 pub const NOTE_ROUNDS_OUT: &str =
@@ -39,8 +77,8 @@ pub const NOTE_INFER_DROPPED: &str = "inference: engine dropped or rejected the 
 const NOTE_TOOL_ERROR: &str = "tool failed: ";
 const NOTE_NO_RESULTS: &str = "no results";
 const NOTE_TASK_PANIC: &str = "tool task panicked";
-/// Fed back when the model calls anything but the offered web tools.
-pub const NOTE_TOOL_UNAVAILABLE: &str = "that tool is not available in a routine run: nothing was run. Only the web tools listed above exist here. Write the final answer, or call an offered tool as `TOOL: SEARCH <query>` / `TOOL: FETCH <url>`.";
+/// Fed back when the model calls anything but the offered tools.
+pub const NOTE_TOOL_UNAVAILABLE: &str = "that tool is not available in a routine run: nothing was run. Only the tools listed above exist here. Write the final answer, or call an offered tool as one `TOOL:` line (like `TOOL: SEARCH <query>` / `TOOL: FETCH <url>`).";
 const CALLED_HEAD: &str = "\n\nYou called: ";
 /// Appended once the tool rounds are used up: one last, tool-free reply.
 pub const FINAL_NOW: &str = "\n\nNo more tool calls are allowed. Write the final answer now from what you have — no TOOL line.";
@@ -49,6 +87,8 @@ pub const FINAL_NOW: &str = "\n\nNo more tool calls are allowed. Write the final
 /// instead of answering like a chat ("I cannot send this to your inbox").
 pub const CONTEXT_HEAD: &str = "ROUTINE RUN: you are running unattended as the scheduled routine ";
 pub const CONTEXT_RULES: &str = "Nobody is chatting with you: do not ask questions, offer options, or suggest the user come back later. Your final reply IS the deliverable — write the content itself, in the language of the instruction.\n";
+/// Stops "ask the owner to enable the browser/shell permission" replies.
+pub const CONTEXT_TOOLS: &str = "TOOLS: only the tools listed in this prompt exist in a routine run. There is no browser and no shell here, and no permission turns one on — never tell the owner to enable them. If a step needs a tool you do not have, say in one line that it was not done and why. Report only what really happened: a file exists only after its write call answered `file written`, and you cannot run code here.\n";
 pub const CONTEXT_DELIVERY: &str = "DELIVERY (done by the system, not by you): your final reply is saved to this routine's run history and a finish notification goes to the inbox";
 pub const CONTEXT_DISCORD_ON: &str = ", and it is posted to Discord";
 pub const CONTEXT_DELIVERY_TAIL: &str = ". Never say you cannot schedule, send or deliver it.\n";
@@ -127,6 +167,101 @@ pub struct RunFacts<'a> {
     pub web: bool,
 }
 
+/// The folder a routine keeps between runs.
+pub fn routine_folder(routine_id: i64) -> PathBuf {
+    Path::new(ROUTINES_ROOT).join(routine_id.to_string())
+}
+
+/// Remove a deleted routine's folder; best effort.
+pub fn forget_folder(routine_id: i64) {
+    let folder = routine_folder(routine_id);
+    if let Err(e) = std::fs::remove_dir_all(&folder)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!("routine {routine_id}: folder not removed: {e}");
+    }
+}
+
+/// Relative paths of the regular files in a routine folder, sorted; the
+/// notes folder and symlinks are skipped.
+pub fn folder_files(folder: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() && entry.file_name() != OWN_MEM_DIR {
+                walk(root, &path, out);
+            } else if kind.is_file()
+                && let Ok(rel) = path.strip_prefix(root)
+            {
+                out.push(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(folder, folder, &mut out);
+    out.sort();
+    out
+}
+
+/// The folder listing for the prompt; empty when the folder holds nothing.
+pub fn folder_block(files: &[String]) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let mut out = FOLDER_LIST_HEAD.to_owned();
+    for name in files.iter().take(FOLDER_LIST_MAX) {
+        out.push_str("- ");
+        out.push_str(name);
+        out.push('\n');
+    }
+    if files.len() > FOLDER_LIST_MAX {
+        out.push_str(FOLDER_LIST_MORE);
+    }
+    out.push('\n');
+    out
+}
+
+/// Earlier runs as prompt text so a run continues instead of starting over;
+/// empty when there are none.
+pub fn earlier_runs_block(runs: &[RoutineRunRow]) -> String {
+    if runs.is_empty() {
+        return String::new();
+    }
+    let mut out = EARLIER_RUNS_HEAD.to_owned();
+    for run in runs {
+        let status = match run.ok {
+            true => "ok",
+            false => "failed",
+        };
+        out.push_str(&format!(
+            "[{} · {} · {status}]\n{}\n\n",
+            run.started_at,
+            run.trigger,
+            clip(&run.output, EARLIER_RUN_CHARS)
+        ));
+    }
+    out.push_str(EARLIER_RUNS_TAIL);
+    out
+}
+
+/// What the tool loop of one run works with.
+#[derive(Clone, Copy)]
+pub struct RunTools<'a> {
+    pub web: Option<&'a WebTools>,
+    pub offer: WebOffer,
+    pub policy: &'a Permissions,
+    /// The routine's kept folder: files and its own notes.
+    pub folder: Option<&'a Path>,
+    /// Board reads (`BOARD_LIST`, `ROUTINE_SHOW`).
+    pub store: Option<&'a Store>,
+}
+
 /// The routine context block that opens every routine prompt.
 pub fn routine_context(facts: &RunFacts<'_>) -> String {
     let discord = if facts.discord {
@@ -140,7 +275,7 @@ pub fn routine_context(facts: &RunFacts<'_>) -> String {
         CONTEXT_NO_WEB
     };
     format!(
-        "{CONTEXT_HEAD}\"{}\" (trigger: {}; current time: {} UTC).\n{CONTEXT_RULES}{CONTEXT_DELIVERY}{discord}{CONTEXT_DELIVERY_TAIL}{web}\n",
+        "{CONTEXT_HEAD}\"{}\" (trigger: {}; current time: {} UTC).\n{CONTEXT_RULES}{CONTEXT_DELIVERY}{discord}{CONTEXT_DELIVERY_TAIL}{web}{CONTEXT_TOOLS}\n",
         facts.name, facts.trigger, facts.now
     )
 }
@@ -323,15 +458,20 @@ async fn ask_agent(
         ),
         None => (ToolSet::all(), Permissions::default()),
     };
-    let offered = offered_web(runners.web, &tools, &policy);
+    let folder = routine_folder(routine.id);
+    let has_folder = std::fs::create_dir_all(&folder).is_ok();
+    let offered =
+        offered_web(runners.web, &tools, &policy).with_local(has_folder, true, &tools, &policy);
     let now = super::card_run::now_iso();
     let mut prompt = routine_context(&RunFacts {
         name: &routine.name,
         trigger,
         now: &now,
         discord: discord_target(routine).is_some(),
-        web: offered.any(),
+        web: offered.web(),
     });
+    // Shared notes, then this routine's own notes from earlier runs.
+    prompt.push_str(&MemNotes::new().prompt_context(None, has_folder.then_some(folder.as_path())));
     if let Some(cfg) = &cfg {
         for body in [&cfg.persona, &cfg.prompt, &cfg.output] {
             if !body.is_empty() {
@@ -340,7 +480,17 @@ async fn ask_agent(
             }
         }
     }
-    prompt.push_str(&offered.instruction());
+    prompt.push_str(&offered.instruction(&tools));
+    let earlier = app
+        .store
+        .routine_runs_page(routine.id, EARLIER_RUNS_MAX, 0)
+        .await
+        .map(|(runs, _)| runs)
+        .unwrap_or_default();
+    prompt.push_str(&earlier_runs_block(&earlier));
+    if has_folder {
+        prompt.push_str(&folder_block(&folder_files(&folder)));
+    }
     prompt.push_str(&routine.instruction);
     if let Some(s) = script {
         prompt.push_str(match s.status {
@@ -362,19 +512,59 @@ async fn ask_agent(
         .and_then(|e| e.engine_for(model))
         .filter(|_| !model.is_empty());
     let target = routed.as_ref().unwrap_or(engine);
-    run_with_tools(target, runners.web, &offered, &policy, prompt).await
+    let tools = RunTools {
+        web: runners.web,
+        offer: offered,
+        policy: &policy,
+        folder: has_folder.then_some(folder.as_path()),
+        store: Some(app.store.as_ref()),
+    };
+    run_loop(target, &tools, prompt).await
 }
 
-/// The web tools one run may call: the agent's tool list minus what its
-/// policy removes outright, and nothing at all without `WebTools`.
+/// The tools one run may call: the agent's tool list minus what its policy
+/// removes outright. Web tools need `WebTools`; MCP needs a connected server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WebOffer {
     pub search: bool,
     pub fetch: bool,
+    /// `TOOL: MCP server.tool {json}` on the owner's connected servers.
+    pub mcp: bool,
+    /// Write files into the routine's kept folder.
+    pub files: bool,
+    /// Save memory notes (own = this routine's, share = everyone's).
+    pub memory: bool,
+    /// Read the board and other routines (`BOARD_LIST`, `ROUTINE_SHOW`).
+    pub board: bool,
 }
+
+pub const ROUTINE_FILES_INSTRUCTION: &str = "FILES: this routine has its own folder, kept between runs. To create or overwrite a file in it, reply with ONLY this block:\n<invoke name=\"coding\"><parameter name=\"path\">relative/path/to/file.ext</parameter><parameter name=\"code\">the complete file content</parameter></invoke>\nOne file per reply, short enough to fit in one reply. The owner reads these files; you cannot run them or read them back, so keep what you must remember in a note.\n";
+pub const ROUTINE_MEMORY_INSTRUCTION: &str = "NOTES: every run starts without your earlier thoughts. To remember something for the next runs, save a Markdown note:\n- TOOL: MEMORY own <name> | <one-line text>\n- or, for several lines, reply with ONLY this block: <invoke name=\"memory\"><parameter name=\"scope\">own</parameter><parameter name=\"name\">short-name</parameter><parameter name=\"text\">markdown note</parameter></invoke>\n`own` notes belong to this routine and open every later run; saving an existing name replaces it. Keep a `progress` note: what is done and what the next run should do. `share` instead of `own` shows the note to every agent — never put secrets there.\n";
+pub const ROUTINE_BOARD_INSTRUCTION: &str = "BOARD (read-only):\n- TOOL: BOARD_LIST - projects, cards and routines with their ids\n- TOOL: ROUTINE_SHOW <routine id> - one routine's instruction and latest runs\nYou cannot change the board from a routine run.\n";
 
 impl WebOffer {
     pub const fn any(&self) -> bool {
+        self.web() || self.mcp || self.files || self.memory || self.board
+    }
+
+    /// Add the tools that need no web: files and notes (with a folder) and
+    /// board reads (with a store), as far as the tool list and policy offer.
+    pub fn with_local(
+        mut self,
+        has_folder: bool,
+        has_store: bool,
+        tools: &ToolSet,
+        policy: &Permissions,
+    ) -> Self {
+        let offered = PermissionGate::offered(tools, policy);
+        self.files = has_folder && offered.allows(ToolKind::Coding);
+        self.memory = has_folder && offered.allows(ToolKind::Memory);
+        self.board = has_store && offered.allows(ToolKind::Board);
+        self
+    }
+
+    /// At least one live-web tool (search or fetch).
+    pub const fn web(&self) -> bool {
         self.search || self.fetch
     }
 
@@ -382,54 +572,82 @@ impl WebOffer {
         match call {
             ToolCall::Search(_) => self.search,
             ToolCall::Fetch(_) => self.fetch,
+            ToolCall::Mcp { .. } => self.mcp,
+            ToolCall::Coding { .. } => self.files,
+            ToolCall::Memory { .. } => self.memory,
+            ToolCall::BoardList | ToolCall::RoutineShow { .. } => self.board,
             _ => false,
         }
     }
 
     /// The tool protocol lines for the prompt; empty when nothing is offered.
-    fn instruction(&self) -> String {
-        if !self.any() {
-            return String::new();
+    fn instruction(&self, tools: &ToolSet) -> String {
+        let web = match self.web() {
+            true => TOOL_WEB_INSTRUCTION,
+            false => "",
+        };
+        let mcp = match self.mcp {
+            true => Prompt::mcp_offer(tools),
+            false => String::new(),
+        };
+        let pick = |on: bool, text: &'static str| match on {
+            true => text,
+            false => "",
+        };
+        let files = pick(self.files, ROUTINE_FILES_INSTRUCTION);
+        let memory = pick(self.memory, ROUTINE_MEMORY_INSTRUCTION);
+        let board = pick(self.board, ROUTINE_BOARD_INSTRUCTION);
+        match self.any() {
+            true => format!("{web}{mcp}{board}{files}{memory}{WEB_RULES}"),
+            false => String::new(),
         }
-        format!("{TOOL_WEB_INSTRUCTION}{WEB_RULES}")
     }
 }
 
 /// How a routine run calls a tool (the chat rules talk about a live user).
-pub const WEB_RULES: &str = "To use a tool, reply with ONLY one tool line (like: TOOL: SEARCH bitcoin price today). The system runs it and gives you the results; then call another tool or write the final answer. Plain TOOL: lines only — no XML or function-call syntax.\n\n";
+pub const WEB_RULES: &str = "To use a tool, reply with ONLY that one call: a TOOL: line (like: TOOL: SEARCH bitcoin price today), or one of the blocks shown above for the tools that use a block. The system runs it and gives you the result; then call another tool or write the final answer. No other XML or function-call syntax.\n\n";
 
 pub fn offered_web(web: Option<&WebTools>, tools: &ToolSet, policy: &Permissions) -> WebOffer {
-    if web.is_none() {
-        return WebOffer::default();
-    }
     let offered = PermissionGate::offered(tools, policy);
+    let has_web = web.is_some();
     WebOffer {
-        search: offered.allows(ToolKind::Search),
-        fetch: offered.allows(ToolKind::Fetch),
+        search: has_web && offered.allows(ToolKind::Search),
+        fetch: has_web && offered.allows(ToolKind::Fetch),
+        mcp: offered.allows(ToolKind::Mcp) && !Prompt::mcp_offer(tools).is_empty(),
+        ..WebOffer::default()
     }
+}
+
+/// One model reply and whether it ran into the length limit.
+struct Reply {
+    text: String,
+    cut: bool,
 }
 
 /// What the model's reply asks for next.
 enum Step {
-    Final(String),
+    Final(Reply),
     Call(ToolCall),
     /// A tool line that is malformed or not offered here.
     Unavailable,
+    /// A tool call in a reply cut at the length limit: never run.
+    CutCall,
 }
 
-fn next_step(text: String, offer: &WebOffer) -> Step {
-    if !offer.any() || !ToolCall::offers(&text) {
-        return Step::Final(text);
+fn next_step(reply: Reply, offer: &WebOffer) -> Step {
+    if !offer.any() || !ToolCall::offers(&reply.text) {
+        return Step::Final(reply);
     }
-    match ToolCall::parse(&text) {
+    if reply.cut {
+        return Step::CutCall;
+    }
+    match ToolCall::parse(&reply.text) {
         Some(call) if offer.allows(&call) => Step::Call(call),
         _ => Step::Unavailable,
     }
 }
 
-/// The model loop of one run: submit, run the web tool it asks for (through
-/// the permission gate, unattended), feed the result back, repeat until it
-/// writes a plain answer or the rounds run out.
+/// The web-and-MCP loop of one run, without a folder or board.
 pub async fn run_with_tools(
     engine: &Arc<dyn Inference>,
     web: Option<&WebTools>,
@@ -437,30 +655,101 @@ pub async fn run_with_tools(
     policy: &Permissions,
     prompt: String,
 ) -> RoutineRun {
+    let tools = RunTools {
+        web,
+        offer: *offer,
+        policy,
+        folder: None,
+        store: None,
+    };
+    run_loop(engine, &tools, prompt).await
+}
+
+/// The model loop of one run: submit, run the tool it asks for (through the
+/// permission gate, unattended), feed the result back, repeat until it
+/// writes a plain answer or the rounds run out. A final answer cut at the
+/// length limit is continued; the files really written are listed under it.
+pub async fn run_loop(
+    engine: &Arc<dyn Inference>,
+    tools: &RunTools<'_>,
+    prompt: String,
+) -> RoutineRun {
     let mut transcript = String::new();
+    let mut written: Vec<String> = Vec::new();
     for _ in 0..ROUTINE_TOOL_ROUNDS {
-        let text = match infer(engine, format!("{prompt}{transcript}")).await {
-            Ok(text) => text,
+        let reply = match infer(engine, format!("{prompt}{transcript}")).await {
+            Ok(reply) => reply,
             Err(note) => return fail(&note),
         };
-        let note = match next_step(text, offer) {
-            Step::Final(text) => return done(text),
+        let note = match next_step(reply, &tools.offer) {
+            Step::Final(reply) => {
+                let text = complete(engine, &format!("{prompt}{transcript}"), reply).await;
+                return done(with_files(text, tools.folder, &written));
+            }
             Step::Unavailable => NOTE_TOOL_UNAVAILABLE.to_owned(),
+            Step::CutCall => NOTE_CALL_CUT.to_owned(),
             Step::Call(call) => {
                 transcript.push_str(CALLED_HEAD);
                 transcript.push_str(&call_line(&call));
-                run_call(web, policy, call).await
+                run_call(tools, call, &mut written).await
             }
         };
         transcript.push_str(TOOL_RESULT_HEADER);
         transcript.push_str(&clip(&note, TOOL_RESULT_MAX));
     }
     // Rounds used up: one last reply that must be the answer.
-    match infer(engine, format!("{prompt}{transcript}{FINAL_NOW}")).await {
-        Ok(text) if !ToolCall::offers(&text) => done(text),
+    let base = format!("{prompt}{transcript}{FINAL_NOW}");
+    match infer(engine, base.clone()).await {
+        Ok(reply) if !ToolCall::offers(&reply.text) => {
+            let text = complete(engine, &base, reply).await;
+            done(with_files(text, tools.folder, &written))
+        }
         Ok(_) => fail(NOTE_ROUNDS_OUT),
         Err(note) => fail(&note),
     }
+}
+
+/// A final answer cut at the length limit is asked to continue (up to
+/// [`CONTINUE_MAX`] times); one still cut after that says so.
+async fn complete(engine: &Arc<dyn Inference>, base: &str, reply: Reply) -> String {
+    let Reply { mut text, mut cut } = reply;
+    for _ in 0..CONTINUE_MAX {
+        if !cut {
+            return text;
+        }
+        let more = infer(
+            engine,
+            format!("{base}{CONTINUE_HEAD}{text}{CONTINUE_TAIL}"),
+        )
+        .await;
+        match more {
+            Ok(more) => {
+                text.push_str(&more.text);
+                cut = more.cut;
+            }
+            Err(_) => break,
+        }
+    }
+    if cut {
+        text.push_str(NOTE_CUT);
+    }
+    text
+}
+
+/// The answer plus the files this run really wrote (nothing when none).
+fn with_files(mut text: String, folder: Option<&Path>, written: &[String]) -> String {
+    let (Some(folder), false) = (folder, written.is_empty()) else {
+        return text;
+    };
+    text.push_str(FILES_WRITTEN_HEAD);
+    text.push_str(&format!("`{}`):\n", folder.display()));
+    let mut names: Vec<&String> = written.iter().collect();
+    names.sort();
+    names.dedup();
+    for name in names {
+        text.push_str(&format!("- {name}\n"));
+    }
+    text
 }
 
 fn call_line(call: &ToolCall) -> String {
@@ -468,19 +757,20 @@ fn call_line(call: &ToolCall) -> String {
     format!("{} {subject}", tool.as_str())
 }
 
-/// Run one offered web call through the gate; the returned text is what the
-/// model reads back (result, tool error, or why it was not run).
-async fn run_call(web: Option<&WebTools>, policy: &Permissions, call: ToolCall) -> String {
-    let Some(web) = web else {
-        return NOTE_TOOL_UNAVAILABLE.to_owned();
-    };
+/// Run one offered call through the gate; the returned text is what the
+/// model reads back (result, tool error, or why it was not run). A file
+/// that was written is added to `written`.
+async fn run_call(tools: &RunTools<'_>, call: ToolCall, written: &mut Vec<String>) -> String {
     // Unattended: nobody can answer an "ask", so only an allow runs.
-    let verdict = PermissionGate::check(policy, &call, true);
+    let verdict = PermissionGate::check(tools.policy, &call, true);
     if verdict.decision != Decision::Allow {
         return PermissionGate::note(&verdict);
     }
-    let result = match call {
-        ToolCall::Search(query) => {
+    let result = match (call, tools.web) {
+        (ToolCall::Mcp { server, tool, args }, _) => {
+            super::chat::mcp_call_blocking(server, tool, args).await
+        }
+        (ToolCall::Search(query), Some(web)) => {
             let searcher = Arc::clone(&web.searcher);
             let asked = query.clone();
             tokio::task::spawn_blocking(move || searcher.search(&query))
@@ -492,24 +782,91 @@ async fn run_call(web: Option<&WebTools>, policy: &Permissions, call: ToolCall) 
                     false => Prompt::format_results(&asked, &results),
                 })
         }
-        ToolCall::Fetch(url) => {
+        (ToolCall::Fetch(url), Some(web)) => {
             let fetcher = Arc::clone(&web.fetcher);
             tokio::task::spawn_blocking(move || fetcher.fetch(&url))
                 .await
                 .map_err(|_| NOTE_TASK_PANIC.to_owned())
                 .and_then(|r| r)
         }
+        (ToolCall::Coding { path, code }, _) => {
+            let saved = write_file(tools.folder, &path, &code).await;
+            if saved.is_ok() {
+                written.push(path);
+            }
+            saved.map(|()| NOTE_FILE_WRITTEN.to_owned())
+        }
+        (ToolCall::Memory { scope, name, text }, _) => {
+            save_note(tools.folder, scope, name, text).await
+        }
+        (ToolCall::BoardList, _) => match tools.store {
+            Some(store) => super::board::board_summary(store).await,
+            None => Err(NOTE_NO_BOARD.to_owned()),
+        },
+        (ToolCall::RoutineShow { routine_id }, _) => match tools.store {
+            Some(store) => super::board::routine_detail(store, routine_id).await,
+            None => Err(NOTE_NO_BOARD.to_owned()),
+        },
         _ => Err(NOTE_TOOL_UNAVAILABLE.to_owned()),
     };
     result.unwrap_or_else(|e| format!("{NOTE_TOOL_ERROR}{e}"))
 }
 
-async fn infer(engine: &Arc<dyn Inference>, prompt: String) -> Result<String, String> {
+/// Write one file into the routine folder: relative path only, no
+/// symlinks, and at most [`FOLDER_FILES_MAX`] files in all.
+async fn write_file(folder: Option<&Path>, rel: &str, code: &str) -> Result<(), String> {
+    let folder = folder.ok_or(NOTE_NO_FOLDER)?;
+    let target = super::card_run::resolve_in_tree(folder, rel)?;
+    let existing = tokio::fs::symlink_metadata(&target).await.ok();
+    if existing
+        .as_ref()
+        .is_some_and(|m| m.file_type().is_symlink())
+    {
+        return Err(NOTE_SYMLINK.to_owned());
+    }
+    let root = folder.to_path_buf();
+    let count = tokio::task::spawn_blocking(move || folder_files(&root).len())
+        .await
+        .map_err(|_| NOTE_TASK_PANIC.to_owned())?;
+    if existing.is_none() && count >= FOLDER_FILES_MAX {
+        return Err(NOTE_FOLDER_FULL.to_owned());
+    }
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    tokio::fs::write(&target, code)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Save a memory note: `own` in the routine folder, `share` for everyone.
+async fn save_note(
+    folder: Option<&Path>,
+    scope: MemScope,
+    name: MemName,
+    text: String,
+) -> Result<String, String> {
+    let folder = folder.map(Path::to_path_buf);
+    tokio::task::spawn_blocking(move || {
+        MemNotes::new()
+            .save(scope, None, folder.as_deref(), &name, &text)
+            .map(|_| format!("saved {} memory note {}", scope.as_str(), name.file_name()))
+    })
+    .await
+    .map_err(|_| NOTE_TASK_PANIC.to_owned())?
+}
+
+async fn infer(engine: &Arc<dyn Inference>, prompt: String) -> Result<Reply, String> {
     let rx = engine
         .submit(prompt, INFER_MAX_TOKENS, false)
         .map_err(|e| format!("{NOTE_INFER_ERR}{e}"))?;
     match rx.await {
-        Ok(Ok(reply)) => Ok(reply.text),
+        Ok(Ok(reply)) => Ok(Reply {
+            cut: reply.stats.decode_tokens + CUT_MARGIN_TOKENS >= INFER_MAX_TOKENS,
+            text: reply.text,
+        }),
         Err(_) | Ok(Err(_)) => Err(NOTE_INFER_DROPPED.to_owned()),
     }
 }

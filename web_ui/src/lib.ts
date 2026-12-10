@@ -1704,7 +1704,23 @@ export type McpTransport =
   | { transport: "stdio"; command: string; args: string[]; env: Record<string, string> }
   | { transport: "http"; url: string; headers: Record<string, string> };
 
-export type McpServerConfig = { name: string; enabled: boolean } & McpTransport;
+/// OAuth sign-in of an HTTP server. `client_secret` and `refresh_token`
+/// come back masked; a masked `refresh_token` means "signed in" (the API
+/// never accepts a value for it).
+export interface McpOAuthConfig {
+  client_id: string;
+  client_secret: string;
+  auth_url: string;
+  token_url: string;
+  scopes: string[];
+  redirect_uri: string;
+  refresh_token?: string;
+}
+
+export type McpServerConfig = { name: string; enabled: boolean; oauth?: McpOAuthConfig } & McpTransport;
+
+/// The backend route a provider redirects the browser to after consent.
+export const MCP_OAUTH_CALLBACK_PATH = "/api/mcp/oauth/callback";
 
 export interface McpToolInfo {
   name: string;
@@ -1745,6 +1761,29 @@ export async function remove_mcp_server(name: string): Promise<McpServerView[]> 
 /// Reconnect and list tools.
 export async function test_mcp_server(name: string): Promise<McpServerView> {
   return (await api(`/api/mcp/servers/${encodeURIComponent(name)}/test`, { method: "POST" })).json();
+}
+
+/// Start an OAuth sign-in: the provider's consent page URL.
+export async function start_mcp_oauth(name: string): Promise<string> {
+  const res = await api(`/api/mcp/servers/${encodeURIComponent(name)}/oauth`, { method: "POST" });
+  return ((await res.json()) as { url: string }).url;
+}
+
+/// Finish a sign-in from the address the browser landed on after consent
+/// (for a browser that could not reach the redirect URI itself).
+export async function finish_mcp_oauth(url: string): Promise<McpServerView[]> {
+  return (
+    await api("/api/mcp/oauth/finish", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    })
+  ).json();
+}
+
+/// Sign out of a server (the backend forgets its refresh token).
+export async function disconnect_mcp_oauth(name: string): Promise<McpServerView[]> {
+  return (await api(`/api/mcp/servers/${encodeURIComponent(name)}/oauth`, { method: "DELETE" })).json();
 }
 
 // ── web search engine (owner only) ──

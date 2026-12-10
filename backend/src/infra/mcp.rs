@@ -8,13 +8,15 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Instant;
 
-use mcp_client::{Session, ToolInfo};
+use mcp_client::{Session, ToolInfo, Transport};
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::domain::McpToolEntry;
-use crate::infra::settings::mcp::{self as store, McpServer, SERVERS_MAX};
+use crate::infra::mcp_oauth::{self as oauth, Tokens};
+use crate::infra::settings::mcp::{self as store, McpOAuth, McpServer, SERVERS_MAX};
 use crate::infra::zai::settings::{read_doc, write_doc};
 use crate::port::outbound::McpTools;
 
@@ -34,10 +36,49 @@ pub struct ServerStatus {
 
 type Live = Arc<Mutex<Session>>;
 
+pub const AUTH_HEADER: &str = "Authorization";
+pub const BEARER_PREFIX: &str = "Bearer ";
+pub const NOTE_NOT_SIGNED_IN: &str = "not signed in: press connect to sign in with the provider";
+pub const NOTE_NO_OAUTH: &str = "this server has no OAuth sign-in configured";
+
+/// A connected session; an OAuth one is rebuilt when its token runs out
+/// (the bearer header is fixed for the life of a session).
+struct LiveEntry {
+    session: Live,
+    expires: Option<Instant>,
+}
+
+impl LiveEntry {
+    fn fresh(&self) -> bool {
+        self.expires.is_none_or(|at| Instant::now() < at)
+    }
+}
+
+/// An OAuth access token and when to stop using it.
+#[derive(Clone)]
+struct AccessToken {
+    value: String,
+    expires: Instant,
+}
+
+impl AccessToken {
+    fn of(tokens: &Tokens) -> Self {
+        Self {
+            value: tokens.access_token.clone(),
+            expires: Instant::now() + tokens.expires_in.saturating_sub(oauth::EXPIRY_MARGIN),
+        }
+    }
+
+    fn fresh(&self) -> bool {
+        Instant::now() < self.expires
+    }
+}
+
 pub struct McpRegistry {
     servers: RwLock<Vec<McpServer>>,
-    live: Mutex<HashMap<String, Live>>,
+    live: Mutex<HashMap<String, LiveEntry>>,
     status: RwLock<HashMap<String, ServerStatus>>,
+    access: Mutex<HashMap<String, AccessToken>>,
 }
 
 static REGISTRY: OnceLock<Arc<McpRegistry>> = OnceLock::new();
@@ -61,6 +102,7 @@ impl McpRegistry {
             servers: RwLock::new(servers),
             live: Mutex::new(HashMap::new()),
             status: RwLock::new(HashMap::new()),
+            access: Mutex::new(HashMap::new()),
         }
     }
 
@@ -91,12 +133,16 @@ impl McpRegistry {
                 return Err(format!("at most {SERVERS_MAX} MCP servers"));
             }
             None => {
+                let server = server.without_sign_in();
                 servers.push(server.clone());
                 server
             }
         };
         self.save(servers)?;
         self.disconnect(&server.name);
+        if !server.oauth.as_ref().is_some_and(McpOAuth::signed_in) {
+            self.forget_access(&server.name);
+        }
         Ok(server)
     }
 
@@ -109,6 +155,7 @@ impl McpRegistry {
         }
         self.save(servers)?;
         self.disconnect(name);
+        self.forget_access(name);
         self.status
             .write()
             .unwrap_or_else(|e| e.into_inner())
@@ -175,34 +222,151 @@ impl McpRegistry {
     }
 
     fn connect(&self, server: &McpServer) -> Result<Vec<ToolInfo>, String> {
-        let mut session = Session::connect(&server.transport)?;
+        let (transport, expires) = self.transport_for(server)?;
+        let mut session = Session::connect(&transport)?;
         let tools = session.list_tools()?;
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(server.name.clone(), Arc::new(Mutex::new(session)));
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            server.name.clone(),
+            LiveEntry {
+                session: Arc::new(Mutex::new(session)),
+                expires,
+            },
+        );
         Ok(tools)
     }
 
-    fn session(&self, server: &McpServer) -> Result<Live, String> {
-        if let Some(s) = self
-            .live
+    fn live_session(&self, name: &str) -> Option<Live> {
+        self.live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&server.name)
-        {
-            return Ok(Arc::clone(s));
+            .get(name)
+            .filter(|entry| entry.fresh())
+            .map(|entry| Arc::clone(&entry.session))
+    }
+
+    fn session(&self, server: &McpServer) -> Result<Live, String> {
+        if let Some(live) = self.live_session(&server.name) {
+            return Ok(live);
         }
         let status = self.refresh(&server.name)?;
         if let Some(e) = status.error {
             return Err(e);
         }
-        self.live
+        self.live_session(&server.name)
+            .ok_or_else(|| format!("MCP server {:?} did not connect", server.name))
+    }
+
+    // ── OAuth sign-in (HTTP servers) ──
+
+    /// The transport to connect with: an OAuth server gets a current
+    /// `Authorization: Bearer` header and the time its session goes stale.
+    fn transport_for(&self, server: &McpServer) -> Result<(Transport, Option<Instant>), String> {
+        let (Some(cfg), Transport::Http { url, headers }) = (&server.oauth, &server.transport)
+        else {
+            return Ok((server.transport.clone(), None));
+        };
+        let token = self.access_token(&server.name, cfg)?;
+        let mut headers = headers.clone();
+        headers.insert(
+            AUTH_HEADER.to_owned(),
+            format!("{BEARER_PREFIX}{}", token.value),
+        );
+        let transport = Transport::Http {
+            url: url.clone(),
+            headers,
+        };
+        Ok((transport, Some(token.expires)))
+    }
+
+    /// The cached access token, or a new one from the refresh token.
+    fn access_token(&self, name: &str, cfg: &McpOAuth) -> Result<AccessToken, String> {
+        if !cfg.signed_in() {
+            return Err(NOTE_NOT_SIGNED_IN.to_owned());
+        }
+        let cached = self
+            .access
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&server.name)
-            .cloned()
-            .ok_or_else(|| format!("MCP server {:?} did not connect", server.name))
+            .get(name)
+            .filter(|t| t.fresh())
+            .cloned();
+        if let Some(token) = cached {
+            return Ok(token);
+        }
+        let tokens = oauth::refresh(cfg)?;
+        self.keep_tokens(name, &tokens)
+    }
+
+    /// Cache the access token; store a (new) refresh token in the settings.
+    fn keep_tokens(&self, name: &str, tokens: &Tokens) -> Result<AccessToken, String> {
+        let token = AccessToken::of(tokens);
+        self.access
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(name.to_owned(), token.clone());
+        if let Some(refresh) = &tokens.refresh_token {
+            self.set_refresh_token(name, refresh)?;
+        }
+        Ok(token)
+    }
+
+    fn forget_access(&self, name: &str) {
+        self.access
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name);
+    }
+
+    fn set_refresh_token(&self, name: &str, refresh: &str) -> Result<(), String> {
+        let mut servers = self.servers();
+        let Some(cfg) = servers
+            .iter_mut()
+            .find(|s| s.name == name)
+            .and_then(|s| s.oauth.as_mut())
+        else {
+            return Err(NOTE_NO_OAUTH.to_owned());
+        };
+        if cfg.refresh_token == refresh {
+            return Ok(());
+        }
+        cfg.refresh_token = refresh.to_owned();
+        self.save(servers)
+    }
+
+    /// Start a sign-in: the consent page URL the owner's browser opens.
+    pub fn oauth_begin(&self, name: &str) -> Result<String, String> {
+        let server = self
+            .find(name)
+            .ok_or_else(|| format!("MCP server {name:?} not found"))?;
+        let cfg = server.oauth.as_ref().ok_or(NOTE_NO_OAUTH)?;
+        oauth::begin(name, cfg)
+    }
+
+    /// Finish a sign-in from the provider's redirect (`code` + `state`):
+    /// trade the code, store the refresh token, connect. Returns the
+    /// server's name. Blocking.
+    pub fn oauth_finish(&self, callback: &oauth::Callback) -> Result<String, String> {
+        let pending = oauth::take(&callback.state)?;
+        let server = self
+            .find(&pending.server)
+            .ok_or_else(|| format!("MCP server {:?} not found", pending.server))?;
+        let cfg = server.oauth.as_ref().ok_or(NOTE_NO_OAUTH)?;
+        let tokens = oauth::exchange(cfg, &callback.code, &pending.verifier)?;
+        if tokens.refresh_token.is_none() && !cfg.signed_in() {
+            return Err(oauth::NOTE_NO_REFRESH_TOKEN.to_owned());
+        }
+        self.keep_tokens(&server.name, &tokens)?;
+        self.refresh(&server.name)?;
+        Ok(server.name)
+    }
+
+    /// Sign out: forget the refresh token and drop the session.
+    pub fn oauth_disconnect(&self, name: &str) -> Result<(), String> {
+        self.set_refresh_token(name, "")?;
+        self.forget_access(name);
+        self.disconnect(name);
+        self.set_status(name, ServerStatus::default());
+        Ok(())
     }
 }
 

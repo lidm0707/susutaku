@@ -197,9 +197,23 @@ susutaku/
   `CARD_AGENT` touches the card only.
   Routine agent step (`backend/src/app/routine_run.rs`, kinds `agent` and
   `script_agent`): the prompt opens with a routine context block (unattended run, where the output
-  goes, current time); the agent may call `TOOL: SEARCH` / `TOOL: FETCH`
-  (max `ROUTINE_TOOL_ROUNDS`) through the `PermissionGate`, unattended — an
-  `ask` is not run, so `Fetch` needs an allow rule. Output goes to the run
+  goes, current time); the agent may call `TOOL: SEARCH` / `TOOL: FETCH` /
+  `TOOL: MCP` (max `ROUTINE_TOOL_ROUNDS`) through the `PermissionGate`,
+  unattended — an `ask` is not run, so `Fetch` and every `Mcp(server:tool)`
+  need an allow rule. No shell or browser exists there, and the context
+  block says so (`CONTEXT_TOOLS`).
+  Between runs a routine keeps state three ways: the last
+  `EARLIER_RUNS_MAX` run outputs open the next prompt; it has ONE kept
+  folder `work/routines/<id>` (removed with the routine) where the agent
+  writes files with the coding block (`Coding` allow rule; relative paths,
+  no symlinks, `FOLDER_FILES_MAX` files) and saves `own` memory notes
+  (`Memory` allow rule; shown at the top of every later run, with the shared
+  `global` notes); the folder's file names are listed in the prompt. The
+  agent cannot read a file back or run it. It may read the board with
+  `BOARD_LIST` / `ROUTINE_SHOW` (gated as `Board`, read-only — nothing that
+  changes the board is offered). A final answer cut at `INFER_MAX_TOKENS` is
+  continued up to `CONTINUE_MAX` times, then marked as cut; a cut tool call
+  is never run. The files a run really wrote are listed under its output. Output goes to the run
   history, an inbox notification, and Discord when the routine opts in and a
   webhook is set — never into a chat or the Artifacts page.
   Finish notifications (`notifications` table): every finished card run
@@ -325,6 +339,13 @@ susutaku/
   registry; servers in `setting.json` `mcp.servers`, owner-only API
   `/api/mcp/servers*`. Agents (tool kind `mcp`) call
   `TOOL: MCP server.tool {json}`, gated as `Mcp(server:tool)` (default ask).
+  HTTP servers can sign in with OAuth (authorization code + PKCE,
+  `backend/src/infra/mcp_oauth.rs`): the owner registers the client, the
+  backend keeps the refresh token and reconnects with a fresh bearer token.
+  The provider redirects the browser to `/api/mcp/oauth/callback` (no login;
+  the single-use `state` authorizes) — a loopback redirect works without a
+  domain, with a paste-back (`POST /api/mcp/oauth/finish`) for browsers that
+  cannot reach it.
   Details: `docs/mcp-connections.md`.
 
 ## User auth (argon2)
