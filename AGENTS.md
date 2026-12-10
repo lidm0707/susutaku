@@ -109,6 +109,10 @@ susutaku/
   default image ships `rustc` + `cargo`); card runs get `RUST_FIRST_HINT`
   (`card_run.rs`) and the shell/coding skills say the same — scripts and
   helper programs are written in Rust before bash/Python/Node.
+- GitHub + browser: the default sandbox image ships `git`, `gh` and `browser`
+  (headless Chromium wrapper) plus `playwright-core`; git asks `gh` for the
+  github.com credential, so an agent with a `GH_TOKEN` env var is signed in
+  with no token in any URL or command. Setup: `docs/github-agent.md`.
 - Agent sandbox network defaults to `--network=none`: agent commands have no
   internet unless a run explicitly enables it (e.g. card runs fetching dependencies);
   `claude`/`codex` CLIs must be baked into the image to be usable.
@@ -230,6 +234,13 @@ susutaku/
   Text mode (model inference) by default; sandbox mode (SHELL/AGENT_RUN/
   coding toolcalls in a manager task slot) when the card has a pinned
   sandbox `image`. There is no git integration: no repo binding, push or PR.
+  A sandbox run keeps going by itself until the agent gives its final
+  summary: legs of `CARD_TOOL_ROUNDS` rounds, up to `CARD_LEGS_MAX` legs;
+  between legs the agent writes a progress checkpoint (`CHECKPOINT_PROMPT`)
+  that opens the transcript for the rest of the run, so pruned tool output
+  costs nothing. Other stops: cancel, an approval wait, the same call with
+  the same result `REPEAT_MAX` times in a row (`RepeatGuard`, failed as
+  stuck), or every leg used (failed).
 
 ## Agent permissions (Claude Code-style)
 
@@ -242,7 +253,9 @@ susutaku/
   (read-only only), `bypassPermissions` (owner-only; never for unattended runs —
   card runs and routines fall back to `default`).
 - UI presets (`PERMISSION_PRESETS` in `web_ui/src/features/agents/AgentSettings.tsx`):
-  `read-only`, `researcher`, `coder`, `yolo`. `yolo` = `acceptEdits` + every
+  `read-only`, `researcher`, `coder`, `github`, `yolo`. `github` = git + gh +
+  browser on the agent's own GitHub account, online, no asks; deny rules for
+  force-push, repo delete and printing the token (`docs/github-agent.md`). `yolo` = `acceptEdits` + every
   tool in allow (incl. `Network`) + deny rules for system commands (`sudo`,
   `su`, `chmod`, `chown`, `dd`, `mkfs`, `shutdown`, `reboot`, `systemctl`,
   `mount`, `rm -rf /…`/`~…`, `Coding(*.env)`) — the way to run unattended

@@ -145,6 +145,32 @@ const PERMISSION_PRESETS: {
     deny: ["Shell(rm -rf *)", "Coding(*.env)"],
   },
   {
+    // For an agent holding a GH_TOKEN env var (docs/github-agent.md): git and
+    // gh run without asking, online. Deny keeps out what cannot be undone
+    // (forced pushes, repo deletion) and anything that would print the token.
+    name: "github",
+    hint: "full git + gh + browser on the agent's own GitHub account, online, no asks; force-push, repo delete and printing the token are denied",
+    mode: "acceptEdits",
+    allow: ["Search", "Board", "Fetch", "Shell(git *)", "Shell(gh *)", "Shell(browser *)", "Shell(node *)", "Shell(cargo *)", "Shell(npm *)", "Network"],
+    ask: [],
+    deny: [
+      "Shell(git push*--force*)",
+      "Shell(git push* -f*)",
+      "Shell(git push* +*)",
+      "Shell(gh repo delete*)",
+      "Shell(gh auth token*)",
+      "Shell(gh auth status*--show-token*)",
+      "Shell(gh auth status* -t*)",
+      "Shell(*GH_TOKEN*)",
+      "Shell(*GITHUB_TOKEN*)",
+      "Shell(printenv*)",
+      "Shell(env)",
+      "Shell(rm -rf /*)",
+      "Shell(rm -rf ~*)",
+      "Coding(*.env)",
+    ],
+  },
+  {
     // Bypass mode never applies to unattended card runs, so "run without
     // asking" is spelled out as allow rules; deny (which always wins) keeps
     // system-level commands out.
