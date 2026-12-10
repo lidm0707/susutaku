@@ -2,6 +2,7 @@
 //! Persistence (SQL) lives in the backend's postgres adapter.
 
 pub mod agent_cfg;
+pub mod agent_env;
 pub mod agent_session;
 pub mod agent_token;
 pub mod artifact;
@@ -23,6 +24,10 @@ pub use agent_session::{
     last_cmd_summary,
 };
 pub use agent_cfg::{AgentConfigRow, AgentConfigUpdate, CtxPolicy, ThinkLevel};
+pub use agent_env::{
+    AgentEnv, AgentEnvError, AgentEnvInput, AgentEnvVar, ENV_EMPTY_JSON, ENV_MAX_VARS,
+    ENV_SECRET_MASK, validate_env_name,
+};
 pub use agent_token::{
     ActiveAgentRun, AgentRunTokenRow, IssuedAgentToken, NewAgentRunToken, TOKEN_BYTES,
     TOKEN_PREFIX, TOKEN_TTL_SECS,

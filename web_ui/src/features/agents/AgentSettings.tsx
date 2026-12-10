@@ -9,6 +9,7 @@ import {
   Plus,
   Save,
   ShieldCheck,
+  Variable,
   Sparkles,
   Terminal,
   Trash2,
@@ -51,6 +52,7 @@ import {
 } from "../../lib.js";
 import { Button, Field, Select, TextArea, TextInput } from "../../ui/controls.js";
 import { Modal, PromptModal, SlideOver } from "../../ui/Overlay.js";
+import { AgentEnvEditor } from "./AgentEnv.js";
 
 const CUSTOM = "__custom__";
 
@@ -747,6 +749,11 @@ export default function AgentSettings() {
               </div>
               <p className="agent-tool-hint">none checked = all tools allowed</p>
             </Field>
+            {typeof selected === "number" && (
+              <Field label="environment" icon={<Variable size={12} />}>
+                <AgentEnvEditor agentId={selected} />
+              </Field>
+            )}
             <Field label="permissions" icon={<ShieldCheck size={12} />}>
               <div className="perm-presets" role="group" aria-label="permission presets">
                 <span>start from</span>

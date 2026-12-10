@@ -259,6 +259,21 @@ susutaku/
 - Agents created before the policy existed were backfilled with allow rules
   matching their old access; new agents default to `default` mode.
 
+## Agent env vars
+
+- Per agent: `agent_settings.env` JSON (`task_rs::AgentEnv`, pure model in
+  `crates/task-rs/src/agent_env.rs`). Handed as `podman -e` to every command
+  of every sandbox the agent works in — chat `SHELL` (the turn's agent),
+  sandbox card runs, `AGENT_RUN` (the named agent's env, not the chat's).
+  The sandbox keeps the list (`Sandbox::set_env`); script routines have no
+  agent and get none.
+- API: `GET /api/agents/{id}/env` (any role; secret values masked),
+  `PUT /api/agents/{id}/env` (editor+; whole list, a variable left out is
+  removed, an omitted/masked value keeps the stored one). Not part of
+  `AgentConfigDto`, and a normal agent save never touches the column.
+- Prompts get the variable NAMES only (`card_run::env_hint`), never values.
+  A command that prints a variable still lands in the transcript.
+
 ## Work trees and memory notes
 
 - Every chat turn runs in its own work tree: a thread keeps

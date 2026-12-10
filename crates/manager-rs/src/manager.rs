@@ -263,6 +263,12 @@ impl Manager {
         Ok(output)
     }
 
+    /// Replaces the env vars handed to every later command of the slot.
+    pub fn set_env(&self, agent: &str, env: Vec<(String, String)>) -> Result<(), String> {
+        self.slot(agent)?.sandbox.set_env(env);
+        Ok(())
+    }
+
     /// Records `text` as agent context without executing anything.
     pub fn push_context(&self, agent: &str, text: &str) -> Result<(), String> {
         let slot = self.slot(agent)?;

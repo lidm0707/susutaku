@@ -110,6 +110,9 @@ pub struct Sandbox {
     session: Mutex<Option<Session>>,
     /// Base name of the per-agent dependency cache volumes, when enabled.
     dep_cache: Option<String>,
+    /// Env vars handed to every command of this sandbox (the owning
+    /// agent's variables); per-run `extra_env` is applied after them.
+    env: RwLock<Vec<(String, String)>>,
     /// `run` holds a read guard; `purge` takes the write guard, so a
     /// workspace can never be deleted mid-command.
     run_gate: RwLock<()>,
@@ -237,6 +240,7 @@ impl Sandbox {
             run_seq: AtomicU64::new(0),
             session: Mutex::new(None),
             dep_cache: None,
+            env: RwLock::new(Vec::new()),
             run_gate: RwLock::new(()),
             keep_on_drop: false,
         };
@@ -265,6 +269,14 @@ impl Sandbox {
             .collect();
         self.dep_cache = Some(format!("{DEP_CACHE_VOLUME_PREFIX}{safe}"));
         self
+    }
+
+    /// Replaces the env vars handed to every later command (`podman -e`
+    /// per command, so a change applies to the running session at once).
+    pub fn set_env(&self, env: Vec<(String, String)>) {
+        if let Ok(mut slot) = self.env.write() {
+            *slot = env;
+        }
     }
 
     /// Remove leftovers of dead backend instances (call at startup).
@@ -391,6 +403,14 @@ impl Sandbox {
             .map_err(|e| Error::other(e.to_string()))?
             .cwd
             .clone();
+        // Sandbox env first, then the per-run pairs: a later `-e` wins.
+        let mut env = self
+            .env
+            .read()
+            .map_err(|e| Error::other(e.to_string()))?
+            .clone();
+        env.extend(extra_env.iter().cloned());
+        let extra_env = env.as_slice();
         let seq = self.run_seq.fetch_add(1, Ordering::Relaxed);
         let image = self
             .image

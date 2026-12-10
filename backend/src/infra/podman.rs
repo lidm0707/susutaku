@@ -128,6 +128,10 @@ impl Runner for AgentSandbox {
         self.shell_step(cmd, NetworkPolicyChoice::Enabled)
     }
 
+    fn set_env(&self, env: Vec<(String, String)>) {
+        self.inner.set_env(env);
+    }
+
     fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
         let target = self.work_tree_path(path)?;
         if let Some(parent) = target.parent() {

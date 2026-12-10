@@ -32,6 +32,10 @@ impl AgentConfigService {
         self.repo.update(id, cfg).await
     }
 
+    pub async fn set_env(&self, id: i64, env: String) -> Result<(), StoreError> {
+        self.repo.set_env(id, env).await
+    }
+
     pub async fn remove(&self, id: i64) -> Result<(), StoreError> {
         self.repo.remove(id).await
     }

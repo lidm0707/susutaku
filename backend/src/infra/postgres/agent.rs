@@ -13,7 +13,7 @@ impl Store {
     pub async fn list_agents(&self) -> Result<Vec<AgentConfigRow>, StoreError> {
         let rows = sqlx::query_as!(
             AgentConfigRow,
-            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions
+            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions, env
                FROM agent_settings ORDER BY id"#
         )
         .fetch_all(&self.pool)
@@ -24,7 +24,7 @@ impl Store {
     pub async fn agent_by_name(&self, name: &str) -> Result<Option<AgentConfigRow>, StoreError> {
         let row = sqlx::query_as!(
             AgentConfigRow,
-            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions
+            r#"SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions, env
                FROM agent_settings WHERE name = $1"#,
             name
         )
@@ -91,6 +91,21 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces the agent's sandbox env (JSON of `task_rs::AgentEnv`).
+    pub async fn set_agent_env(&self, id: i64, env: &str) -> Result<(), StoreError> {
+        let res = sqlx::query!(
+            r#"UPDATE agent_settings SET env = $2 WHERE id = $1"#,
+            id,
+            env,
+        )
+        .execute(&self.pool)
+        .await?;
+        if res.rows_affected() == 0 {
+            return Err(StoreError::NoSuchAgent);
+        }
+        Ok(())
+    }
+
     pub async fn remove_agent(&self, id: i64) -> Result<(), StoreError> {
         let res = sqlx::query!(r#"DELETE FROM agent_settings WHERE id = $1"#, id)
             .execute(&self.pool)
@@ -126,6 +141,7 @@ impl AgentConfigRepo for PgTask {
             ctx_limit: cfg.ctx_limit,
             ctx_policy: cfg.ctx_policy,
             permissions: Some(cfg.permissions),
+            env: task_rs::ENV_EMPTY_JSON.to_owned(),
         };
         let id = self.store().create_agent(&row).await?;
         Ok(AgentConfigRow { id, ..row })
@@ -148,6 +164,10 @@ impl AgentConfigRepo for PgTask {
                 permissions: &cfg.permissions,
             })
             .await
+    }
+
+    async fn set_env(&self, id: i64, env: String) -> Result<(), StoreError> {
+        self.store().set_agent_env(id, &env).await
     }
 
     async fn remove(&self, id: i64) -> Result<(), StoreError> {

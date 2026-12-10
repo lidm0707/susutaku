@@ -445,6 +445,7 @@ fn task_router(state: TaskStore) -> Router {
             "/api/agents/{id}",
             put(update_agent_cfg).delete(remove_agent_cfg),
         )
+        .route("/api/agents/{id}/env", get(agent_env).put(set_agent_env))
         .route("/api/skills", get(list_skills).post(create_skill))
         .route("/api/skills/{id}", put(update_skill).delete(remove_skill))
         .route(
@@ -3584,6 +3585,121 @@ async fn update_agent_cfg(
         .await
         .map_err(cfg_err)?;
     Ok("ok")
+}
+
+/// One agent env var as the API shows it: a secret's value is the mask.
+#[derive(Serialize, utoipa::ToSchema)]
+struct AgentEnvVarDto {
+    name: String,
+    value: String,
+    secret: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct AgentEnvReply {
+    vars: Vec<AgentEnvVarDto>,
+}
+
+impl From<&task_rs::AgentEnv> for AgentEnvReply {
+    fn from(env: &task_rs::AgentEnv) -> Self {
+        Self {
+            vars: env
+                .vars()
+                .iter()
+                .map(|v| AgentEnvVarDto {
+                    name: v.name.clone(),
+                    value: v.display_value().to_owned(),
+                    secret: v.secret,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct AgentEnvVarRequest {
+    name: String,
+    /// Omitted (or the mask) keeps the stored value of this name, so a
+    /// secret never has to be retyped.
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    secret: bool,
+}
+
+/// The whole list: variables left out are removed.
+#[derive(Deserialize, utoipa::ToSchema)]
+struct AgentEnvRequest {
+    vars: Vec<AgentEnvVarRequest>,
+}
+
+async fn agent_cfg_by_id(state: &TaskStore, id: i64) -> Result<task_rs::AgentConfigRow, ApiError> {
+    state
+        .app
+        .agents
+        .list()
+        .await
+        .map_err(cfg_err)?
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/agents/{id}/env",
+    responses((status = 200, body = AgentEnvReply), (status = 404, body = str))
+)]
+async fn agent_env(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    _user: AuthUser,
+) -> Result<Json<AgentEnvReply>, ApiError> {
+    let row = agent_cfg_by_id(&state, id).await?;
+    Ok(Json(AgentEnvReply::from(&row.env())))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/agents/{id}/env",
+    request_body = AgentEnvRequest,
+    responses((status = 200, body = AgentEnvReply), (status = 400, body = str), (status = 404, body = str))
+)]
+async fn set_agent_env(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+    Json(req): Json<AgentEnvRequest>,
+) -> Result<Json<AgentEnvReply>, ApiError> {
+    require_edit(&user)?;
+    let row = agent_cfg_by_id(&state, id).await?;
+    let incoming = req
+        .vars
+        .into_iter()
+        .map(|v| task_rs::AgentEnvInput {
+            name: v.name,
+            value: v.value,
+            secret: v.secret,
+        })
+        .collect();
+    let env = row
+        .env()
+        .replaced_by(incoming)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    state
+        .app
+        .agents
+        .set_env(id, env.to_json())
+        .await
+        .map_err(cfg_err)?;
+    // Names only: values (secrets among them) never reach the activity log.
+    record_activity(
+        &state.store,
+        "agent_env",
+        format!("{} env: {}", row.name, env.names().join(", ")),
+    )
+    .await;
+    Ok(Json(AgentEnvReply::from(&env)))
 }
 
 #[utoipa::path(delete, path = "/api/agents/{id}", responses((status = 200, body = str), (status = 404, body = str)))]

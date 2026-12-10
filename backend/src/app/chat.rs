@@ -395,6 +395,17 @@ impl ChatUseCase {
         }
     }
 
+    /// The named agent's sandbox env vars; unnamed/unknown = none.
+    async fn agent_env(&self, agent: Option<&str>) -> task_rs::AgentEnv {
+        let Some(name) = agent.map(str::trim).filter(|n| !n.is_empty()) else {
+            return task_rs::AgentEnv::default();
+        };
+        match self.agents.by_name(name).await {
+            Ok(Some(cfg)) => cfg.env(),
+            _ => task_rs::AgentEnv::default(),
+        }
+    }
+
     /// Custom reasoning depth configured on the named agent; off/unknown = Off.
     async fn agent_think_level(&self, agent: Option<&str>) -> ThinkLevel {
         let Some(name) = agent.map(str::trim).filter(|n| !n.is_empty()) else {
@@ -920,6 +931,10 @@ impl ChatUseCase {
         let network = policy.network_allowed();
         // This turn's own work tree (thread or one-turn), never a shared one.
         let base_runner = env.runner();
+        // The turn's agent variables reach every SHELL command; an agent
+        // without any clears what an earlier turn left on a shared runner.
+        let agent_env = self.agent_env(cmd.agent.as_deref()).await;
+        base_runner.set_env(agent_env.pairs());
 
         let mut context = self.memory_context(env, cmd.project_id).await;
         let agent_skills = self.agent_skills(cmd.agent.as_deref()).await;
@@ -941,6 +956,7 @@ impl ChatUseCase {
             } else {
                 CHAT_NETWORK_OFF
             });
+            context.push_str(&crate::app::card_run::env_hint(&agent_env));
         }
         if !agent_skills.is_empty() {
             context.push_str(PROJECT_SKILLS_HEADER);
@@ -1136,7 +1152,9 @@ impl ChatUseCase {
                         let result = match self.agent_run.as_ref() {
                             Some(run) => {
                                 let (run, chat) = (Arc::clone(run), chat.to_owned());
-                                tokio::task::spawn_blocking(move || run.run_for(&agent, &chat, &cmd))
+                                // The sandbox belongs to the named agent: its env, not the chat's.
+                                let env = self.agent_env(Some(&agent)).await.pairs();
+                                tokio::task::spawn_blocking(move || run.run_for(&agent, &chat, &cmd, env))
                                     .await
                                     .map_err(|_| "agent run task panicked".to_string())
                                     .and_then(|inner| inner)

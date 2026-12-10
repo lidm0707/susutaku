@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions\n               FROM agent_settings WHERE name = $1",
+  "query": "SELECT id, name, model, persona, prompt, output, allowed_tools, receive_images, thinking, ctx_limit, ctx_policy, permissions, env\n               FROM agent_settings WHERE name = $1",
   "describe": {
     "columns": [
       {
@@ -62,6 +62,11 @@
         "ordinal": 11,
         "name": "permissions",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "env",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -81,8 +86,9 @@
       false,
       false,
       false,
-      true
+      true,
+      false
     ]
   },
-  "hash": "9caa2018857829a187fd74a44bd19de1d3ea7d8106cb4c3388ee717b2c72b17f"
+  "hash": "81e5d37eba2a8a7ed76ce675e2e4fe11d3750f43d24c7c0bda872b27c0137051"
 }
