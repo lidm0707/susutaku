@@ -30,6 +30,7 @@ fn agent_cfg(name: String) -> AgentConfigRow {
         ctx_limit: 128000,
         ctx_policy: "compact".into(),
         permissions: None,
+        env: task_rs::ENV_EMPTY_JSON.into(),
     }
 }
 

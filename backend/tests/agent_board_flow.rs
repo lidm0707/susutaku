@@ -37,6 +37,7 @@ fn nightly_agents() -> backend::port::outbound::MockAgentConfigRepo {
             ctx_limit: 128000,
             ctx_policy: "warn".into(),
             permissions: Some(NIGHTLY_POLICY.into()),
+            env: task_rs::ENV_EMPTY_JSON.into(),
         }))
     });
     agents

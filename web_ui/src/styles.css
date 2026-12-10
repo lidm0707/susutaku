@@ -46,6 +46,81 @@ body {
   background: url("/bg.png") left bottom / contain no-repeat;
   pointer-events: none;
   z-index: -1;
+  /* the art is anchored bottom-left, so it breathes and sways from there */
+  transform-origin: left bottom;
+  animation:
+    bg-breathe 7s ease-in-out infinite,
+    bg-glow 5s ease-in-out infinite;
+  will-change: transform, filter;
+}
+
+/* two bubbles drifting up beside the character */
+.bg-art::before,
+.bg-art::after {
+  content: "";
+  position: absolute;
+  bottom: 12%;
+  border-radius: 50%;
+  border: 1px solid rgba(140, 210, 255, 0.55);
+  background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.5), rgba(120, 190, 255, 0.08) 60%);
+  opacity: 0;
+  animation: bg-bubble 9s ease-in infinite;
+}
+
+.bg-art::before {
+  left: 58%;
+  width: 14px;
+  height: 14px;
+}
+
+.bg-art::after {
+  left: 8%;
+  width: 9px;
+  height: 9px;
+  animation-duration: 12s;
+  animation-delay: 4s;
+}
+
+@keyframes bg-breathe {
+  0%,
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  50% {
+    transform: translateY(-0.5%) rotate(0.5deg) scale(1.015);
+  }
+}
+
+@keyframes bg-glow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 0 rgba(90, 200, 255, 0)) brightness(1);
+  }
+  50% {
+    filter: drop-shadow(0 0 14px rgba(90, 200, 255, 0.4)) brightness(1.06);
+  }
+}
+
+@keyframes bg-bubble {
+  0% {
+    transform: translate(0, 0) scale(0.6);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translate(18px, -55vh) scale(1.2);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bg-art,
+  .bg-art::before,
+  .bg-art::after {
+    animation: none;
+  }
 }
 
 .title-icon {

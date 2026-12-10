@@ -1957,3 +1957,33 @@ export function stored_artifacts(tools: ChatToolUse[] | undefined): (ChatArtifac
 export async function fetch_task(id: number): Promise<Card> {
   return (await api(`/api/tasks/${id}`)).json();
 }
+
+/// One sandbox env var of an agent. A secret's value comes back masked;
+/// sending the mask back (or no value) keeps the stored one.
+export interface AgentEnvVar {
+  name: string;
+  value: string;
+  secret: boolean;
+}
+
+export async function fetch_agent_env(agent_id: number): Promise<AgentEnvVar[]> {
+  const res = await fetch(`${API_BASE}/api/agents/${agent_id}/env`);
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  const body = await res.json();
+  return body.vars as AgentEnvVar[];
+}
+
+/// Replaces the agent's whole env list (variables left out are removed).
+export async function save_agent_env(
+  agent_id: number,
+  vars: { name: string; value?: string; secret: boolean }[]
+): Promise<AgentEnvVar[]> {
+  const res = await fetch(`${API_BASE}/api/agents/${agent_id}/env`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ vars }),
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  const body = await res.json();
+  return body.vars as AgentEnvVar[];
+}

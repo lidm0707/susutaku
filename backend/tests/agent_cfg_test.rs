@@ -27,6 +27,7 @@ async fn agent_crud() {
         ctx_limit: 32000,
         ctx_policy: "compact".into(),
         permissions: Some(r#"{"mode":"default","allow":["Search"]}"#.into()),
+        env: task_rs::ENV_EMPTY_JSON.into(),
     };
     let id = store.create_agent(&cfg).await.expect("create agent");
     assert!(matches!(

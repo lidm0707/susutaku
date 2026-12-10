@@ -16,8 +16,15 @@ impl ManagerRun {
 }
 
 impl AgentRun for ManagerRun {
-    fn run_for(&self, agent: &str, chat: &str, cmd: &str) -> Result<String, String> {
+    fn run_for(
+        &self,
+        agent: &str,
+        chat: &str,
+        cmd: &str,
+        env: Vec<(String, String)>,
+    ) -> Result<String, String> {
         let slot = self.manager.spawn_chat(agent, chat)?;
+        self.manager.set_env(&slot, env)?;
         self.manager.run(&slot, cmd)
     }
 

@@ -458,6 +458,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS agent_sessions_running_key
     r#"
 CREATE INDEX IF NOT EXISTS agent_sessions_id_idx ON agent_sessions (id DESC);
 "#,
+    // Per-agent sandbox environment variables (JSON, see task_rs::agent_env).
+    r#"
+ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT '[]';
+"#,
 ];
 
 impl Store {

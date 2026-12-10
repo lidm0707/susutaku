@@ -117,6 +117,8 @@ pub const SESSION_CONTEXT_MAX_CHARS: usize = 8000;
 /// Prompt line telling the agent where its live context is.
 /// Language rule of every sandbox card run: Rust first. The default sandbox
 /// image ships `rustc` + `cargo`; other languages are the fallback.
+pub const ENV_HINT_PREFIX: &str = "ENV: these environment variables are set for every SHELL command in your sandbox (read them as `$NAME`; never print their values): ";
+pub const ENV_HINT_SUFFIX: &str = "\n";
 pub const RUST_FIRST_HINT: &str = "SCRIPTS: when the task needs a script or a helper program, write it in Rust FIRST — one file compiled with `rustc --edition 2021 -O -o tool tool.rs && ./tool` (std only, works offline), or a cargo project when it needs crates (crates need internet). Use bash only to chain a few commands. Reach for Python/Node/other languages only when the task names that language or Rust cannot do it, and say why in your summary.\n";
 
 pub const CONTEXT_FILE_HINT: &str = "CONTEXT: /context.md (read-only) holds this sandbox's commands and results so far — `cat /context.md` to re-read it.\n";
@@ -188,6 +190,11 @@ impl WorkTree {
         })
         .await
         .map_err(|_| NOTE_JOIN.to_owned())?
+    }
+
+    /// Hands the agent's env vars to every later command of the slot.
+    pub fn set_env(&self, slot: &str, env: Vec<(String, String)>) -> Result<(), String> {
+        self.manager.set_env(slot, env)
     }
 
     /// Runs one command in the slot; `network` = outbound internet (only
@@ -555,6 +562,15 @@ pub async fn prior_context(app: &TaskApp, card_id: i64) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Tells the model which env vars its sandbox has — names only, never
+/// values (secrets stay out of the prompt). Empty without variables.
+pub fn env_hint(env: &task_rs::AgentEnv) -> String {
+    if env.is_empty() {
+        return String::new();
+    }
+    format!("{ENV_HINT_PREFIX}{}{ENV_HINT_SUFFIX}", env.names().join(", "))
+}
+
 pub fn work_prompt(
     cfg: &AgentConfigRow,
     card: &CardRow,
@@ -573,6 +589,7 @@ pub fn work_prompt(
     prompt.push_str(memory);
     prompt.push_str(&mcp_offer(cfg));
     prompt.push_str(if network { NETWORK_ON } else { NETWORK_OFF });
+    prompt.push_str(&env_hint(&cfg.env()));
     prompt.push_str(transcript);
     prompt
 }
@@ -809,6 +826,10 @@ async fn execute_work(
         Ok(tree) => tree,
         Err(e) => return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}")),
     };
+    // The agent's env vars reach every command of this slot.
+    if let Err(e) = wt.set_env(&run.slot, cfg.env().pairs()) {
+        return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}"));
+    }
     let mut transcript = ToolPruner::with_counter(
         ToolPruner::new(TRANSCRIPT_BUDGET_TOKENS),
         Box::new(modelless::policy::token_count),

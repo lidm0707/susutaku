@@ -104,9 +104,19 @@ pub struct AgentConfigRow {
     /// Claude Code-style permission policy as JSON (`PermissionsDoc`);
     /// `None` only on rows not yet backfilled — read as the default policy.
     pub permissions: Option<String>,
+    /// Environment variables as JSON (`AgentEnv`), handed to every sandbox
+    /// the agent works in. Holds secret values — never serialize it to a
+    /// client; the API has its own masked view.
+    #[serde(skip_serializing, default = "crate::agent_env::empty_env_json")]
+    pub env: String,
 }
 
 impl AgentConfigRow {
+    /// The agent's sandbox environment variables.
+    pub fn env(&self) -> crate::agent_env::AgentEnv {
+        crate::agent_env::AgentEnv::from_stored(&self.env)
+    }
+
     /// The parsed policy; unreadable/missing JSON fails closed (default mode).
     pub fn permissions(&self) -> crate::permission::Permissions {
         crate::permission::Permissions::from_stored(self.permissions.as_deref())

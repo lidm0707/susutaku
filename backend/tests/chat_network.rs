@@ -135,6 +135,7 @@ fn agent_row(permissions: &str) -> AgentConfigRow {
         ctx_limit: 128_000,
         ctx_policy: "warn".into(),
         permissions: Some(permissions.into()),
+        env: task_rs::ENV_EMPTY_JSON.into(),
     }
 }
 

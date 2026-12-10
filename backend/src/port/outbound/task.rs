@@ -105,6 +105,8 @@ pub trait AgentConfigRepo: Send + Sync {
     async fn by_name(&self, name: &str) -> Result<Option<AgentConfigRow>, StoreError>;
     async fn create(&self, cfg: AgentConfigDraft) -> Result<AgentConfigRow, StoreError>;
     async fn update(&self, id: i64, cfg: AgentConfigDraft) -> Result<(), StoreError>;
+    /// Replaces the agent's sandbox env (JSON of `task_rs::AgentEnv`).
+    async fn set_env(&self, id: i64, env: String) -> Result<(), StoreError>;
     async fn remove(&self, id: i64) -> Result<(), StoreError>;
 }
 

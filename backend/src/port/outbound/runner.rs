@@ -8,6 +8,9 @@ pub trait Runner: Send + Sync + 'static {
     fn run_online(&self, cmd: &str) -> Result<String, String> {
         self.run(cmd)
     }
+    /// Replaces the env vars handed to every later command (the turn's
+    /// agent variables). Runners without a sandbox ignore it.
+    fn set_env(&self, _env: Vec<(String, String)>) {}
     /// Write a whole file into the agent work tree (coding tool). `path` is
     /// workspace-relative; escaping the work tree is rejected.
     fn write_file(&self, path: &str, content: &str) -> Result<(), String>;
