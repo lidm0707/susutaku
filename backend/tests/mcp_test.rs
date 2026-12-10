@@ -98,6 +98,7 @@ fn http_server(name: &str, url: &str, token: &str) -> McpServer {
             url: url.into(),
             headers,
         },
+        oauth: None,
     }
 }
 

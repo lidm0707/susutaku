@@ -69,7 +69,8 @@ const NO_IMAGE: &str = "no-image";
 const FORBIDDEN_ROUTINE: &str = "forbidden: owner role required to manage routines";
 const NO_ROUTINE_AGENT: &str = "default";
 /// BOARD_LIST line before the routines: they are not cards.
-const ROUTINES_HEADER: &str = "routines (separate from cards — use ROUTINE_* tools with the routine id):";
+const ROUTINES_HEADER: &str =
+    "routines (separate from cards — use ROUTINE_* tools with the routine id):";
 /// Latest runs ROUTINE_SHOW prints.
 const SHOW_RUNS_MAX: i64 = 3;
 /// Output preview per run in ROUTINE_SHOW / ROUTINE_RUN results.
@@ -97,14 +98,22 @@ fn card_line(card: &task_rs::CardRow) -> String {
 }
 
 fn routine_agent_label(agent: &str) -> &str {
-    if agent.is_empty() { NO_ROUTINE_AGENT } else { agent }
+    if agent.is_empty() {
+        NO_ROUTINE_AGENT
+    } else {
+        agent
+    }
 }
 
 /// Stored agent of a routine: `default` (any case) or blank = none, so the
 /// saved default agent runs it.
 fn routine_agent_value(agent: &str) -> &str {
     let agent = agent.trim();
-    if agent.eq_ignore_ascii_case(NO_ROUTINE_AGENT) { "" } else { agent }
+    if agent.eq_ignore_ascii_case(NO_ROUTINE_AGENT) {
+        ""
+    } else {
+        agent
+    }
 }
 
 fn valid_cron(cron: &str) -> Result<String, String> {
@@ -241,7 +250,8 @@ impl BoardOps for BoardService {
                 instruction,
             } => {
                 require_owner(role)?;
-                self.create_routine(&name, &cron, &agent, &instruction).await
+                self.create_routine(&name, &cron, &agent, &instruction)
+                    .await
             }
             BoardOp::SetRoutineCron { routine_id, cron } => {
                 require_owner(role)?;
@@ -367,48 +377,11 @@ impl BoardOps for BoardService {
 
 impl BoardService {
     async fn summary(&self) -> Result<String, String> {
-        let workspaces = self
-            .store
-            .list_workspaces()
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut lines = Vec::new();
-        for ws in &workspaces {
-            for project in self
-                .store
-                .list_projects(ws.id)
-                .await
-                .map_err(|e| e.to_string())?
-            {
-                lines.push(format!(
-                    "project {} `{}` (workspace {})",
-                    project.id, project.name, ws.id
-                ));
-            }
-        }
-        for card in self.store.list(None).await.map_err(|e| e.to_string())? {
-            lines.push(card_line(&card));
-        }
-        let routines = self
-            .store
-            .list_routines()
-            .await
-            .map_err(|e| e.to_string())?;
-        if !routines.is_empty() {
-            lines.push(ROUTINES_HEADER.to_owned());
-        }
-        lines.extend(routines.iter().map(routine_line));
-        Ok(lines.join("\n"))
+        board_summary(&self.store).await
     }
 
     async fn routine(&self, routine_id: i64) -> Result<task_rs::RoutineRow, String> {
-        self.store
-            .get_routine(routine_id)
-            .await
-            .map_err(|e| e.to_string())?
-            .ok_or_else(|| {
-                format!("no such routine {routine_id} (routine ids differ from card ids — see BOARD_LIST)")
-            })
+        routine_row(&self.store, routine_id).await
     }
 
     /// A new standalone routine. Routines never link to a card.
@@ -448,7 +421,8 @@ impl BoardService {
     async fn set_routine_cron(&self, routine_id: i64, cron: &str) -> BoardResult {
         let cron = valid_cron(cron)?;
         let routine = self.routine(routine_id).await?;
-        self.write_routine(&routine, |d| d.cron = cron.clone()).await?;
+        self.write_routine(&routine, |d| d.cron = cron.clone())
+            .await?;
         self.log_routine(format!(
             "routine #{routine_id} `{}` cron set to {cron}",
             routine.name
@@ -463,7 +437,8 @@ impl BoardService {
     async fn set_routine_agent(&self, routine_id: i64, agent: &str) -> BoardResult {
         let routine = self.routine(routine_id).await?;
         let value = routine_agent_value(agent).to_owned();
-        self.write_routine(&routine, |d| d.agent = value.clone()).await?;
+        self.write_routine(&routine, |d| d.agent = value.clone())
+            .await?;
         let label = routine_agent_label(&value);
         self.log_routine(format!(
             "routine #{routine_id} `{}` agent set to {label}",
@@ -479,34 +454,7 @@ impl BoardService {
     /// The routine in full plus its latest runs — how an agent checks
     /// whether a routine works without running anything.
     async fn show_routine(&self, routine_id: i64) -> BoardResult {
-        let r = self.routine(routine_id).await?;
-        let (runs, total) = self
-            .store
-            .routine_runs_page(routine_id, SHOW_RUNS_MAX, 0)
-            .await
-            .map_err(|e| e.to_string())?;
-        let mut lines = vec![
-            routine_line(&r),
-            format!("kind: {}", r.kind.as_str()),
-            format!("output goes to: {}", routine_delivery(&r)),
-            format!("instruction: {}", r.instruction),
-        ];
-        if runs.is_empty() {
-            lines.push(NO_RUNS.to_owned());
-        } else {
-            lines.push(format!("runs: {total} total, newest first"));
-        }
-        for run in &runs {
-            lines.push(format!(
-                "- run {} at {} ({}): {}\n  output: {}",
-                run.id,
-                run.started_at,
-                run.trigger,
-                run_status(run.ok),
-                output_preview(&run.output)
-            ));
-        }
-        Ok(lines.join("\n"))
+        routine_detail(&self.store, routine_id).await
     }
 
     /// Run the routine once now, exactly as the Routines page "run" does:
@@ -519,13 +467,15 @@ impl BoardService {
             wt: self.wt.as_deref(),
             web: self.web.as_ref(),
         };
-        let (_, row) = super::routine_run::run_routine_manual(
-            &self.app, &self.store, runners, &routine, None,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
-        self.log_routine(format!("ran routine #{routine_id} `{}` from chat", routine.name))
-            .await;
+        let (_, row) =
+            super::routine_run::run_routine_manual(&self.app, &self.store, runners, &routine, None)
+                .await
+                .map_err(|e| e.to_string())?;
+        self.log_routine(format!(
+            "ran routine #{routine_id} `{}` from chat",
+            routine.name
+        ))
+        .await;
         Ok(format!(
             "routine {routine_id} `{}` ran (run {}): {}\noutput went to: {}\noutput: {}",
             routine.name,
@@ -577,6 +527,7 @@ impl BoardService {
             .remove_routine(routine_id)
             .await
             .map_err(|e| e.to_string())?;
+        super::routine_run::forget_folder(routine_id);
         crate::app::events::publish(crate::app::events::EventKind::Cron);
         self.log_routine(format!("deleted routine #{routine_id} `{}`", routine.name))
             .await;
@@ -591,6 +542,80 @@ impl BoardService {
 }
 
 /// Routines are owner-only (same rule as `/api/routines`).
+/// Projects, cards and routines with their ids (`BOARD_LIST`). Read-only:
+/// also what an unattended routine run reads the board with.
+pub async fn board_summary(store: &crate::infra::postgres::Store) -> Result<String, String> {
+    let workspaces = store.list_workspaces().await.map_err(|e| e.to_string())?;
+    let mut lines = Vec::new();
+    for ws in &workspaces {
+        for project in store
+            .list_projects(ws.id)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            lines.push(format!(
+                "project {} `{}` (workspace {})",
+                project.id, project.name, ws.id
+            ));
+        }
+    }
+    for card in store.list(None).await.map_err(|e| e.to_string())? {
+        lines.push(card_line(&card));
+    }
+    let routines = store.list_routines().await.map_err(|e| e.to_string())?;
+    if !routines.is_empty() {
+        lines.push(ROUTINES_HEADER.to_owned());
+    }
+    lines.extend(routines.iter().map(routine_line));
+    Ok(lines.join("\n"))
+}
+
+async fn routine_row(
+    store: &crate::infra::postgres::Store,
+    routine_id: i64,
+) -> Result<task_rs::RoutineRow, String> {
+    store
+        .get_routine(routine_id)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| {
+            format!(
+                "no such routine {routine_id} (routine ids differ from card ids — see BOARD_LIST)"
+            )
+        })
+}
+
+/// One routine in full: settings, instruction, latest runs (`ROUTINE_SHOW`).
+pub async fn routine_detail(store: &crate::infra::postgres::Store, routine_id: i64) -> BoardResult {
+    let r = routine_row(store, routine_id).await?;
+    let (runs, total) = store
+        .routine_runs_page(routine_id, SHOW_RUNS_MAX, 0)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut lines = vec![
+        routine_line(&r),
+        format!("kind: {}", r.kind.as_str()),
+        format!("output goes to: {}", routine_delivery(&r)),
+        format!("instruction: {}", r.instruction),
+    ];
+    if runs.is_empty() {
+        lines.push(NO_RUNS.to_owned());
+    } else {
+        lines.push(format!("runs: {total} total, newest first"));
+    }
+    for run in &runs {
+        lines.push(format!(
+            "- run {} at {} ({}): {}\n  output: {}",
+            run.id,
+            run.started_at,
+            run.trigger,
+            run_status(run.ok),
+            output_preview(&run.output)
+        ));
+    }
+    Ok(lines.join("\n"))
+}
+
 fn require_owner(role: Role) -> Result<(), String> {
     if role == Role::Owner {
         Ok(())

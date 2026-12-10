@@ -6333,6 +6333,18 @@ section:first-child > .inbox-h {
   font-size: 0.85rem;
   margin: 0.25rem 0;
 }
+.mcp-oauth {
+  display: grid;
+  gap: 0.35rem;
+  border: 1px solid #333;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin: 0.25rem 0;
+}
+.mcp-oauth legend {
+  font-size: 0.8rem;
+  padding: 0 0.25rem;
+}
 .mcp-list {
   list-style: none;
   padding: 0;

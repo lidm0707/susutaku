@@ -7,13 +7,19 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use backend::app::routine_run::{
-    CONTEXT_DISCORD_ON, CONTEXT_NO_WEB, CONTEXT_WEB, FINAL_NOW, NOTE_ROUNDS_OUT,
-    NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, WebOffer, WebTools,
-    offered_web, routine_context, run_with_tools,
+    CONTEXT_DISCORD_ON, CONTEXT_NO_WEB, CONTEXT_TOOLS, CONTEXT_WEB, CONTINUE_MAX,
+    EARLIER_RUN_CHARS, EARLIER_RUNS_HEAD, FILES_WRITTEN_HEAD, FINAL_NOW, FOLDER_LIST_HEAD,
+    INFER_MAX_TOKENS, NOTE_CALL_CUT, NOTE_CUT, NOTE_FILE_WRITTEN, NOTE_NO_BOARD, NOTE_ROUNDS_OUT,
+    NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, RunTools, WebOffer,
+    WebTools, earlier_runs_block, folder_block, folder_files, offered_web, routine_context,
+    run_loop, run_with_tools,
 };
 use backend::domain::service::permission::NOTE_NEEDS_APPROVAL;
 use backend::domain::{GenReply, GenStats, SearchResult, ToolSet};
+use backend::infra::mem_notes::MemNotes;
+use backend::port::outbound::MemNoteStore;
 use backend::port::outbound::{Fetcher, Inference, Searcher};
+use std::path::{Path, PathBuf};
 use task_rs::Permissions;
 
 const SNIPPET: &str = "BTC trades at 99,000 USD";
@@ -22,6 +28,15 @@ const URL: &str = "https://example.com/prices";
 const ANSWER: &str = "digest: BTC 99,000";
 const ALLOW_FETCH: &str = r#"{"mode":"default","allow":["Fetch"]}"#;
 const SEARCH_LINE: &str = "TOOL: SEARCH btc price today";
+const CUT: &str = "CUT:";
+const FILE_PATH: &str = "tools/monitor.rs";
+const FILE_BODY: &str = "fn main() {}";
+const FILE_BLOCK: &str = r#"<invoke name="coding"><parameter name="path">tools/monitor.rs</parameter><parameter name="code">fn main() {}</parameter></invoke>"#;
+const ESCAPE_BLOCK: &str = r#"<invoke name="coding"><parameter name="path">../outside.rs</parameter><parameter name="code">x</parameter></invoke>"#;
+const NOTE_LINE: &str = "TOOL: MEMORY own progress | round 3 done; next: check deadlines";
+const ALLOW_LOCAL: &str = r#"{"mode":"default","allow":["Coding","Memory"]}"#;
+const MCP_LINE: &str = r#"TOOL: MCP gmail.search_threads {"query": "newer_than:1d"}"#;
+const ALLOW_MCP: &str = r#"{"mode":"default","allow":["Mcp(gmail:search_threads)"]}"#;
 
 /// Replies in order (the last one repeats); every prompt is recorded.
 struct Scripted {
@@ -61,11 +76,19 @@ impl Inference for Scripted {
             1 => replies[0].clone(),
             _ => replies.pop_front().expect("scripted reply"),
         };
+        // a reply scripted as `CUT:<text>` ran into the length limit
+        let (text, decode_tokens) = match text.strip_prefix(CUT) {
+            Some(rest) => (rest.to_owned(), INFER_MAX_TOKENS),
+            None => (text, 0),
+        };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let _ = tx.send(Ok(GenReply {
             model: "fake".to_owned(),
             text,
-            stats: GenStats::default(),
+            stats: GenStats {
+                decode_tokens,
+                ..GenStats::default()
+            },
         }));
         Ok(rx)
     }
@@ -191,6 +214,47 @@ async fn other_tools_are_refused_not_run() {
     assert!(script.prompt(1).contains(NOTE_TOOL_UNAVAILABLE));
 }
 
+#[test]
+fn context_says_no_other_tools_exist() {
+    let text = routine_context(&facts(false, true));
+    assert!(text.contains(CONTEXT_TOOLS));
+    assert!(CONTEXT_TOOLS.contains("no browser and no shell"));
+}
+
+#[tokio::test]
+async fn an_mcp_call_without_an_allow_rule_is_not_run() {
+    let (script, engine) = Scripted::engine(&[MCP_LINE, ANSWER]);
+    let policy = Permissions::default();
+    let offer = WebOffer {
+        mcp: true,
+        ..WebOffer::default()
+    };
+    assert!(offer.any() && !offer.web());
+
+    let run = run_with_tools(&engine, None, &offer, &policy, "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    // unattended: an ask is fed back, never run
+    assert!(script.prompt(1).contains(NOTE_NEEDS_APPROVAL));
+}
+
+#[tokio::test]
+async fn an_allowed_mcp_call_reaches_the_mcp_port() {
+    let (script, engine) = Scripted::engine(&[MCP_LINE, ANSWER]);
+    let policy = Permissions::from_stored(Some(ALLOW_MCP));
+    let offer = WebOffer {
+        mcp: true,
+        ..WebOffer::default()
+    };
+
+    let run = run_with_tools(&engine, None, &offer, &policy, "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    // no registry is installed in this test binary: the call got past the
+    // gate and the port answered
+    assert!(script.prompt(1).contains("no MCP servers are connected"));
+}
+
 #[tokio::test]
 async fn a_run_that_never_answers_fails() {
     let (script, engine) = Scripted::engine(&[SEARCH_LINE]);
@@ -227,4 +291,199 @@ async fn text_only_run_returns_the_reply_untouched() {
     assert_eq!(run.status, RoutineRunStatus::Ok);
     assert_eq!(run.output, ANSWER);
     assert_eq!(script.calls(), 1);
+}
+
+// ── kept folder, notes, board reads, cut-off replies ──
+
+/// A fresh routine folder under the temp dir, removed on drop.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(tag: &str) -> Self {
+        let path =
+            std::env::temp_dir().join(format!("susutaku-routine-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("folder");
+        Self(path)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn local<'a>(policy: &'a Permissions, folder: Option<&'a Path>) -> RunTools<'a> {
+    RunTools {
+        web: None,
+        offer: WebOffer::default().with_local(folder.is_some(), true, &ToolSet::all(), policy),
+        policy,
+        folder,
+        store: None,
+    }
+}
+
+#[tokio::test]
+async fn a_file_is_written_to_the_folder_and_listed_under_the_answer() {
+    let folder = Folder::new("write");
+    let (script, engine) = Scripted::engine(&[FILE_BLOCK, ANSWER]);
+    let policy = Permissions::from_stored(Some(ALLOW_LOCAL));
+    let tools = local(&policy, Some(&folder.0));
+    assert!(tools.offer.files && tools.offer.memory && tools.offer.board);
+
+    let run = run_loop(&engine, &tools, "task".to_owned()).await;
+
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join(FILE_PATH)).expect("file"),
+        FILE_BODY
+    );
+    assert!(script.prompt(1).contains(NOTE_FILE_WRITTEN));
+    assert!(run.output.starts_with(ANSWER));
+    assert!(run.output.contains(FILES_WRITTEN_HEAD));
+    assert!(run.output.contains(&format!("- {FILE_PATH}")));
+    assert_eq!(folder_files(&folder.0), vec![FILE_PATH.to_owned()]);
+}
+
+#[tokio::test]
+async fn without_an_allow_rule_nothing_is_written_or_claimed() {
+    let folder = Folder::new("ask");
+    let (script, engine) = Scripted::engine(&[FILE_BLOCK, ANSWER]);
+    let policy = Permissions::default();
+    let tools = local(&policy, Some(&folder.0));
+
+    let run = run_loop(&engine, &tools, "task".to_owned()).await;
+
+    assert!(folder_files(&folder.0).is_empty());
+    assert!(script.prompt(1).contains(NOTE_NEEDS_APPROVAL));
+    assert_eq!(run.output, ANSWER, "no file list when nothing was written");
+}
+
+#[tokio::test]
+async fn a_path_outside_the_folder_is_refused() {
+    let folder = Folder::new("escape");
+    let (_, engine) = Scripted::engine(&[ESCAPE_BLOCK, ANSWER]);
+    let policy = Permissions::from_stored(Some(ALLOW_LOCAL));
+
+    let run = run_loop(&engine, &local(&policy, Some(&folder.0)), "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    assert!(
+        !folder
+            .0
+            .parent()
+            .expect("parent")
+            .join("outside.rs")
+            .exists()
+    );
+}
+
+#[tokio::test]
+async fn an_own_note_is_kept_for_the_next_run() {
+    let folder = Folder::new("note");
+    let (_, engine) = Scripted::engine(&[NOTE_LINE, ANSWER]);
+    let policy = Permissions::from_stored(Some(ALLOW_LOCAL));
+
+    let run = run_loop(&engine, &local(&policy, Some(&folder.0)), "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER, "a note is not a written file");
+    let next = MemNotes::new().prompt_context(None, Some(&folder.0));
+    assert!(next.contains("round 3 done"), "{next}");
+    assert!(
+        folder_files(&folder.0).is_empty(),
+        "notes are not listed as files"
+    );
+}
+
+#[tokio::test]
+async fn board_reads_need_a_store() {
+    let (script, engine) = Scripted::engine(&["TOOL: BOARD_LIST", ANSWER]);
+    let policy = Permissions::default();
+
+    let run = run_loop(&engine, &local(&policy, None), "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    assert!(script.prompt(1).contains(NOTE_NO_BOARD));
+    // changing the board stays unavailable
+    let (script, engine) = Scripted::engine(&["TOOL: ROUTINE_DELETE 3", ANSWER]);
+    run_loop(&engine, &local(&policy, None), "task".to_owned()).await;
+    assert!(script.prompt(1).contains(NOTE_TOOL_UNAVAILABLE));
+}
+
+#[tokio::test]
+async fn a_cut_off_answer_is_continued() {
+    let (script, engine) = Scripted::engine(&["CUT:part one, ", "part two."]);
+    let run = run_with_tools(
+        &engine,
+        None,
+        &WebOffer::default(),
+        &Permissions::default(),
+        "task".to_owned(),
+    )
+    .await;
+    assert_eq!(run.output, "part one, part two.");
+    assert_eq!(script.calls(), 2);
+    assert!(script.prompt(1).contains("part one, "));
+}
+
+#[tokio::test]
+async fn an_answer_still_cut_says_so() {
+    let (script, engine) = Scripted::engine(&["CUT:more "]);
+    let run = run_with_tools(
+        &engine,
+        None,
+        &WebOffer::default(),
+        &Permissions::default(),
+        "task".to_owned(),
+    )
+    .await;
+    assert!(run.output.ends_with(NOTE_CUT), "{}", run.output);
+    assert_eq!(script.calls(), 1 + CONTINUE_MAX);
+}
+
+#[tokio::test]
+async fn a_cut_off_tool_call_is_not_run() {
+    let (script, engine) = Scripted::engine(&["CUT:TOOL: SEARCH btc price", ANSWER]);
+    let (counting, tools) = web();
+    let policy = Permissions::default();
+    let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
+
+    let run = run_with_tools(&engine, Some(&tools), &offer, &policy, "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    assert_eq!(counting.searches.load(Ordering::SeqCst), 0);
+    assert!(script.prompt(1).contains(NOTE_CALL_CUT));
+}
+
+fn earlier(output: &str, ok: bool) -> task_rs::RoutineRunRow {
+    task_rs::RoutineRunRow {
+        id: 1,
+        routine_id: 28,
+        trigger: "cron".to_owned(),
+        started_at: "2026-12-10T13:30:00Z".to_owned(),
+        finished_at: None,
+        ok,
+        summary: String::new(),
+        output: output.to_owned(),
+    }
+}
+
+#[test]
+fn earlier_runs_and_folder_files_are_shown_to_the_next_run() {
+    assert_eq!(earlier_runs_block(&[]), "");
+    let long = "x".repeat(EARLIER_RUN_CHARS + 50);
+    let block = earlier_runs_block(&[
+        earlier("picked Superteam Earn", true),
+        earlier(&long, false),
+    ]);
+    assert!(block.starts_with(EARLIER_RUNS_HEAD));
+    assert!(block.contains("picked Superteam Earn"));
+    assert!(block.contains("2026-12-10T13:30:00Z"));
+    assert!(block.contains("failed"));
+    assert!(!block.contains(&long), "each run is clipped");
+
+    assert_eq!(folder_block(&[]), "");
+    let listed = folder_block(&[FILE_PATH.to_owned()]);
+    assert!(listed.starts_with(FOLDER_LIST_HEAD));
+    assert!(listed.contains(FILE_PATH));
 }
