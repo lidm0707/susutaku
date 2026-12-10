@@ -11,12 +11,40 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         ca-certificates \
         curl \
         git \
+        gh \
         build-essential \
         pkg-config \
         nodejs \
         npm \
-    && npm install -g @openai/codex \
+        chromium \
+        fonts-thai-tlwg \
+        fonts-noto-core \
+        fonts-noto-color-emoji \
+    && npm install -g @openai/codex playwright-core \
     && rm -rf /var/lib/apt/lists/*
+
+# Browser: `browser <chromium flags> <url>` is headless Chromium, e.g.
+# `browser --dump-dom <url>` or `browser --screenshot=shot.png <url>`.
+# The container is the sandbox, so Chromium's own one is off (it needs user
+# namespaces the nested container lacks); the profile stays out of the work
+# tree (HOME is /workspace). Lives in /usr/bin: the sandbox PATH has no
+# /usr/local/bin. Clicking / typing: a Node script with `playwright-core`
+# (NODE_PATH below) launched with BROWSER_BIN — docs/github-agent.md.
+RUN printf '%s\n' '#!/bin/sh' \
+        'exec /usr/bin/chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --user-data-dir=/tmp/browser-profile "$@"' \
+        > /usr/bin/browser \
+    && chmod 755 /usr/bin/browser
+ENV NODE_PATH=/usr/local/lib/node_modules \
+    BROWSER_BIN=/usr/bin/chromium
+
+# GitHub: `gh` reads the agent's GH_TOKEN env var, and git asks gh for the
+# credential — so `git clone/pull/push https://github.com/...` just works and
+# the token never has to appear in a URL or a command (docs/github-agent.md).
+# The empty first value drops any helper inherited from another config level.
+RUN git config --system credential.https://github.com.helper "" \
+    && git config --system --add credential.https://github.com.helper "!/usr/bin/gh auth git-credential" \
+    && git config --system credential.https://gist.github.com.helper "" \
+    && git config --system --add credential.https://gist.github.com.helper "!/usr/bin/gh auth git-credential"
 
 COPY --from=toolchain /usr/local/rustup /usr/local/rustup
 COPY --from=toolchain /usr/local/cargo /usr/local/cargo

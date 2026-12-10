@@ -42,8 +42,90 @@ pub const TEXT_SEP: &str = "\n\n";
 /// Per-skill body cap so a long skill sheet cannot eat the prompt budget.
 pub const MAX_SKILL_CHARS: usize = 6000;
 /// Sandbox runs need far more turns than chat (explore, edit several files,
-/// verify) — chat's TOOL_ROUNDS_MAX starves them.
+/// verify) — chat's TOOL_ROUNDS_MAX starves them. This is ONE leg: when it
+/// is used up the agent writes a checkpoint and the run goes on by itself.
 pub const CARD_TOOL_ROUNDS: usize = 24;
+/// Legs a run may take before it is failed as never finishing — the only
+/// stop besides "done", a cancel, an approval wait and the repeat guard.
+pub const CARD_LEGS_MAX: usize = 8;
+pub const CARD_ROUNDS_TOTAL: usize = CARD_TOOL_ROUNDS * CARD_LEGS_MAX;
+/// Asked at the end of each leg. The answer stays at the top of the
+/// transcript for the rest of the run, so pruned tool outputs cost nothing.
+pub const CHECKPOINT_PROMPT: &str = "\n\nCHECKPOINT: you have worked for a while and older steps are about to leave your context. Reply with NO tool line — only a short progress note for yourself: (1) what is DONE (file paths, branch names, URLs, ids), (2) what is LEFT, (3) the exact NEXT step. Include everything from the earlier checkpoint that still matters; it is replaced by this one. The full log stays in /context.md.";
+pub const CHECKPOINT_LABEL: &str = "PROGRESS CHECKPOINT (your own note from earlier in this run; continue from its NEXT step)";
+pub const CHECKPOINT_MAX_CHARS: usize = 3000;
+pub const CHECKPOINT_EVENT: &str = "checkpoint: ";
+/// The same call with the same result this many times in a row: the model
+/// is told once …
+pub const REPEAT_WARN: usize = 3;
+/// … and at this many the run is failed as stuck instead of burning legs.
+pub const REPEAT_MAX: usize = 6;
+pub const REPEAT_LABEL: &str = "system";
+pub const REPEAT_NOTE: &str = "you ran this exact call several times in a row with the same result. Repeating it changes nothing: do a DIFFERENT step, or if the task is done reply with the final summary (no tool line).";
+pub const NOTE_STUCK: &str = "\n\nrun ended: the agent kept repeating the same call with the same result";
+
+/// What the work loop does before a round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundKind {
+    /// Straight to the next tool round.
+    Work,
+    /// A leg just ended: take a checkpoint first.
+    Checkpoint,
+}
+
+impl RoundKind {
+    pub const fn of(round: usize) -> Self {
+        if round > 0 && round.is_multiple_of(CARD_TOOL_ROUNDS) {
+            Self::Checkpoint
+        } else {
+            Self::Work
+        }
+    }
+}
+
+/// What a repeated call means for the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepeatVerdict {
+    Fine,
+    Warn,
+    Stuck,
+}
+
+/// Counts identical (call, result) pairs in a row.
+#[derive(Debug, Default)]
+pub struct RepeatGuard {
+    last: Option<(String, String)>,
+    streak: usize,
+}
+
+impl RepeatGuard {
+    pub fn observe(&mut self, label: &str, out: &str) -> RepeatVerdict {
+        let same = self
+            .last
+            .as_ref()
+            .is_some_and(|(l, o)| l == label && o == out);
+        if same {
+            self.streak += 1;
+        } else {
+            self.last = Some((label.to_owned(), out.to_owned()));
+            self.streak = 1;
+        }
+        match self.streak {
+            REPEAT_WARN => RepeatVerdict::Warn,
+            n if n >= REPEAT_MAX => RepeatVerdict::Stuck,
+            _ => RepeatVerdict::Fine,
+        }
+    }
+}
+
+/// The checkpoint block that opens the transcript (empty before the first).
+pub fn checkpoint_block(checkpoint: &str) -> String {
+    if checkpoint.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{CHECKPOINT_LABEL}:\n{}{TEXT_SEP}", checkpoint.trim())
+    }
+}
 
 /// Fed back to the model when it offers a tool that does not parse, so the
 /// run retries with a well-formed call instead of dead-ending.
@@ -74,7 +156,7 @@ pub const NOTE_WRITE_ERR: &str = "file write failed: ";
 pub const NOTE_JOIN: &str = "manager task panicked";
 pub const DENIED_NOTE: &str =
     "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block, or the memory block";
-pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do the task with real commands and files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nWhen done, reply with a final text summary (no tool line); it is posted to the card together with the terminal output.\n";
+pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do the task with real commands and files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nKeep working until the task is really finished and checked — you have plenty of steps and nobody is there to answer questions, so never stop to ask or to report partial progress. When done, reply with a final text summary (no tool line); it is posted to the card together with the terminal output.\n";
 /// Appended to the work prompt so the model never burns rounds on downloads
 /// that cannot work (or knows they can).
 pub const NETWORK_OFF: &str = "NETWORK: this sandbox has NO internet access (the agent's permission rules do not allow `Network`). Do not try to download packages or fetch URLs; work with what is in the work tree.\n";
@@ -837,26 +919,47 @@ async fn execute_work(
     let mut final_text = String::new();
     let mut no_tool_replies = 0usize;
     let mut ran_out = true;
+    let mut stuck = false;
+    let mut checkpoint = String::new();
+    let mut repeats = RepeatGuard::default();
     if let Some(c) = ctx.context.filter(|c| !c.trim().is_empty()) {
         append_tool(&mut transcript, CONTEXT_LABEL, c);
     }
     if let Some(prev) = previous.as_deref() {
         append_tool(&mut transcript, SESSION_CONTEXT_LABEL, prev);
     }
-    for round in 0..CARD_TOOL_ROUNDS {
+    for round in 0..CARD_ROUNDS_TOTAL {
         if ctx.cancel.is_cancelled() {
             ran_out = false;
             break;
         }
         let memory = card_memory(card.project_id, &work_tree).await;
-        let prompt = work_prompt(
-            &cfg,
-            card,
-            &transcript.render(),
-            &skills,
-            run.network,
-            &memory,
-        );
+        let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
+        if RoundKind::of(round) == RoundKind::Checkpoint {
+            // A failed or tool-shaped answer keeps the earlier checkpoint.
+            let mut ask = work_prompt(&cfg, card, &seen, &skills, run.network, &memory);
+            ask.push_str(CHECKPOINT_PROMPT);
+            if let Ok(note) =
+                submit_retry(app, card.id, engine, engines, &cfg, ask, WORK_MAX_TOKENS).await
+                && ToolCall::parse(&note).is_none()
+                && !note.trim().is_empty()
+            {
+                checkpoint = truncate(note.trim(), CHECKPOINT_MAX_CHARS);
+                log_event(
+                    app,
+                    card.id,
+                    RUN_EVENT_NOTE,
+                    &format!("{CHECKPOINT_EVENT}{checkpoint}"),
+                )
+                .await;
+            }
+            if ctx.cancel.is_cancelled() {
+                ran_out = false;
+                break;
+            }
+        }
+        let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
+        let prompt = work_prompt(&cfg, card, &seen, &skills, run.network, &memory);
         let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
             .await
         {
@@ -908,6 +1011,15 @@ async fn execute_work(
                 log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
                 log_event(app, card.id, RUN_EVENT_OUT, &out).await;
                 report_progress(app, card.id, round, &label, &out).await;
+                match repeats.observe(&label, &out) {
+                    RepeatVerdict::Fine => {}
+                    RepeatVerdict::Warn => append_tool(&mut transcript, REPEAT_LABEL, REPEAT_NOTE),
+                    RepeatVerdict::Stuck => {
+                        stuck = true;
+                        ran_out = false;
+                        break;
+                    }
+                }
             }
             WorkStep::Retry => {
                 let note = retry_note(&reply);
@@ -922,13 +1034,15 @@ async fn execute_work(
     if cancelled {
         return fail(&agent, NOTE_RUN_CANCELLED);
     }
-    if ran_out {
-        // Out of rounds means the agent never declared itself done: a failed
-        // run, with the transcript tail as evidence of where it got stuck.
+    if ran_out || stuck {
+        // Out of rounds (every leg used) or looping on one call: the agent
+        // never declared itself done — a failed run, with the transcript
+        // tail as evidence of where it got stuck.
+        let why = if stuck { NOTE_STUCK } else { NOTE_ROUNDS_OUT };
         return fail(
             &agent,
             &format!(
-                "{NOTE_ROUNDS_OUT}{NOTE_EVIDENCE}{}{NOTE_TRANSCRIPT}{}",
+                "{why}{NOTE_EVIDENCE}{}{NOTE_TRANSCRIPT}{}",
                 truncate(&final_text, TRANSCRIPT_TAIL_MAX),
                 tail(&transcript.render(), TRANSCRIPT_TAIL_MAX)
             ),
@@ -954,7 +1068,7 @@ async fn report_progress(
 ) {
     let progress = serde_json::json!({
         "round": round + 1,
-        "rounds": CARD_TOOL_ROUNDS,
+        "rounds": CARD_ROUNDS_TOTAL,
         "last_tool": last_tool,
         "last_output": truncate(last_output, OUTPUT_PREVIEW_MAX),
         "updated_at": now_iso(),
