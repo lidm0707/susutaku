@@ -111,7 +111,7 @@ pub fn validate_env_name(name: &str) -> Result<(), AgentEnvError> {
     Ok(())
 }
 
-fn validate_env_value(name: &str, value: &str) -> Result<(), AgentEnvError> {
+pub(crate) fn validate_env_value(name: &str, value: &str) -> Result<(), AgentEnvError> {
     if value.len() > ENV_VALUE_MAX_LEN {
         return Err(AgentEnvError::ValueTooLong(name.to_owned()));
     }
@@ -138,6 +138,11 @@ impl AgentEnv {
                 .filter(|v| validate_env_name(&v.name).is_ok())
                 .collect(),
         }
+    }
+
+    /// Built from vars already validated by the caller.
+    pub(crate) fn from_vars(vars: Vec<AgentEnvVar>) -> Self {
+        Self { vars }
     }
 
     pub fn to_json(&self) -> String {

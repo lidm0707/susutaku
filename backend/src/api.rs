@@ -452,6 +452,13 @@ fn task_router(state: TaskStore) -> Router {
             put(update_agent_cfg).delete(remove_agent_cfg),
         )
         .route("/api/agents/{id}/env", get(agent_env).put(set_agent_env))
+        .route("/api/agents/{id}/github", delete(disconnect_agent_github))
+        .route("/api/agents/{id}/github/connect", post(connect_agent_github))
+        .route("/api/agents/{id}/github/poll", post(poll_agent_github))
+        .route(
+            "/api/settings/github",
+            get(get_github_app).put(put_github_app),
+        )
         .route("/api/skills", get(list_skills).post(create_skill))
         .route("/api/skills/{id}", put(update_skill).delete(remove_skill))
         .route(
@@ -3708,6 +3715,219 @@ async fn set_agent_env(
     Ok(Json(AgentEnvReply::from(&env)))
 }
 
+
+// ── GitHub sign-in for an agent (OAuth device flow, docs/github-agent.md) ──
+
+const GITHUB_NOT_SET_UP: &str = "GitHub sign-in is not set up: the owner adds a GitHub OAuth App client id (with Device Flow enabled) in Settings → github";
+
+#[derive(Serialize, Deserialize, utoipa::ToSchema)]
+struct GithubAppView {
+    /// The OAuth App's client id; empty = not set up.
+    client_id: String,
+}
+
+async fn get_github_app(_user: AuthUser) -> Json<GithubAppView> {
+    Json(GithubAppView {
+        client_id: crate::infra::settings::github::client_id().unwrap_or_default(),
+    })
+}
+
+async fn put_github_app(
+    user: AuthUser,
+    Json(req): Json<GithubAppView>,
+) -> Result<Json<GithubAppView>, ApiError> {
+    require_owner(&user)?;
+    let app = crate::infra::settings::github::GithubApp {
+        client_id: req.client_id,
+    };
+    crate::infra::settings::github::save(&app).map_err(ApiError::bad_request)?;
+    Ok(Json(GithubAppView {
+        client_id: crate::infra::settings::github::client_id().unwrap_or_default(),
+    }))
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct GithubConnectReply {
+    flow_id: String,
+    /// The code the user types on `verification_uri`.
+    user_code: String,
+    verification_uri: String,
+    /// Seconds between polls.
+    interval: u64,
+    expires_in: u64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/agents/{id}/github/connect",
+    responses((status = 200, body = GithubConnectReply), (status = 400, body = str), (status = 404, body = str))
+)]
+async fn connect_agent_github(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+) -> Result<Json<GithubConnectReply>, ApiError> {
+    require_edit(&user)?;
+    agent_cfg_by_id(&state, id).await?;
+    let client_id = crate::infra::settings::github::client_id()
+        .ok_or_else(|| ApiError::bad_request(GITHUB_NOT_SET_UP))?;
+    let started = tokio::task::spawn_blocking(move || {
+        crate::infra::github_device::start(&client_id, id)
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?
+    .map_err(|e| ApiError(e, StatusCode::BAD_GATEWAY))?;
+    Ok(Json(GithubConnectReply {
+        flow_id: started.flow_id,
+        user_code: started.user_code,
+        verification_uri: started.verification_uri,
+        interval: started.interval,
+        expires_in: started.expires_in,
+    }))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct GithubPollRequest {
+    flow_id: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum GithubPollStatus {
+    Pending,
+    Connected,
+    Denied,
+    Expired,
+    Failed,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct GithubPollReply {
+    status: GithubPollStatus,
+    /// Seconds to wait before the next poll (while pending).
+    interval: u64,
+    /// The connected account's login.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    login: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl GithubPollReply {
+    fn of(status: GithubPollStatus, interval: u64) -> Self {
+        Self {
+            status,
+            interval,
+            login: None,
+            error: None,
+        }
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/agents/{id}/github/poll",
+    request_body = GithubPollRequest,
+    responses((status = 200, body = GithubPollReply), (status = 404, body = str))
+)]
+async fn poll_agent_github(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+    Json(req): Json<GithubPollRequest>,
+) -> Result<Json<GithubPollReply>, ApiError> {
+    require_edit(&user)?;
+    let row = agent_cfg_by_id(&state, id).await?;
+    let flow_id = req.flow_id;
+    let polled = tokio::task::spawn_blocking(move || {
+        let (outcome, interval) = crate::infra::github_device::poll(&flow_id, id)?;
+        let who = match &outcome {
+            task_rs::DevicePoll::Token(token) => Some(crate::infra::github_device::identity(token)?),
+            _ => None,
+        };
+        Ok::<_, String>((outcome, interval, who))
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    let (outcome, interval, who) = match polled {
+        Ok(p) => p,
+        Err(e) => {
+            return Ok(Json(GithubPollReply {
+                error: Some(e),
+                ..GithubPollReply::of(GithubPollStatus::Failed, 0)
+            }));
+        }
+    };
+    let reply = match (outcome, who) {
+        (task_rs::DevicePoll::Token(token), Some(who)) => {
+            let env = row
+                .env()
+                .upserted(who.env_vars(&token))
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            state
+                .app
+                .agents
+                .set_env(id, env.to_json())
+                .await
+                .map_err(cfg_err)?;
+            record_activity(
+                &state.store,
+                "agent_github",
+                format!("{} connected to GitHub as {}", row.name, who.login),
+            )
+            .await;
+            GithubPollReply {
+                login: Some(who.login),
+                ..GithubPollReply::of(GithubPollStatus::Connected, 0)
+            }
+        }
+        (task_rs::DevicePoll::Pending | task_rs::DevicePoll::SlowDown, _) => {
+            GithubPollReply::of(GithubPollStatus::Pending, interval)
+        }
+        (task_rs::DevicePoll::Denied, _) => GithubPollReply::of(GithubPollStatus::Denied, 0),
+        (task_rs::DevicePoll::Expired, _) => GithubPollReply::of(GithubPollStatus::Expired, 0),
+        (task_rs::DevicePoll::Failed(e), _) => GithubPollReply {
+            error: Some(e),
+            ..GithubPollReply::of(GithubPollStatus::Failed, 0)
+        },
+        (task_rs::DevicePoll::Token(_), None) => GithubPollReply {
+            error: Some("signed in, but the account could not be read".to_owned()),
+            ..GithubPollReply::of(GithubPollStatus::Failed, 0)
+        },
+    };
+    Ok(Json(reply))
+}
+
+/// Remove the GitHub token and git identity from the agent's env. The
+/// token stays valid on GitHub until revoked there (account → Settings →
+/// Applications → Authorized OAuth Apps).
+#[utoipa::path(
+    delete,
+    path = "/api/agents/{id}/github",
+    responses((status = 200, body = AgentEnvReply), (status = 404, body = str))
+)]
+async fn disconnect_agent_github(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+) -> Result<Json<AgentEnvReply>, ApiError> {
+    require_edit(&user)?;
+    let row = agent_cfg_by_id(&state, id).await?;
+    let env = row.env().without_github();
+    state
+        .app
+        .agents
+        .set_env(id, env.to_json())
+        .await
+        .map_err(cfg_err)?;
+    record_activity(
+        &state.store,
+        "agent_github",
+        format!("{} disconnected from GitHub", row.name),
+    )
+    .await;
+    Ok(Json(AgentEnvReply::from(&env)))
+}
 #[utoipa::path(delete, path = "/api/agents/{id}", responses((status = 200, body = str), (status = 404, body = str)))]
 async fn remove_agent_cfg(
     State(state): State<TaskStore>,

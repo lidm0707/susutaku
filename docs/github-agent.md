@@ -36,7 +36,27 @@ const { chromium } = require("playwright-core");
 })();
 ```
 
-## Setup (owner, once per agent)
+## Connect from the UI (device flow)
+
+Agent settings → environment → **connect GitHub**. The backend asks GitHub
+for a short code; open the link it shows, signed in as the **agent's**
+account, and type the code. The agent then holds `GH_TOKEN` (secret) and
+`GIT_AUTHOR_*` / `GIT_COMMITTER_*` (its name and primary email, else its
+noreply address). **disconnect** removes those vars; the token stays valid
+on GitHub until revoked there (Settings → Applications → Authorized OAuth
+Apps). Scopes: `repo workflow gist read:user user:email`.
+
+Once, the owner registers a GitHub OAuth App (Developer settings → OAuth
+Apps; any homepage/callback URL, tick **Enable Device Flow**) and pastes its
+client id in the same place — saved in `setting.json` `github.client_id`
+(`SUSUTAKU_GITHUB_CLIENT_ID` when unset). No client secret is needed.
+API: `GET/PUT /api/settings/github` (PUT owner only),
+`POST /api/agents/{id}/github/connect`, `POST /api/agents/{id}/github/poll`
+`{flow_id}`, `DELETE /api/agents/{id}/github` (editor+).
+
+Then still press the **github** permission preset (step 3 below).
+
+## Setup by hand (owner, once per agent)
 
 1. **Token.** Sign in to GitHub as the agent's account → Settings → Developer
    settings → Personal access tokens → classic. Scopes for full control of
