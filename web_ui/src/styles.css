@@ -6997,3 +6997,19 @@ section:first-child > .inbox-h {
   border-radius: 8px;
   color: #e6e6ea;
 }
+
+/* agent GitHub sign-in (device flow) */
+.agent-github {
+  margin-bottom: 0.6rem;
+}
+
+.agent-github .form-row {
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.gh-user-code {
+  font-size: 1.05rem;
+  letter-spacing: 0.12em;
+  padding: 0.1rem 0.4rem;
+}

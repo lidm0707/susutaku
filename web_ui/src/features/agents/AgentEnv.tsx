@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { fetch_agent_env, save_agent_env, type AgentEnvVar } from "../../lib.js";
+import { AgentGithub } from "./AgentGithub.js";
 
 /// A row being edited. `stored` = the variable already exists on the
 /// server, so an untouched secret can be kept without retyping it.
@@ -19,6 +20,8 @@ export function AgentEnvEditor({ agentId }: { agentId: number }) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [dirty, setDirty] = useState(false);
+  const [stored, setStored] = useState<AgentEnvVar[]>([]);
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -26,12 +29,16 @@ export function AgentEnvEditor({ agentId }: { agentId: number }) {
     setError("");
     setDirty(false);
     fetch_agent_env(agentId)
-      .then((vars) => live && setRows(vars.map(to_row)))
+      .then((vars) => {
+        if (!live) return;
+        setStored(vars);
+        setRows(vars.map(to_row));
+      })
       .catch((err: unknown) => live && setError(err instanceof Error ? err.message : String(err)));
     return () => {
       live = false;
     };
-  }, [agentId]);
+  }, [agentId, reload]);
 
   function patch(i: number, change: Partial<Row>) {
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...change } : r)));
@@ -54,6 +61,7 @@ export function AgentEnvEditor({ agentId }: { agentId: number }) {
             secret: r.secret,
           }))
       );
+      setStored(next);
       setRows(next.map(to_row));
       setDirty(false);
       setStatus("env saved");
@@ -64,6 +72,7 @@ export function AgentEnvEditor({ agentId }: { agentId: number }) {
 
   return (
     <section className="agent-env" aria-label="environment variables">
+      <AgentGithub agentId={agentId} vars={stored} on_env={() => setReload((n) => n + 1)} />
       <p className="agent-tool-hint">
         set for every command in this agent's sandbox — secret values are write-only
       </p>

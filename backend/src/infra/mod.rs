@@ -10,6 +10,7 @@ pub mod codex;
 
 pub mod manager_run;
 pub mod mcp;
+pub mod github_device;
 pub mod mcp_oauth;
 pub mod mem_notes;
 pub mod model_client;

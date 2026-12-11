@@ -2013,6 +2013,63 @@ export async function fetch_agent_env(agent_id: number): Promise<AgentEnvVar[]> 
   return body.vars as AgentEnvVar[];
 }
 
+/// GitHub OAuth App used for agent sign-in (`client_id` empty = not set up).
+export async function fetch_github_app(): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/settings/github`);
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return ((await res.json()).client_id as string) ?? "";
+}
+
+/// Owner only: save the OAuth App client id (blank clears it).
+export async function save_github_app(client_id: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/api/settings/github`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ client_id }),
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return ((await res.json()).client_id as string) ?? "";
+}
+
+export interface GithubConnect {
+  flow_id: string;
+  user_code: string;
+  verification_uri: string;
+  interval: number;
+  expires_in: number;
+}
+
+export interface GithubPoll {
+  status: "pending" | "connected" | "denied" | "expired" | "failed";
+  interval: number;
+  login?: string;
+  error?: string;
+}
+
+/// Start a device-flow sign-in for the agent's own GitHub account.
+export async function connect_agent_github(agent_id: number): Promise<GithubConnect> {
+  const res = await fetch(`${API_BASE}/api/agents/${agent_id}/github/connect`, { method: "POST" });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return (await res.json()) as GithubConnect;
+}
+
+export async function poll_agent_github(agent_id: number, flow_id: string): Promise<GithubPoll> {
+  const res = await fetch(`${API_BASE}/api/agents/${agent_id}/github/poll`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ flow_id }),
+  });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return (await res.json()) as GithubPoll;
+}
+
+/// Remove GH_TOKEN + git identity from the agent's env.
+export async function disconnect_agent_github(agent_id: number): Promise<AgentEnvVar[]> {
+  const res = await fetch(`${API_BASE}/api/agents/${agent_id}/github`, { method: "DELETE" });
+  if (!res.ok) throw new ApiError(res.status, await res.text());
+  return (await res.json()).vars as AgentEnvVar[];
+}
+
 /// Replaces the agent's whole env list (variables left out are removed).
 export async function save_agent_env(
   agent_id: number,
