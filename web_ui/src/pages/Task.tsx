@@ -476,7 +476,10 @@ export default function Task() {
                 tools.push(`${ev.tool}: ${ev.summary || ev.input}`);
               }
             },
-            run_id
+            run_id,
+            detail.project_id ?? undefined,
+            // grounds the turn on this card (TASK CONTEXT: title, description, comments)
+            detail.id
           );
           const out = String(reply.reply || streamed).trim();
           if (out || tools.length) {

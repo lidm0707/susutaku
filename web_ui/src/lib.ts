@@ -842,7 +842,8 @@ export async function chat_zai_stream(
   image: string | undefined,
   on_event: (ev: ChatStreamEvent) => void,
   run_id?: string,
-  project_id?: number
+  project_id?: number,
+  card_id?: number
 ): Promise<ChatReply> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = get_token();
@@ -850,7 +851,7 @@ export async function chat_zai_stream(
   const res = await fetch(`${API_BASE}/api/chat/zai/stream`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ message, model: model || undefined, system, agent, thread_id, image, run_id, project_id }),
+    body: JSON.stringify({ message, model: model || undefined, system, agent, thread_id, image, run_id, project_id, card_id }),
   });
   if (!res.ok || !res.body) throw new ApiError(res.status, await res.text());
   const reader = res.body.getReader();
