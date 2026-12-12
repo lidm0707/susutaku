@@ -201,9 +201,13 @@ type PromptModalProps = {
   placeholder: string;
   on_close: () => void;
   on_submit: (value: string) => void;
+  /// Text the input starts with (rename); empty for a new name.
+  initial?: string;
+  /// Label of the submit button; "create" when left out.
+  submit_label?: string;
 };
 
-export function PromptModal({ open, title, placeholder, on_close, on_submit }: PromptModalProps) {
+export function PromptModal({ open, title, placeholder, on_close, on_submit, initial = "", submit_label = "create" }: PromptModalProps) {
   const value = useRef("");
   return (
     <Modal open={open} title={title} on_close={on_close}>
@@ -218,10 +222,11 @@ export function PromptModal({ open, title, placeholder, on_close, on_submit }: P
       >
         <input
           autoFocus
+          defaultValue={initial}
           placeholder={placeholder}
           onChange={(e) => (value.current = e.target.value)}
         />
-        <button type="submit">create</button>
+        <button type="submit">{submit_label}</button>
       </form>
     </Modal>
   );

@@ -14,6 +14,7 @@ import {
   MessageSquareText,
   Paperclip,
   Gauge,
+  Folder,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
@@ -45,6 +46,7 @@ const ITEMS = [
   { to: "/routines", title: "routines", Icon: CalendarClock },
   { to: "/agents", title: "agents", Icon: Bot },
   { to: "/artifacts", title: "artifacts", Icon: Sparkles },
+  { to: "/files", title: "files", Icon: Folder },
   { to: "/settings", title: "settings", Icon: Settings },
 ];
 

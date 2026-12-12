@@ -435,6 +435,16 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/artifacts", get(list_artifacts))
         .route("/api/artifacts/{id}", delete(delete_artifact))
         .route("/api/artifacts/{id}/raw", get(artifact_raw))
+        .route(
+            "/api/files",
+            get(list_files).patch(rename_file).delete(delete_file),
+        )
+        .route("/api/files/raw", get(file_raw))
+        .route("/api/files/dir", post(create_file_dir))
+        .route(
+            "/api/files/content",
+            post(upload_file).layer(DefaultBodyLimit::max(crate::infra::files::FILE_MAX_BYTES)),
+        )
         .route("/api/notifications", get(list_notifications))
         .route("/api/notifications/read-all", post(read_all_notifications))
         .route("/api/notifications/{id}/read", post(read_notification))
@@ -4427,6 +4437,175 @@ async fn delete_artifact(
     Ok("ok")
 }
 
+// ---- Files: the workspace directory the backend runs in (see `infra::files`) ----
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct FileListDto {
+    /// Absolute path of the managed root, as the OS and the IDE show it.
+    root: String,
+    /// Folder the listing is of, relative to the root ("" = root).
+    path: String,
+    entries: Vec<crate::infra::files::FileEntry>,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct FileRenameDto {
+    from: String,
+    to: String,
+}
+
+#[derive(Deserialize)]
+struct FilesQuery {
+    path: Option<String>,
+}
+
+fn file_err(e: crate::infra::files::FileError) -> ApiError {
+    use crate::infra::files::FileError as E;
+    match e {
+        E::NotFound => ApiError::not_found(ApiError::NOT_FOUND_MSG),
+        E::Invalid(_) | E::TooLarge => ApiError::bad_request(e.to_string()),
+        // The OS text can hold paths: it goes to the log, not the client.
+        E::Io(_) => {
+            tracing::error!(error = %e, "file operation failed");
+            ApiError::internal("file operation failed")
+        }
+    }
+}
+
+fn file_root() -> std::path::PathBuf {
+    crate::infra::files::root()
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/files",
+    params(("path" = Option<String>, Query, description = "folder relative to the root; omitted = root")),
+    responses((status = 200, body = FileListDto), (status = 400, body = str), (status = 403, body = str), (status = 404, body = str))
+)]
+async fn list_files(
+    _user: AuthUser,
+    Query(q): Query<FilesQuery>,
+) -> Result<Json<FileListDto>, ApiError> {
+    let rel = q.path.unwrap_or_default();
+    let entries = crate::infra::files::list(&file_root(), &rel).map_err(file_err)?;
+    Ok(Json(FileListDto {
+        root: crate::infra::files::root_display(),
+        path: rel,
+        entries,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/files/raw",
+    params(("path" = String, Query, description = "file relative to the root")),
+    responses((status = 200, body = Vec<u8>), (status = 400, body = str), (status = 404, body = str))
+)]
+async fn file_raw(Query(q): Query<FilesQuery>, _user: AuthUser) -> Result<Response, ApiError> {
+    let (name, data) =
+        crate::infra::files::read(&file_root(), &q.path.unwrap_or_default()).map_err(file_err)?;
+    Ok((
+        [
+            (
+                http::header::CONTENT_TYPE,
+                attachment_mime(&name).to_owned(),
+            ),
+            (http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+            (
+                http::header::CONTENT_SECURITY_POLICY,
+                ARTIFACT_HTML_CSP.to_owned(),
+            ),
+        ],
+        data,
+    )
+        .into_response())
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/files/dir",
+    params(("path" = String, Query, description = "new folder, relative to the root")),
+    responses((status = 200, body = str), (status = 400, body = str), (status = 403, body = str))
+)]
+async fn create_file_dir(
+    user: AuthUser,
+    Query(q): Query<FilesQuery>,
+) -> Result<&'static str, ApiError> {
+    require_edit(&user)?;
+    let rel = q.path.unwrap_or_default();
+    crate::infra::files::create_dir(&file_root(), &rel).map_err(file_err)?;
+    Ok("ok")
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/files/content",
+    params(("path" = String, Query, description = "folder that receives the file")),
+    responses((status = 200, body = str), (status = 400, body = str), (status = 403, body = str))
+)]
+async fn upload_file(
+    user: AuthUser,
+    Query(q): Query<FilesQuery>,
+    mut form: Multipart,
+) -> Result<&'static str, ApiError> {
+    require_edit(&user)?;
+    let dir = q.path.unwrap_or_default();
+    while let Some(field) = form
+        .next_field()
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+    {
+        if field.name() != Some(ATTACHMENT_FIELD) {
+            continue;
+        }
+        let name = field
+            .file_name()
+            .unwrap_or(ATTACHMENT_DEFAULT_NAME)
+            .to_owned();
+        let data = field
+            .bytes()
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?;
+        let rel = if dir.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{dir}/{name}")
+        };
+        crate::infra::files::write(&file_root(), &rel, &data).map_err(file_err)?;
+    }
+    Ok("ok")
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/files",
+    request_body = FileRenameDto,
+    responses((status = 200, body = str), (status = 400, body = str), (status = 403, body = str), (status = 404, body = str))
+)]
+async fn rename_file(
+    user: AuthUser,
+    Json(req): Json<FileRenameDto>,
+) -> Result<&'static str, ApiError> {
+    require_edit(&user)?;
+    crate::infra::files::rename(&file_root(), &req.from, &req.to).map_err(file_err)?;
+    Ok("ok")
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/files",
+    params(("path" = String, Query, description = "file or folder relative to the root")),
+    responses((status = 200, body = str), (status = 400, body = str), (status = 403, body = str), (status = 404, body = str))
+)]
+async fn delete_file(
+    user: AuthUser,
+    Query(q): Query<FilesQuery>,
+) -> Result<&'static str, ApiError> {
+    require_edit(&user)?;
+    crate::infra::files::remove(&file_root(), &q.path.unwrap_or_default()).map_err(file_err)?;
+    Ok("ok")
+}
+
 // ---- Routines: recurring automation, separate from tasks (owner-handled) ----
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -5560,6 +5739,12 @@ struct StoredOutcome {
         list_artifacts,
         artifact_raw,
         delete_artifact,
+        list_files,
+        file_raw,
+        create_file_dir,
+        upload_file,
+        rename_file,
+        delete_file,
         get_alert_settings,
         set_alert_settings,
         get_local_endpoint,

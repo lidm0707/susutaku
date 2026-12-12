@@ -11,6 +11,7 @@ import Sandbox from "./pages/Sandbox.jsx";
 import Attachments from "./pages/Attachments.jsx";
 import Routines from "./pages/Routines.tsx";
 import Artifacts from "./pages/Artifacts.tsx";
+import Files from "./pages/Files.tsx";
 import { get_token, set_query_param } from "./lib.js";
 import { Toaster } from "./ui/Toast.jsx";
 import SideNav from "./components/SideNav.tsx";
@@ -52,6 +53,7 @@ function App() {
         <Route path="/attachments" element={<RequireAuth><Attachments /></RequireAuth>} />
         <Route path="/agents" element={<RequireAuth><AgentSettings /></RequireAuth>} />
         <Route path="/artifacts" element={<RequireAuth><Artifacts /></RequireAuth>} />
+        <Route path="/files" element={<RequireAuth><Files /></RequireAuth>} />
 
         <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />
         <Route path="/sandbox" element={<RequireAuth><Sandbox /></RequireAuth>} />
