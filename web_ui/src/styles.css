@@ -7022,3 +7022,88 @@ section:first-child > .inbox-h {
   letter-spacing: 0.12em;
   padding: 0.1rem 0.4rem;
 }
+
+/* workspace file manager */
+.files-crumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  font-size: 0.82rem;
+  color: #888;
+}
+
+.files-crumbs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  padding: 0.15rem 0.35rem;
+  color: #c8c8d0;
+  cursor: pointer;
+}
+
+.files-crumbs button:hover,
+.files-crumbs button[aria-current="page"] {
+  background: #26262e;
+  color: #e6e6ea;
+}
+
+.files-crumbs .files-up {
+  margin-left: 0.4rem;
+  border: 1px solid #444;
+}
+
+.files-table .files-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  background: transparent;
+  border: 0;
+  padding: 0.1rem 0;
+  color: #e6e6ea;
+  cursor: pointer;
+}
+
+.files-table .files-name:hover {
+  text-decoration: underline;
+}
+
+.files-preview {
+  margin: 0;
+  padding: 0.6rem 0.7rem;
+  max-height: 70vh;
+  overflow: auto;
+  background: #1a1a22;
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  color: #e6e6ea;
+  white-space: pre;
+  font-size: 0.78rem;
+}
+
+/* rows need their own surface: the page art sits behind the table */
+.files-table {
+  background: rgba(22, 22, 27, 0.85);
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+}
+
+.files-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.files-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.files-page .files-crumbs {
+  margin-top: 0.6rem;
+}

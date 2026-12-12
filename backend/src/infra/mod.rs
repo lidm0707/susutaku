@@ -7,6 +7,7 @@ pub mod screenshot;
 pub mod claude;
 pub mod client;
 pub mod codex;
+pub mod files;
 
 pub mod manager_run;
 pub mod mcp;

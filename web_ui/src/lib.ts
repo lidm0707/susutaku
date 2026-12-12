@@ -1983,6 +1983,66 @@ export async function delete_artifact(id: number): Promise<void> {
   await api(`/api/artifacts/${id}`, { method: "DELETE" });
 }
 
+// ── Files: the workspace directory the backend runs in (same tree as OS + IDE) ──
+
+export interface FileEntry {
+  name: string;
+  dir: boolean;
+  size: number;
+  /// RFC 3339, null when the OS gives no modified time.
+  modified: string | null;
+}
+
+export interface FileListing {
+  /// Absolute path of the managed root.
+  root: string;
+  /// Folder the listing is of ("" = root).
+  path: string;
+  entries: FileEntry[];
+}
+
+/// Extensions the UI shows as text instead of opening the raw bytes.
+const FILE_TEXT_EXT_RE = /\.(txt|md|json|toml|ya?ml|rs|tsx?|jsx?|py|sh|html?|css|csv|xml)$/i;
+
+export function file_is_text(name: string): boolean {
+  return FILE_TEXT_EXT_RE.test(name);
+}
+
+export async function fetch_files(path = ""): Promise<FileListing> {
+  const qs = path ? `?${new URLSearchParams({ path })}` : "";
+  return (await api(`/api/files${qs}`)).json();
+}
+
+export async function fetch_file_blob(path: string): Promise<Blob> {
+  const qs = new URLSearchParams({ path });
+  return (await api(`/api/files/raw?${qs}`, {}, true)).blob();
+}
+
+export async function create_folder(path: string): Promise<void> {
+  const qs = new URLSearchParams({ path });
+  await api(`/api/files/dir?${qs}`, { method: "POST" });
+}
+
+export async function upload_file(dir: string, file: File): Promise<void> {
+  const body = new FormData();
+  body.append("file", file);
+  const qs = dir ? `?${new URLSearchParams({ path: dir })}` : "";
+  await api(`/api/files/content${qs}`, { method: "POST", body });
+}
+
+export async function rename_file(from: string, to: string): Promise<void> {
+  await api("/api/files", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to }),
+  });
+}
+
+export async function delete_file(path: string): Promise<void> {
+  const qs = new URLSearchParams({ path });
+  await api(`/api/files?${qs}`, { method: "DELETE" });
+}
+
 const HTML_EXT_RE = /\.html?$/i;
 const VIDEO_EXT_RE = /\.(mp4|m4v|webm)$/i;
 
