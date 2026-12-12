@@ -1065,6 +1065,20 @@ export async function sweep_sandboxes(): Promise<{ removed: number }> {
   return res.json();
 }
 
+export type JailResetReply = {
+  agent: string;
+  finished: number;
+  profile_removed: boolean;
+};
+
+/** Tears down every sandbox of an agent and deletes its browser profile
+ *  (cookies, logins). The next run starts from a clean jail. */
+export async function reset_agent_jail(agent: string): Promise<JailResetReply> {
+  return (
+    await api(`/api/manager/agents/${encodeURIComponent(agent)}/reset`, { method: "POST" })
+  ).json();
+}
+
 export interface SandboxLogEntry {
   role: string;
   content: string;

@@ -6949,6 +6949,15 @@ section:first-child > .inbox-h {
   font-size: 0.9rem;
   margin: 0;
 }
+.jail-reset {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0 1rem 0.75rem;
+}
+.jail-reset input {
+  flex: 0 1 14rem;
+}
 .session-context-md {
   white-space: pre-wrap;
   word-break: break-word;

@@ -101,6 +101,14 @@ mock-model:
 sandbox-image:
 	podman build -f docker/sandbox/Containerfile -t localhost/susutaku-sandbox:latest .
 
+## browser-login: sign in by hand for one agent, inside its own browser profile.
+##   make browser-login AGENT=<name>  (needs make sandbox-image; agent idle)
+browser-login:
+	@test -n "$(AGENT)" || { echo "usage: make browser-login AGENT=<name>"; exit 1; }
+	podman run --rm --name susutaku-browser-login -p 127.0.0.1:6080:6080 \
+		-v "susutaku-browser-$(shell printf '%s' '$(AGENT)' | tr -c 'A-Za-z0-9_-' '_'):/browser-profile" \
+		localhost/susutaku-sandbox:latest browser-login
+
 # --- containerized stacks ------------------------------------------------
 
 ## e2e: full stack in docker (pg + mock-model + backend + web + playwright)

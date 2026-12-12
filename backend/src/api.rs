@@ -39,8 +39,8 @@ use crate::infra::zai::chat::{STREAM_EVENT_CAPACITY, StreamEvent, ZaiEngine};
 use crate::infra::zai::settings::{SettingsState, ZaiSettings};
 use crate::port::inbound::ChatHandling;
 use crate::port::outbound::{
-    AgentConfigRepo, AgentRun, BoardOps, Fetcher, Inference, ModelEndpoint,
-    ModelEngines, ModelSwitch, Runner, Searcher, ThreadEnvs,
+    AgentConfigRepo, AgentRun, BoardOps, Fetcher, Inference, ModelEndpoint, ModelEngines,
+    ModelSwitch, Runner, Searcher, ThreadEnvs,
 };
 use prompt_sys::{MAX_PROMPT_CHARS, PromptBuilder, Role as PromptRole};
 use std::path::PathBuf;
@@ -165,7 +165,9 @@ fn zai_chat_deps<T: ChatHandling + ModelSwitch + 'static>(
         agent_run: Arc::new(crate::infra::manager_run::ManagerRun::new(manager)),
         thread_envs: Arc::new(crate::infra::thread_env::ThreadEnvManager::new()),
         mem_notes: Arc::new(crate::infra::mem_notes::MemNotes::new()),
-        artifacts: Arc::new(crate::infra::postgres::PgTask::new(task_store_for_resources.clone())),
+        artifacts: Arc::new(crate::infra::postgres::PgTask::new(
+            task_store_for_resources.clone(),
+        )),
         resources: Arc::new(ResourceService::new(Arc::new(
             crate::infra::postgres::PgTask::new(task_store_for_resources),
         ))),
@@ -212,6 +214,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .route("/api/manager/agents/{agent}/run", post(run_agent_command))
         .route("/api/manager/agents/{agent}/logs", get(agent_logs))
         .route("/api/manager/agents/{agent}/finish", post(finish_agent))
+        .route("/api/manager/agents/{agent}/reset", post(reset_agent_jail))
         .route(
             "/api/manager/agents/{agent}/token",
             post(issue_agent_run_token),
@@ -425,7 +428,10 @@ fn task_router(state: TaskStore) -> Router {
         .route(MCP_OAUTH_CALLBACK_ROUTE, get(mcp_oauth_callback))
         .route("/api/activity", get(list_activity))
         .route("/api/agent-sessions", get(list_agent_sessions))
-        .route("/api/agent-sessions/{id}/context", get(agent_session_context))
+        .route(
+            "/api/agent-sessions/{id}/context",
+            get(agent_session_context),
+        )
         .route("/api/artifacts", get(list_artifacts))
         .route("/api/artifacts/{id}", delete(delete_artifact))
         .route("/api/artifacts/{id}/raw", get(artifact_raw))
@@ -453,7 +459,10 @@ fn task_router(state: TaskStore) -> Router {
         )
         .route("/api/agents/{id}/env", get(agent_env).put(set_agent_env))
         .route("/api/agents/{id}/github", delete(disconnect_agent_github))
-        .route("/api/agents/{id}/github/connect", post(connect_agent_github))
+        .route(
+            "/api/agents/{id}/github/connect",
+            post(connect_agent_github),
+        )
         .route("/api/agents/{id}/github/poll", post(poll_agent_github))
         .route(
             "/api/settings/github",
@@ -842,27 +851,38 @@ impl FromRequestParts<TaskStore> for AuthUser {
         parts: &mut Parts,
         store: &TaskStore,
     ) -> Result<Self, Self::Rejection> {
-        let header = parts
-            .headers
-            .get(http::header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix(BEARER_PREFIX))
-            .ok_or_else(|| (StatusCode::UNAUTHORIZED, UNAUTHORIZED_MSG).into_response())?;
-        let user = store
-            .store
-            .auth(header)
+        bearer_user(&parts.headers, parts.uri.path(), &store.store)
             .await
-            .map_err(|e| ApiError::internal(e.to_string()).into_response())?
-            .ok_or_else(|| (StatusCode::UNAUTHORIZED, UNAUTHORIZED_MSG).into_response())?;
-        // Forced password change blocks everything except the change itself and logout.
-        if user.must_change_password {
-            let path = parts.uri.path();
-            if path != CHANGE_PASSWORD_PATH && path != LOGOUT_PATH {
-                return Err((StatusCode::FORBIDDEN, PASSWORD_CHANGE_REQUIRED_MSG).into_response());
-            }
-        }
-        Ok(AuthUser(user))
+            .map_err(|e| e.into_response())
     }
+}
+
+/// The user behind the request's bearer token; also usable on routers whose
+/// state is not [`TaskStore`].
+async fn bearer_user(
+    headers: &http::HeaderMap,
+    path: &str,
+    store: &std::sync::Arc<crate::infra::postgres::Store>,
+) -> Result<AuthUser, ApiError> {
+    let unauthorized = || ApiError(UNAUTHORIZED_MSG.to_string(), StatusCode::UNAUTHORIZED);
+    let header = headers
+        .get(http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix(BEARER_PREFIX))
+        .ok_or_else(unauthorized)?;
+    let user = store
+        .auth(header)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .ok_or_else(unauthorized)?;
+    // Forced password change blocks everything except the change itself and logout.
+    if user.must_change_password && path != CHANGE_PASSWORD_PATH && path != LOGOUT_PATH {
+        return Err(ApiError(
+            PASSWORD_CHANGE_REQUIRED_MSG.to_string(),
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    Ok(AuthUser(user))
 }
 
 fn require_edit(user: &AuthUser) -> Result<(), ApiError> {
@@ -1190,7 +1210,13 @@ async fn chat<T: ChatHandling>(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(BEARER_PREFIX))
         .map(str::to_string);
-    note_chat_agent(manager.clone(), req.agent.clone(), req.thread_id, &req.message).await;
+    note_chat_agent(
+        manager.clone(),
+        req.agent.clone(),
+        req.thread_id,
+        &req.message,
+    )
+    .await;
     // The thread's earlier turns travel in the prompt; this turn is saved
     // to the thread so the next one (and a reloaded page) has it.
     let history = thread_history(&store, req.thread_id).await;
@@ -1908,7 +1934,13 @@ async fn chat_zai(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(BEARER_PREFIX))
         .map(str::to_string);
-    note_chat_agent(manager.clone(), req.agent.clone(), req.thread_id, &req.message).await;
+    note_chat_agent(
+        manager.clone(),
+        req.agent.clone(),
+        req.thread_id,
+        &req.message,
+    )
+    .await;
     let engine = ZaiEngine::new(deps.settings.clone(), req.model.clone());
     let zai_deps_ = deps.clone();
     let zai = ChatUseCase::new(
@@ -2043,7 +2075,13 @@ async fn chat_zai_stream(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix(BEARER_PREFIX))
         .map(str::to_string);
-    note_chat_agent(manager.clone(), req.agent.clone(), req.thread_id, &req.message).await;
+    note_chat_agent(
+        manager.clone(),
+        req.agent.clone(),
+        req.thread_id,
+        &req.message,
+    )
+    .await;
     let (event_tx, _) = tokio::sync::broadcast::channel::<StreamEvent>(STREAM_EVENT_CAPACITY);
     let cancel = CancelFlag::new();
     if let Some(run_id) = req.run_id.clone() {
@@ -3715,7 +3753,6 @@ async fn set_agent_env(
     Ok(Json(AgentEnvReply::from(&env)))
 }
 
-
 // ── GitHub sign-in for an agent (OAuth device flow, docs/github-agent.md) ──
 
 const GITHUB_NOT_SET_UP: &str = "GitHub sign-in is not set up: the owner adds a GitHub OAuth App client id (with Device Flow enabled) in Settings → github";
@@ -3771,12 +3808,11 @@ async fn connect_agent_github(
     agent_cfg_by_id(&state, id).await?;
     let client_id = crate::infra::settings::github::client_id()
         .ok_or_else(|| ApiError::bad_request(GITHUB_NOT_SET_UP))?;
-    let started = tokio::task::spawn_blocking(move || {
-        crate::infra::github_device::start(&client_id, id)
-    })
-    .await
-    .map_err(|e| ApiError::internal(e.to_string()))?
-    .map_err(|e| ApiError(e, StatusCode::BAD_GATEWAY))?;
+    let started =
+        tokio::task::spawn_blocking(move || crate::infra::github_device::start(&client_id, id))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| ApiError(e, StatusCode::BAD_GATEWAY))?;
     Ok(Json(GithubConnectReply {
         flow_id: started.flow_id,
         user_code: started.user_code,
@@ -3842,7 +3878,9 @@ async fn poll_agent_github(
     let polled = tokio::task::spawn_blocking(move || {
         let (outcome, interval) = crate::infra::github_device::poll(&flow_id, id)?;
         let who = match &outcome {
-            task_rs::DevicePoll::Token(token) => Some(crate::infra::github_device::identity(token)?),
+            task_rs::DevicePoll::Token(token) => {
+                Some(crate::infra::github_device::identity(token)?)
+            }
             _ => None,
         };
         Ok::<_, String>((outcome, interval, who))
@@ -4247,9 +4285,17 @@ async fn list_agent_sessions(
         status,
         limit: q.limit,
     };
-    let sessions = state.store.list_sessions(&filter).await.map_err(store_err)?;
+    let sessions = state
+        .store
+        .list_sessions(&filter)
+        .await
+        .map_err(store_err)?;
     let counts = task_rs::SessionCounts::from_pairs(
-        state.store.running_session_counts().await.map_err(store_err)?,
+        state
+            .store
+            .running_session_counts()
+            .await
+            .map_err(store_err)?,
     );
     Ok(Json(AgentSessionList { counts, sessions }))
 }
@@ -4315,7 +4361,11 @@ async fn list_artifacts(
         thread_id: q.thread_id.filter(|t| !t.is_empty()),
         limit: q.limit,
     };
-    let rows = state.store.list_artifacts(&filter).await.map_err(store_err)?;
+    let rows = state
+        .store
+        .list_artifacts(&filter)
+        .await
+        .map_err(store_err)?;
     Ok(Json(rows.into_iter().map(ArtifactRowDto::from).collect()))
 }
 
@@ -4341,13 +4391,19 @@ async fn artifact_raw(
             (http::header::CONTENT_TYPE, a.mime),
             (http::header::CONTENT_DISPOSITION, "inline".to_owned()),
             (http::header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
-            (http::header::CONTENT_SECURITY_POLICY, ARTIFACT_HTML_CSP.to_owned()),
+            (
+                http::header::CONTENT_SECURITY_POLICY,
+                ARTIFACT_HTML_CSP.to_owned(),
+            ),
         ],
         a.data,
     )
         .into_response();
-    if let Ok(v) = http::HeaderValue::from_str(&format!("inline; filename=\"{}\"", a.name.replace('"', ""))) {
-        res.headers_mut().insert(http::header::CONTENT_DISPOSITION, v);
+    if let Ok(v) =
+        http::HeaderValue::from_str(&format!("inline; filename=\"{}\"", a.name.replace('"', "")))
+    {
+        res.headers_mut()
+            .insert(http::header::CONTENT_DISPOSITION, v);
     }
     Ok(res)
 }
@@ -4614,11 +4670,18 @@ async fn run_routine_now(
             };
             let previous = match picked {
                 Some(r) => Some(r),
-                None => state.store.latest_routine_run(id).await.map_err(store_err)?,
+                None => state
+                    .store
+                    .latest_routine_run(id)
+                    .await
+                    .map_err(store_err)?,
             }
             .map(|r| r.output)
             .unwrap_or_default();
-            Some(crate::app::routine_run::RoutineReply { previous_output: previous, text })
+            Some(crate::app::routine_run::RoutineReply {
+                previous_output: previous,
+                text,
+            })
         }
         None => None,
     };
@@ -5285,6 +5348,42 @@ async fn agent_logs(
         transcript: logs.transcript,
         last_result: logs.last_result,
         machine: host_spec::host_spec().hostname,
+    }))
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct JailResetReply {
+    agent: String,
+    /// Sandboxes (slots) that were torn down.
+    finished: usize,
+    /// Whether the browser profile volume existed and is now gone.
+    profile_removed: bool,
+}
+
+/// Resets an agent's jail: every sandbox slot of the agent is torn down and
+/// its browser profile volume deleted. The next run starts from a clean one.
+async fn reset_agent_jail(
+    State(state): State<ManagerState>,
+    headers: http::HeaderMap,
+    axum::extract::Path(agent): axum::extract::Path<String>,
+) -> Result<Json<JailResetReply>, ApiError> {
+    let user = bearer_user(&headers, "", &state.store).await?;
+    require_edit(&user)?;
+    let manager = Arc::clone(&state.manager);
+    let name = agent.clone();
+    let (finished, profile_removed) = tokio::task::spawn_blocking(move || {
+        let finished = manager.finish_agent_slots(&name);
+        (
+            finished,
+            core_agent::podman::Sandbox::remove_browser_profile(&name),
+        )
+    })
+    .await
+    .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(JailResetReply {
+        agent,
+        finished,
+        profile_removed,
     }))
 }
 
@@ -6539,7 +6638,11 @@ fn html_escape(text: &str) -> String {
 /// is what authorizes it.
 async fn mcp_oauth_callback(parts: axum::extract::RawQuery) -> Response {
     let (status, title, detail) = match finish_oauth(parts.0.unwrap_or_default()).await {
-        Ok(server) => (StatusCode::OK, OAUTH_PAGE_OK, format!("{server} is connected.")),
+        Ok(server) => (
+            StatusCode::OK,
+            OAUTH_PAGE_OK,
+            format!("{server} is connected."),
+        ),
         Err(e) => (StatusCode::BAD_REQUEST, OAUTH_PAGE_FAILED, e),
     };
     let page = format!(
