@@ -23,5 +23,9 @@ check_pipe/
 .e2e-hash
 /Users/macmoo/moo_product/susutaku/backend/work
 backend/work/
+# chat work trees (thread-envs, agents, history)
+work/
+# macOS Finder metadata
+.DS_Store
 mem_share/
 backend/mem_share/
