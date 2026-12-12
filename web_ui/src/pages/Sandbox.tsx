@@ -1,12 +1,22 @@
-import { useEffect, useState } from "react";
-import { Box, Trash2 } from "lucide-react";
-import { fetch_sandboxes, purge_sandbox, sweep_sandboxes, type SandboxDir } from "../lib.js";
+import { useEffect, useState, type FormEvent } from "react";
+import { Box, RotateCcw, Trash2 } from "lucide-react";
+import {
+  fetch_sandboxes,
+  purge_sandbox,
+  reset_agent_jail,
+  sweep_sandboxes,
+  type SandboxDir,
+} from "../lib.js";
 import AgentSessions from "../features/sandbox/AgentSessions.tsx";
 
 export default function Sandbox() {
   const [dirs, setDirs] = useState<SandboxDir[]>([]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
+  const [agent, setAgent] = useState("");
+  /** Agent whose reset is armed: the next submit runs it. */
+  const [armed, setArmed] = useState("");
+  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     refresh();
@@ -45,6 +55,33 @@ export default function Sandbox() {
   }
 
   const stale = dirs.filter((d) => !d.alive).length;
+
+  async function resetJail(e: FormEvent) {
+    e.preventDefault();
+    const name = agent.trim();
+    if (!name || busy) return;
+    if (armed !== name) {
+      setArmed(name);
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const r = await reset_agent_jail(name);
+      setStatus(
+        `${name}: ${r.finished} sandbox${r.finished === 1 ? "" : "es"} reset` +
+          (r.profile_removed ? " · browser profile cleared" : ""),
+      );
+      setAgent("");
+      setArmed("");
+      await refresh();
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <main className="chat">
       <header>
@@ -58,6 +95,21 @@ export default function Sandbox() {
       </header>
       {status && <p className="saved-mark" style={{ textAlign: "center" }}>{status}</p>}
       {error && <p className="error">{error}</p>}
+      <form className="jail-reset" aria-label="reset jail" onSubmit={(e) => void resetJail(e)}>
+        <input
+          type="text"
+          placeholder="agent name"
+          value={agent}
+          onChange={(e) => {
+            setAgent(e.target.value);
+            setArmed("");
+          }}
+          aria-label="agent"
+        />
+        <button type="submit" className="codex-login" disabled={!agent.trim() || busy}>
+          <RotateCcw size={14} /> {armed && armed === agent.trim() ? "confirm reset" : "reset jail"}
+        </button>
+      </form>
       <AgentSessions />
       <section className="log" aria-label="sandbox dirs">
         {dirs.length === 0 && <p className="empty">No sandbox dirs found.</p>}

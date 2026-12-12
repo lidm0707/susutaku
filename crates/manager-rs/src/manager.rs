@@ -129,7 +129,10 @@ impl Manager {
 
     /// Whether a slot with this key is live.
     pub fn has_slot(&self, key: &str) -> bool {
-        self.agents.read().map(|a| a.contains_key(key)).unwrap_or(false)
+        self.agents
+            .read()
+            .map(|a| a.contains_key(key))
+            .unwrap_or(false)
     }
 
     /// Finishes every agent slot of one chat (thread deleted, one-turn chat
@@ -137,6 +140,12 @@ impl Manager {
     pub fn finish_chat(&self, chat: &str) -> usize {
         let task = chat_task(chat);
         self.finish_where(|key, _| task_of(key) == Some(task.as_str()))
+    }
+
+    /// Finishes every slot of one agent: its session containers and work trees
+    /// are torn down (a running card run loses its sandbox). Returns how many.
+    pub fn finish_agent_slots(&self, agent: &str) -> usize {
+        self.finish_where(|key, _| agent_of(key) == agent)
     }
 
     /// Finishes chat slots that have been idle for more than `ttl_secs`.
@@ -399,6 +408,12 @@ pub fn chat_slot_key(agent: &str, chat: &str) -> String {
 /// Task part of a composite slot key; `None` for a bare agent slot.
 fn task_of(key: &str) -> Option<&str> {
     key.rsplit_once(TASK_KEY_SEP).map(|(_, task)| task)
+}
+
+/// Agent part of a slot key (the whole key for a bare agent slot).
+fn agent_of(key: &str) -> &str {
+    key.rsplit_once(TASK_KEY_SEP)
+        .map_or(key, |(agent, _)| agent)
 }
 
 fn unix_now() -> u64 {

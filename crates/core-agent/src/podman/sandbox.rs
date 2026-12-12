@@ -301,6 +301,15 @@ impl Sandbox {
         self.browser_profile.as_deref()
     }
 
+    /// Deletes the browser profile volume of `key` (cookies and logins made
+    /// in it are gone). Run it once no sandbox of the key is running.
+    pub fn remove_browser_profile(key: &str) -> bool {
+        runner::remove_volume(&format!(
+            "{BROWSER_PROFILE_VOLUME_PREFIX}{}",
+            volume_safe(key)
+        ))
+    }
+
     /// Replaces the env vars handed to every later command (`podman -e`
     /// per command, so a change applies to the running session at once).
     pub fn set_env(&self, env: Vec<(String, String)>) {

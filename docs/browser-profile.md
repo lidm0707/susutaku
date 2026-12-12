@@ -34,11 +34,30 @@ Limits
 - The profile holds login sessions: anything that prints it (copying the
   Cookies file, `--dump-dom` of an account page) lands in the transcript.
 
+Sign in by hand
+
+- `make browser-login AGENT=<name>` opens a headed Chromium that uses the agent's
+  profile volume. In a browser on the host open `http://127.0.0.1:6080/vnc.html`
+  and click Connect; sign in to the sites the agent needs; close the browser
+  window to end it. The agent's next run starts signed in.
+- The sign-in browser is the sandbox image's own Chromium, so the login is one
+  the agent's browser can use. Exporting cookies from the host's Chrome does
+  not work: Chrome encrypts them with a key from the host keychain.
+- The page is loopback-only and has no password: anyone on the machine can
+  drive the window while it is open. Run it while the agent is idle (the
+  profile is locked by a running agent sandbox).
+
+Extensions
+
+- Chrome Web Store extensions can be baked into the image (unpacked) and are
+  loaded by every browser start. The default list is Phantom; see
+  `docs/browser-wallet.md` and `ARG BROWSER_EXTENSIONS` in
+  `docker/sandbox/Containerfile`.
+
 Clearing
 
-- Remove the volume: `podman volume rm susutaku-browser-<agent>` (no running
-  sandbox of that agent). API endpoint and `make browser-login` are open
-  tasks in `.plans/00-browser-profile.md`.
+- `podman volume rm susutaku-browser-<agent>` (no running sandbox of that
+  agent), or **reset jail** for the agent on the Sandbox page.
 
 Checks
 

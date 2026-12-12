@@ -471,6 +471,17 @@ fn linked_repo_dir(workspace: &Path) -> Option<PathBuf> {
     Path::new(gitdir).ancestors().nth(2).map(Path::to_path_buf)
 }
 
+/// `podman volume rm -f`; `false` when it is gone already or still in use.
+pub(crate) fn remove_volume(volume: &str) -> bool {
+    Command::new(PODMAN_BIN)
+        .args(["volume", "rm", "-f", volume])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
 fn force_remove(name: &str) {
     let _ = Command::new(PODMAN_BIN)
         .args(["rm", "-f", "-t", STOP_TIMEOUT_SECS, name])
