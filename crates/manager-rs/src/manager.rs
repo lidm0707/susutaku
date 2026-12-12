@@ -193,7 +193,8 @@ impl Manager {
         };
         let sandbox = Sandbox::new_in_with_image(&work_tree, &base, Some(cache))
             .map_err(|e| e.to_string())?
-            .with_dep_cache(agent);
+            .with_dep_cache(agent)
+            .with_browser_profile(agent);
         let mut agents = self
             .agents
             .write()

@@ -40,10 +40,11 @@ impl AgentSandbox {
 
     /// A sandbox rooted at an explicit directory (thread environments).
     /// Idempotent: an existing work tree keeps its content.
-    pub fn for_work_tree(work_tree: &std::path::Path) -> Result<Self, String> {
+    pub fn for_work_tree(work_tree: &std::path::Path, agent: &str) -> Result<Self, String> {
         let inner = Sandbox::new_in(work_tree)
             .map_err(|e| e.to_string())?
-            .keep_on_drop();
+            .keep_on_drop()
+            .with_browser_profile(agent);
         Ok(Self {
             inner,
             step: AtomicUsize::new(0),

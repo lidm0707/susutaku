@@ -31,7 +31,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # /usr/local/bin. Clicking / typing: a Node script with `playwright-core`
 # (NODE_PATH below) launched with BROWSER_BIN — docs/github-agent.md.
 RUN printf '%s\n' '#!/bin/sh' \
-        'exec /usr/bin/chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --user-data-dir=/tmp/browser-profile "$@"' \
+        'exec /usr/bin/chromium --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars --user-data-dir="${BROWSER_PROFILE:-/tmp/browser-profile}" "$@"' \
         > /usr/bin/browser \
     && chmod 755 /usr/bin/browser
 ENV NODE_PATH=/usr/local/lib/node_modules \
