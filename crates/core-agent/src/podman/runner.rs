@@ -43,6 +43,11 @@ const DEP_CACHE_ENV: [(&str, &str); 2] = [
     ("PIP_CACHE_DIR", "/cache/pip"),
 ];
 
+/// Per-agent browser profile: where the volume is mounted and the env that
+/// tells the image's `browser` wrapper (and playwright scripts) to use it.
+const BROWSER_PROFILE_MOUNT: &str = "/browser-profile";
+const BROWSER_PROFILE_ENV: &str = "BROWSER_PROFILE";
+
 pub(crate) const SHELL: &str = "/bin/bash";
 pub(crate) const RUN_FLAG: &str = "-c";
 
@@ -71,6 +76,8 @@ pub(crate) struct ContainerSpec<'a> {
     pub cache_tag: Option<&'a str>,
     pub extra_mounts: &'a [String],
     pub dep_cache: Option<&'a str>,
+    /// Per-agent browser profile volume (kept between runs), when enabled.
+    pub browser_profile: Option<&'a str>,
     /// Host `context.md`, mounted read-only at `/context.md` when present.
     pub context_file: Option<PathBuf>,
 }
@@ -102,8 +109,7 @@ impl From<Error> for RunError {
 fn instance_id() -> &'static str {
     static ID: OnceLock<String> = OnceLock::new();
     ID.get_or_init(|| {
-        super::state::random_hex_id()
-            .unwrap_or_else(|_| format!("pid{}", std::process::id()))
+        super::state::random_hex_id().unwrap_or_else(|_| format!("pid{}", std::process::id()))
     })
 }
 
@@ -148,12 +154,21 @@ fn container_args(
         command
             .arg("-v")
             .arg(format!("{}:{DEP_CACHE_MOUNT}", dep_volume(base, "misc")));
-        command
-            .arg("-v")
-            .arg(format!("{}:{CARGO_REGISTRY_MOUNT}", dep_volume(base, "cargo")));
+        command.arg("-v").arg(format!(
+            "{}:{CARGO_REGISTRY_MOUNT}",
+            dep_volume(base, "cargo")
+        ));
         for (k, v) in DEP_CACHE_ENV {
             command.arg("-e").arg(format!("{k}={v}"));
         }
+    }
+    if let Some(profile) = spec.browser_profile {
+        command
+            .arg("-v")
+            .arg(format!("{profile}:{BROWSER_PROFILE_MOUNT}"));
+        command
+            .arg("-e")
+            .arg(format!("{BROWSER_PROFILE_ENV}={BROWSER_PROFILE_MOUNT}"));
     }
     if let Some(ctx) = spec.context_file.as_ref().filter(|p| p.is_file())
         && let Ok(ctx) = fs::canonicalize(ctx)
@@ -285,7 +300,14 @@ pub(crate) fn run_container(
     if spec.cache_tag.is_none() {
         command.arg("--rm");
     }
-    container_args(&mut command, &workspace, limits, network, spec, spec.extra_mounts);
+    container_args(
+        &mut command,
+        &workspace,
+        limits,
+        network,
+        spec,
+        spec.extra_mounts,
+    );
     command.arg("-w").arg(cwd_mount_path(cwd_rel));
     for (k, v) in extra_env {
         command.arg("-e").arg(format!("{k}={v}"));
@@ -358,10 +380,7 @@ pub(crate) fn exec_session(
     extra_env: &[(String, String)],
 ) -> Result<String, RunError> {
     let mut command = Command::new(PODMAN_BIN);
-    command
-        .arg("exec")
-        .arg("-w")
-        .arg(cwd_mount_path(cwd_rel));
+    command.arg("exec").arg("-w").arg(cwd_mount_path(cwd_rel));
     for (k, v) in extra_env {
         command.arg("-e").arg(format!("{k}={v}"));
     }
@@ -388,7 +407,13 @@ pub(crate) fn exec_session(
 /// True while the session container exists and is running.
 fn session_running(name: &str) -> bool {
     Command::new(PODMAN_BIN)
-        .args(["container", "inspect", "--format", "{{.State.Running}}", name])
+        .args([
+            "container",
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            name,
+        ])
         .stderr(Stdio::null())
         .output()
         .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "true")

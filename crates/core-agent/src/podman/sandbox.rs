@@ -22,6 +22,21 @@ pub use crate::sandbox_abstract_layer::{HistoryEntry, Role, SandboxState};
 const MAX_CONTEXT_TOKENS_ENV: &str = "SUSUTAKU_MAX_CONTEXT_TOKENS";
 /// Prefix of the per-agent dependency cache volume names.
 const DEP_CACHE_VOLUME_PREFIX: &str = "susutaku-deps-";
+/// Prefix of the per-agent browser profile volume names.
+const BROWSER_PROFILE_VOLUME_PREFIX: &str = "susutaku-browser-";
+
+/// Volume name characters podman accepts.
+fn volume_safe(key: &str) -> String {
+    key.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
 /// Bytes per MiB, for human-readable size messages.
 const MIB: u64 = 1024 * 1024;
 
@@ -110,6 +125,9 @@ pub struct Sandbox {
     session: Mutex<Option<Session>>,
     /// Base name of the per-agent dependency cache volumes, when enabled.
     dep_cache: Option<String>,
+    /// Per-agent browser profile volume (cookies, storage, logins survive
+    /// between runs), when enabled.
+    browser_profile: Option<String>,
     /// Env vars handed to every command of this sandbox (the owning
     /// agent's variables); per-run `extra_env` is applied after them.
     env: RwLock<Vec<(String, String)>>,
@@ -240,6 +258,7 @@ impl Sandbox {
             run_seq: AtomicU64::new(0),
             session: Mutex::new(None),
             dep_cache: None,
+            browser_profile: None,
             env: RwLock::new(Vec::new()),
             run_gate: RwLock::new(()),
             keep_on_drop: false,
@@ -263,12 +282,23 @@ impl Sandbox {
     /// Mount per-agent dependency caches (npm, pip, cargo registry) from
     /// named volumes keyed by `key`, so installs survive across runs.
     pub fn with_dep_cache(mut self, key: &str) -> Self {
-        let safe: String = key
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-            .collect();
-        self.dep_cache = Some(format!("{DEP_CACHE_VOLUME_PREFIX}{safe}"));
+        self.dep_cache = Some(format!("{DEP_CACHE_VOLUME_PREFIX}{}", volume_safe(key)));
         self
+    }
+
+    /// Mount the per-agent browser profile volume, so cookies and logins
+    /// survive between runs (the `browser` wrapper reads `BROWSER_PROFILE`).
+    pub fn with_browser_profile(mut self, key: &str) -> Self {
+        self.browser_profile = Some(format!(
+            "{BROWSER_PROFILE_VOLUME_PREFIX}{}",
+            volume_safe(key)
+        ));
+        self
+    }
+
+    /// Name of the browser profile volume, when one is mounted.
+    pub fn browser_profile_volume(&self) -> Option<&str> {
+        self.browser_profile.as_deref()
     }
 
     /// Replaces the env vars handed to every later command (`podman -e`
@@ -429,6 +459,7 @@ impl Sandbox {
             cache_tag: cache_tag.as_deref(),
             extra_mounts,
             dep_cache: self.dep_cache.as_deref(),
+            browser_profile: self.browser_profile.as_deref(),
             context_file: Some(self.context_path()),
         };
         // Extra mounts cannot be added to a running container: one-shot.

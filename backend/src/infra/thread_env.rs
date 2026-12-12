@@ -154,7 +154,7 @@ impl ThreadEnvs for ThreadEnvManager {
             return Ok(entry.runner.clone());
         }
         let work_tree = self.root.join(&key);
-        let mut sandbox = AgentSandbox::for_work_tree(&work_tree)?;
+        let mut sandbox = AgentSandbox::for_work_tree(&work_tree, agent.unwrap_or_default())?;
         if let Some(obs) = &self.observer {
             let skey = session_key(&key);
             obs.started(SessionStart {
