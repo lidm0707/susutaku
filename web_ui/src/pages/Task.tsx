@@ -766,7 +766,7 @@ export default function Task() {
     try {
       const slot = `${card.agent_name}${SLOT_SEP}${card.id}`;
       await finish_manager_agent(slot);
-      toast(`card ${card.id} finished — output on card`);
+      toast(`card ${card.id} finished — output on card`, "success");
       await refresh();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));

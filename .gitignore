@@ -29,3 +29,5 @@ work/
 .DS_Store
 mem_share/
 backend/mem_share/
+# master key sealing the agent wallets (never commit)
+wallet.key

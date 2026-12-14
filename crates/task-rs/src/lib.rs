@@ -18,6 +18,7 @@ pub mod routine;
 pub mod skill;
 pub mod store;
 pub mod user;
+pub mod wallet;
 pub mod workspace;
 
 pub use agent_session::{

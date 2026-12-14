@@ -22,4 +22,5 @@ pub mod provider_quota;
 pub mod search;
 pub mod settings;
 pub mod thread_env;
+pub mod wallet;
 pub mod zai;

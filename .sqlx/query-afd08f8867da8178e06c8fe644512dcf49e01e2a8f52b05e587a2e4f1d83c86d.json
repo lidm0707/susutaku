@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE wallet_requests SET status = $2, decided_by = $3, grant_id = $4, decided_at = now()\n               WHERE id = $1 AND status = 'pending'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "afd08f8867da8178e06c8fe644512dcf49e01e2a8f52b05e587a2e4f1d83c86d"
+}

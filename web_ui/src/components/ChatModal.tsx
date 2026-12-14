@@ -16,6 +16,7 @@ import {
   delete_chat_thread,
   fetch_agent_machine,
   fetch_agents,
+  fetch_default_agent,
   fetch_chat_messages,
   fetch_live_turns,
   type LiveTurn,
@@ -329,6 +330,9 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
   const [codexModels, setCodexModels] = useState<CodexModel[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  // true once the user picks agents with the + menu: the default agent from
+  // Settings no longer replaces that choice
+  const userPicked = useRef(false);
   const [sysPrompt, setSysPrompt] = useState("");
   const [searchMode, setSearchMode] = useState<"off" | "auto" | "on">("auto");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -433,11 +437,18 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
     if (!open) return;
     fetch_models().then(setModels).catch(() => {});
     fetch_codex_models().then(setCodexModels).catch(() => {});
-    fetch_agents()
-      .then((list: Agent[]) => {
+    Promise.all([fetch_agents(), fetch_default_agent().catch(() => null)])
+      .then(([list, default_name]: [Agent[], string | null]) => {
         const real = list.filter((a) => a.id !== "new");
         setAgents(real);
-        setSelectedIds((cur) => (cur.length ? cur : real.length ? [real[0].id as number] : []));
+        // the agent picked in Settings → default agent is the preselection;
+        // a pick made in this tab (+ menu) is kept until the page reloads
+        const preset = real.find((a) => a.name === default_name) ?? real[0];
+        setSelectedIds((cur) => {
+          const still = cur.filter((id) => real.some((a) => a.id === id));
+          if (userPicked.current && still.length) return still;
+          return preset ? [preset.id as number] : [];
+        });
       })
       .catch(() => {});
     fetch_system_prompt().then(setSysPrompt).catch(() => {});
@@ -792,6 +803,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
   }
 
   function toggle_agent(id: number) {
+    userPicked.current = true;
     setSelectedIds((cur) =>
       cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]
     );

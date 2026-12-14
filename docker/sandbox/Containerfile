@@ -34,10 +34,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # from the store at build time so the sandbox needs no network for them; an
 # empty list builds none. Loaded with --load-extension, so they are never
 # "installed": do not install the same one from the store in a profile, the
-# two copies of one id conflict. Phantom wallet = bfnaelmomeimhlpmgjnjophhpkkoljpa.
+# two copies of one id conflict. None by default: wallets no longer live in
+# the browser (see the susutaku-wallet block below); Phantom can still be
+# baked in with BROWSER_EXTENSIONS=bfnaelmomeimhlpmgjnjophhpkkoljpa.
 # A store package is a zip behind a header (magic Cr24, 4-byte version, 4-byte
 # header length); unzip exits non-zero on the extra bytes, so it is cut off.
-ARG BROWSER_EXTENSIONS=bfnaelmomeimhlpmgjnjophhpkkoljpa
+ARG BROWSER_EXTENSIONS=
 RUN mkdir -p /opt/browser-extensions \
     && chromium_version="$(chromium --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+')" \
     && for id in ${BROWSER_EXTENSIONS}; do \
@@ -68,6 +70,7 @@ RUN printf '%s\n' '#!/bin/sh' \
         'for d in /opt/browser-extensions/*/; do' \
         '    [ -f "${d}manifest.json" ] && printf " --load-extension=%s" "${d%/}"' \
         'done' \
+        'true' \
         > /usr/bin/browser-extension-args \
     && chmod 755 /usr/bin/browser-extension-args \
     && printf '%s\n' '#!/bin/sh' \
@@ -78,6 +81,14 @@ RUN printf '%s\n' '#!/bin/sh' \
     && chmod 755 /usr/bin/browser
 ENV NODE_PATH=/usr/local/lib/node_modules \
     BROWSER_BIN=/usr/bin/chromium
+
+# Agent wallet, key-less: `require("susutaku-wallet").attachWallet(context)`
+# gives pages window.solana / window.ethereum, and `wallet` signs from the
+# shell. Both only write requests to /workspace/.wallet/; the backend holds
+# the key, asks the owner (Wallet page) or applies a grant, then answers.
+# docs/wallet-signing.md
+COPY wallet/ /usr/local/lib/node_modules/susutaku-wallet/
+RUN install -m 755 /usr/local/lib/node_modules/susutaku-wallet/wallet-cli.js /usr/bin/wallet
 
 # Sign-in window (make browser-login): a headed Chromium on the agent's own
 # profile volume, shown to the owner as a noVNC page on the host. Same binary

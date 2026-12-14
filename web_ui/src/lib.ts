@@ -322,7 +322,7 @@ export function clear_token(): void {
 }
 
 export interface BoardEvent {
-  kind: "card" | "cron" | "attachment" | "notification" | "artifact";
+  kind: "card" | "cron" | "attachment" | "notification" | "artifact" | "wallet";
 }
 
 const WS_RECONNECT_MS = 5000;
@@ -769,7 +769,7 @@ export async function fetch_inbox(): Promise<InboxItem[]> {
 /// A finished card run or routine run, kept in the inbox until read.
 export interface FinishNote {
   id: number;
-  kind: "card_run" | "routine_run";
+  kind: "card_run" | "routine_run" | "wallet_request";
   card_id: number | null;
   routine_id: number | null;
   title: string;
@@ -2157,4 +2157,190 @@ export async function save_agent_env(
   if (!res.ok) throw new ApiError(res.status, await res.text());
   const body = await res.json();
   return body.vars as AgentEnvVar[];
+}
+
+// ── Agent wallets: requests the owner approves, grants, history, keys ──
+
+export type WalletRequestStatus = "pending" | "approved" | "denied" | "signed" | "expired" | "failed";
+
+export interface WalletDecoded {
+  summary: string;
+  lines: string[];
+  /// lamports / wei leaving the wallet, as a decimal string
+  native: string;
+  targets: string[];
+  /// set = always asked, a grant never covers it
+  risky: string | null;
+}
+
+export interface WalletRequest {
+  id: number;
+  agent: string;
+  scope: string;
+  card_id: number | null;
+  chain: string;
+  kind: string;
+  payload: string;
+  send: boolean;
+  reason: string;
+  origin: string;
+  decoded: WalletDecoded;
+  status: WalletRequestStatus;
+  result: string | null;
+  error: string | null;
+  grant_id: number | null;
+  decided_by: string | null;
+  created_at: string;
+  decided_at: string | null;
+  /// the task is done or failed (or gone)
+  task_done: boolean;
+}
+
+export interface WalletGrantLimits {
+  expires_at: string | null;
+  until_done: boolean;
+  max_signs: number | null;
+  max_native_per_tx: string | null;
+  max_native_per_day: string | null;
+  allowed_targets: string[];
+}
+
+export interface WalletGrant {
+  id: number;
+  agent: string;
+  scope: string;
+  card_id: number | null;
+  chain: string;
+  limits: WalletGrantLimits;
+  uses: number;
+  revoked: boolean;
+  request_id: number | null;
+  created_by: string;
+  created_at: string;
+  revoked_at: string | null;
+  /// the task is done or failed (or gone): an `until_done` grant is over
+  task_done: boolean;
+}
+
+export interface WalletSignature {
+  id: number;
+  request_id: number;
+  grant_id: number | null;
+  agent: string;
+  scope: string;
+  card_id: number | null;
+  chain: string;
+  kind: string;
+  native: string;
+  summary: string;
+  tx_ref: string | null;
+  created_at: string;
+}
+
+export interface WalletKey {
+  id: number;
+  agent: string;
+  family: "solana" | "evm";
+  address: string;
+  created_at: string;
+}
+
+export interface WalletGrantForm {
+  hours: number | null;
+  until_done: boolean;
+  max_signs: number | null;
+  max_native_per_tx: string | null;
+  max_native_per_day: string | null;
+  allowed_targets: string[];
+}
+
+export type WalletDecision = "approve_once" | "deny" | "grant";
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+
+export async function fetch_wallet_requests(status?: WalletRequestStatus): Promise<WalletRequest[]> {
+  return (await api(`/api/wallet/requests${status ? `?status=${status}` : ""}`)).json();
+}
+
+export async function answer_wallet_request(
+  id: number,
+  decision: WalletDecision,
+  grant?: WalletGrantForm,
+): Promise<{ request: WalletRequest; grant_id: number | null }> {
+  const res = await api(`/api/wallet/requests/${id}`, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ decision, grant }),
+  });
+  return res.json();
+}
+
+export async function fetch_wallet_grants(): Promise<WalletGrant[]> {
+  return (await api("/api/wallet/grants")).json();
+}
+
+export async function revoke_wallet_grant(id: number): Promise<void> {
+  await api(`/api/wallet/grants/${id}`, { method: "DELETE" });
+}
+
+export async function fetch_wallet_signatures(card_id?: number): Promise<WalletSignature[]> {
+  return (await api(`/api/wallet/signatures${card_id ? `?card_id=${card_id}` : ""}`)).json();
+}
+
+export async function fetch_wallets(): Promise<WalletKey[]> {
+  return (await api("/api/wallet/wallets")).json();
+}
+
+/// `secret` blank = generate a new key. The secret is never returned.
+export async function create_wallet(agent: string, family: string, secret?: string): Promise<WalletKey> {
+  const res = await api("/api/wallet/wallets", {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ agent, family, import: secret || null }),
+  });
+  return res.json();
+}
+
+export async function delete_wallet(id: number): Promise<void> {
+  await api(`/api/wallet/wallets/${id}`, { method: "DELETE" });
+}
+
+export async function fetch_wallet_balance(
+  id: number,
+  chain: string,
+): Promise<{ chain: string; balance: string; unit: string; decimals: number }> {
+  return (await api(`/api/wallet/wallets/${id}/balance?chain=${encodeURIComponent(chain)}`)).json();
+}
+
+export async function fetch_wallet_rpc(): Promise<Record<string, string>> {
+  return (await api("/api/wallet/rpc")).json();
+}
+
+export async function save_wallet_rpc(urls: Record<string, string>): Promise<Record<string, string>> {
+  const res = await api("/api/wallet/rpc", { method: "PUT", headers: JSON_HEADERS, body: JSON.stringify(urls) });
+  return res.json();
+}
+
+/// `amount / 10^decimals` without float rounding (amounts are u128 strings).
+export function fmt_units(amount: string, decimals: number): string {
+  const digits = (amount || "0").replace(/^0+/, "") || "0";
+  const padded = digits.padStart(decimals + 1, "0");
+  const whole = padded.slice(0, padded.length - decimals);
+  const frac = padded.slice(padded.length - decimals).replace(/0+$/, "");
+  return frac ? `${whole}.${frac}` : whole;
+}
+
+/// Inverse of `fmt_units`: "1.5" SOL → "1500000000". Empty → null.
+export function to_base_units(value: string, decimals: number): string | null {
+  const v = value.trim();
+  if (!v) return null;
+  if (!/^\d+(\.\d+)?$/.test(v)) throw new Error(`"${value}" is not an amount`);
+  const [whole, frac = ""] = v.split(".");
+  if (frac.length > decimals) throw new Error(`at most ${decimals} decimals`);
+  return (BigInt(whole) * 10n ** BigInt(decimals) + BigInt(frac.padEnd(decimals, "0") || "0")).toString();
+}
+
+/// Native coin of a chain string.
+export function native_unit(chain: string): { unit: string; decimals: number } {
+  return chain.startsWith("solana") ? { unit: "SOL", decimals: 9 } : { unit: "ETH", decimals: 18 };
 }

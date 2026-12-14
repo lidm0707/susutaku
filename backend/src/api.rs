@@ -20,6 +20,8 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::ReceiverStream;
 use utoipa::OpenApi;
 
+mod wallet;
+
 use crate::app::task::TaskApp;
 use crate::app::{BoardService, ChatUseCase};
 use crate::domain::{
@@ -488,6 +490,7 @@ fn task_router(state: TaskStore) -> Router {
             "/api/agents/{id}/skills/{skill_id}",
             delete(detach_agent_skill),
         )
+        .merge(wallet::routes())
         .with_state(state)
 }
 

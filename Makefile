@@ -99,7 +99,7 @@ mock-model:
 
 ## sandbox-image: build the default podman sandbox image used by agent jails
 sandbox-image:
-	podman build -f docker/sandbox/Containerfile -t localhost/susutaku-sandbox:latest .
+	podman build -f docker/sandbox/Containerfile -t localhost/susutaku-sandbox:latest docker/sandbox
 
 ## browser-login: sign in by hand for one agent, inside its own browser profile.
 ##   make browser-login AGENT=<name>  (needs make sandbox-image; agent idle)

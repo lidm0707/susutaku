@@ -136,7 +136,7 @@ export default function Routines() {
     try {
       await delete_routine(id);
       setRoutines((cur) => (cur ?? []).filter((r) => r.id !== id));
-      toast("routine deleted");
+      toast("routine deleted", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }
@@ -146,7 +146,7 @@ export default function Routines() {
     setRunningId(r.id);
     try {
       const res = await run_routine(r.id);
-      toast(`routine ${r.name}: ${res.ok ? "ran" : "failed"} — ${res.summary.slice(0, 80)}`);
+      toast(`routine ${r.name}: ${res.ok ? "ran" : "failed"} — ${res.summary.slice(0, 80)}`, res.ok ? "success" : "error");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     } finally {

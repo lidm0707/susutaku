@@ -49,7 +49,7 @@ export default function Attachments() {
     setBusy(true);
     try {
       await upload_attachment(file);
-      toast("attachment uploaded");
+      toast("attachment uploaded", "success");
       await load();
     } catch (err) {
       toast(String(err), "error");
@@ -71,7 +71,7 @@ export default function Attachments() {
     if (!window.confirm(`delete ${item.name}?`)) return;
     try {
       await delete_attachment(item.path);
-      toast("attachment deleted");
+      toast("attachment deleted", "success");
       await load();
     } catch (err) {
       toast(String(err), "error");

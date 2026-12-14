@@ -340,6 +340,26 @@ susutaku/
   `.mem` folders or note files are refused on write and skipped on read.
   Store: `backend/src/infra/mem_notes.rs`; port `MemNoteStore`.
 
+## Agent wallets (sign with approval)
+
+- Keys live in the backend, sealed (AES-256-GCM, master key
+  `SUSUTAKU_WALLET_KEY` or file `SUSUTAKU_WALLET_KEY_FILE`, default
+  `./wallet.key` — losing it loses every wallet; deploy keeps it on the
+  settings volume). One wallet per agent + family (`solana`, `evm`).
+- The sandbox never holds a key: the `wallet` CLI / `susutaku-wallet` module
+  (`docker/sandbox/wallet/`, also injects `window.solana` + `window.ethereum`
+  into Playwright pages) writes `/workspace/.wallet/req-*.json`; the bridge
+  (`backend/src/infra/wallet/bridge.rs`) answers `res-*.json`. Scope comes
+  from the `agent_sessions` row (card slot → `card:<id>`, else `chat:<key>`).
+- Every request is decoded (`crates/task-rs/src/wallet.rs`); without a
+  covering grant it is pending (code 4100 / exit 3) and the owner answers on
+  the Wallet page: approve once, deny, or a grant per agent + task + chain
+  (1 h / 24 h / until the task is done, caps on signs and native value,
+  allowed targets), revocable. Risky requests (unlimited approvals,
+  `setApprovalForAll`, SetAuthority, permits, deploys) always ask.
+- API `/api/wallet/*` (owner decides; any role reads). Details:
+  `docs/wallet-signing.md`.
+
 ## Web search
 
 - `core_agent::toolcall::web_search::SearchEngine` (DuckDuckGo results page

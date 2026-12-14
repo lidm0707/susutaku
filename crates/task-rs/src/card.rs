@@ -56,6 +56,11 @@ impl TaskStatus {
         }
     }
 
+    /// Finished one way or the other: nothing more runs for the task.
+    pub fn is_closed(self) -> bool {
+        matches!(self, TaskStatus::Done | TaskStatus::Failed)
+    }
+
     /// Parse from a status string or a legacy column id (`doing` = in progress).
     pub fn parse(raw: &str) -> Self {
         match raw {

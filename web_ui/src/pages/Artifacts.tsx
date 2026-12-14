@@ -71,7 +71,7 @@ export default function Artifacts() {
       await delete_artifact(a.id);
       set_open(null);
       set_items((cur) => (cur ?? []).filter((x) => x.id !== a.id));
-      toast("artifact deleted");
+      toast("artifact deleted", "success");
     } catch {
       /* api() already toasted */
     }

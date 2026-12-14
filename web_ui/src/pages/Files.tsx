@@ -3,10 +3,12 @@ import {
   ArrowUp,
   Download,
   File as FileIcon,
+  FilePlus,
   Folder,
   FolderPlus,
   Pencil,
   RefreshCw,
+  Save,
   Trash2,
   Upload,
 } from "lucide-react";
@@ -54,7 +56,19 @@ function cut_path(root: string): string {
   return root.length > PATH_HEAD_CHARS ? `…${root.slice(-PATH_HEAD_CHARS)}` : root;
 }
 
-type Prompt = { kind: "folder" } | { kind: "rename"; entry: FileEntry };
+type Prompt = { kind: "folder" } | { kind: "file" } | { kind: "rename"; entry: FileEntry };
+
+/// A text file open in the editor: `saved` is what is on disk.
+interface Editing {
+  name: string;
+  saved: string;
+  text: string;
+}
+
+/// Writes `text` as the file `name` in `dir` (creates or replaces it).
+function save_text(dir: string, name: string, text: string): Promise<void> {
+  return upload_file(dir, new File([text], name, { type: "text/plain" }));
+}
 
 /// The workspace directory the backend runs in — the same tree the OS file
 /// manager and the IDE show. Browse it, open files, upload, rename, delete.
@@ -63,7 +77,7 @@ export default function Files() {
   const [root, set_root] = useState("");
   const [entries, set_entries] = useState<FileEntry[] | null>(null);
   const [prompt, set_prompt] = useState<Prompt | null>(null);
-  const [preview, set_preview] = useState<{ entry: FileEntry; text: string } | null>(null);
+  const [editing, set_editing] = useState<Editing | null>(null);
   const [busy, set_busy] = useState(false);
 
   const load = useCallback(async () => {
@@ -81,14 +95,17 @@ export default function Files() {
     void load();
   }, [load]);
 
-  async function run(job: () => Promise<void>, done: string) {
+  /// Runs `job`, then reloads the folder; true when it worked.
+  async function run(job: () => Promise<void>, done: string): Promise<boolean> {
     set_busy(true);
     try {
       await job();
-      if (done) toast(done);
+      if (done) toast(done, "success");
       await load();
+      return true;
     } catch {
       /* api() already toasted */
+      return false;
     } finally {
       set_busy(false);
     }
@@ -109,7 +126,7 @@ export default function Files() {
     } else if (file_is_text(entry.name) && entry.size <= PREVIEW_MAX_BYTES) {
       try {
         const text = await (await fetch_file_blob(join(path, entry.name))).text();
-        set_preview({ entry, text });
+        set_editing({ name: entry.name, saved: text, text });
       } catch {
         /* api() already toasted */
       }
@@ -131,10 +148,32 @@ export default function Files() {
     }
   }
 
+  const dirty = editing != null && editing.text !== editing.saved;
+
+  async function save_editing() {
+    if (!editing || busy) return;
+    const { name, text } = editing;
+    if (!(await run(() => save_text(path, name, text), `${name} saved`))) return;
+    set_editing((cur) => (cur && cur.name === name ? { ...cur, saved: text } : cur));
+  }
+
+  function close_editor() {
+    if (dirty && !window.confirm(`discard unsaved changes to ${editing?.name}?`)) return;
+    set_editing(null);
+  }
+
   function submit_prompt(value: string) {
     if (!prompt) return;
     if (prompt.kind === "folder") {
       void run(() => create_folder(join(path, value)), `folder "${value}" created`);
+    } else if (prompt.kind === "file") {
+      if (entries?.some((e) => e.name === value)) {
+        toast(`"${value}" already exists`, "error");
+        return;
+      }
+      void run(() => save_text(path, value, ""), `file "${value}" created`).then(
+        (ok) => ok && set_editing({ name: value, saved: "", text: "" }),
+      );
     } else {
       void run(() => rename_file(join(path, prompt.entry.name), join(path, value)), `renamed to "${value}"`);
     }
@@ -152,6 +191,9 @@ export default function Files() {
           {cut_path(root)}
         </span>
         <nav className="nav files-actions" aria-label="file actions">
+          <Button className="btn-primary" onClick={() => set_prompt({ kind: "file" })} disabled={busy}>
+            <FilePlus size={14} /> new file
+          </Button>
           <Button className="btn-primary" onClick={() => set_prompt({ kind: "folder" })} disabled={busy}>
             <FolderPlus size={14} /> new folder
           </Button>
@@ -250,20 +292,52 @@ export default function Files() {
 
       <PromptModal
         open={prompt != null}
-        title={prompt?.kind === "folder" ? "new folder" : `rename ${rename_target?.name ?? ""}`}
-        placeholder="name…"
+        title={
+          prompt?.kind === "folder" ? "new folder" : prompt?.kind === "file" ? "new file" : `rename ${rename_target?.name ?? ""}`
+        }
+        placeholder={prompt?.kind === "file" ? "notes.md" : "name…"}
         initial={rename_target?.name ?? ""}
-        submit_label={prompt?.kind === "folder" ? "create" : "rename"}
+        submit_label={prompt?.kind === "rename" ? "rename" : "create"}
         on_close={() => set_prompt(null)}
         on_submit={submit_prompt}
       />
 
-      <SlideOver open={preview != null} title={preview?.entry.name ?? ""} on_close={() => set_preview(null)} size="half">
-        {preview && (
-          <>
-            <p className="sub">{join(path, preview.entry.name)}</p>
-            <pre className="files-preview">{preview.text}</pre>
-          </>
+      <SlideOver
+        open={editing != null}
+        title={editing ? `${editing.name}${dirty ? " •" : ""}` : ""}
+        on_close={close_editor}
+        size="half"
+      >
+        {editing && (
+          <form
+            className="files-editor"
+            aria-label={`edit ${editing.name}`}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void save_editing();
+            }}
+          >
+            <p className="sub">{join(path, editing.name)}</p>
+            <textarea
+              className="files-preview"
+              aria-label="file content"
+              spellCheck={false}
+              value={editing.text}
+              onChange={(e) => set_editing({ ...editing, text: e.target.value })}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === "s") {
+                  e.preventDefault();
+                  void save_editing();
+                }
+              }}
+            />
+            <footer className="files-editor-foot">
+              <span className="sub">{dirty ? "unsaved changes · ⌘/Ctrl+S to save" : "saved"}</span>
+              <Button className="btn-primary" type="submit" disabled={busy || !dirty}>
+                <Save size={14} /> {busy ? "saving…" : "save"}
+              </Button>
+            </footer>
+          </form>
         )}
       </SlideOver>
     </main>

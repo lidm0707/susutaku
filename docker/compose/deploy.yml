@@ -42,6 +42,9 @@ services:
       # setting.json (zai keys, system prompt, client env) on a volume so
       # settings survive redeploys.
       SUSUTAKU_SETTINGS: /data/settings/setting.json
+      # Master key that seals the agents' wallet keys. Lose it and every
+      # wallet is lost, so it lives on the settings volume too.
+      SUSUTAKU_WALLET_KEY_FILE: /data/settings/wallet.key
       # Nested podman storage: overlay (fast, needs /dev/fuse; falls back to
       # vfs automatically when it cannot run a container) or vfs.
       SUSUTAKU_PODMAN_STORAGE: ${SUSUTAKU_PODMAN_STORAGE:-overlay}
