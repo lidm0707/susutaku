@@ -81,7 +81,9 @@ allow-list, `--network=none` by default, rlimits, timeout kill).
   `susutaku.sandbox.build` (a hash of `docker/sandbox/`, set by
   `make sandbox-image` and the backend entrypoint). The entrypoint rebuilds
   the image when the hash differs, instead of keeping an old one in the
-  podman volume. Commits inherit the label, so `resolve_image` skips an
+  podman volume: in the background when an old image exists (the backend
+  starts at once and sandboxes use the old image until the new one is
+  tagged), before the backend only when there is no image at all. Commits inherit the label, so `resolve_image` skips an
   agent cache whose label differs from the default image's (an unlabelled
   cache too, once the default is labelled): after a rebuild every agent
   starts from the new image, losing what it installed into the old cache.
