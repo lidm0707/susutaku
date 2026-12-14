@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO wallet_grants (agent, scope, card_id, chain, limits, request_id, created_by)\n               VALUES ($1, $2, (SELECT id FROM task_cards WHERE id = $3), $4, $5, $6, $7)\n               RETURNING id AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "57cf76ea24d0b962624b4a9ff082cb0cce3e13139789bac726b612904cce62a5"
+}

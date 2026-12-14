@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE wallet_grants SET uses = uses + 1 WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "21bc5236f71760562762f5ebe57f7fc25ecdfa1af0070c420f6bdd601be6d869"
+}

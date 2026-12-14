@@ -1,6 +1,15 @@
-# Wallet in the agent's browser (Phantom)
+# Wallet in the agent's browser (Phantom) — optional
 
-The wallet is an extension baked into the sandbox image and loaded by every
+> **Use [wallet-signing.md](wallet-signing.md) first.** There the key stays
+> in the backend, every signature is decoded and approved on the Wallet
+> page (once, or with a per-task grant), and the agent's browser gets
+> `window.solana` / `window.ethereum` without any extension. The Phantom
+> route below puts an unlockable wallet inside the agent's profile instead,
+> where any script the agent runs can reach it; keep it for sites that work
+> only with the real extension.
+
+Phantom is **no longer baked into the sandbox image by default**. Build it in
+with `BROWSER_EXTENSIONS` (see the end). Once built in, it is loaded by every
 browser start: the agent's `browser`, the sign-in window, and any Playwright
 browser started with the same profile.
 
@@ -29,8 +38,9 @@ finds the site already connected.
 - Needs a `Network` allow rule, like any browser use.
 - Read pages with `browser --dump-dom <url>`; click with a Playwright script
   on the same profile (`BROWSER_PROFILE`). The wrapper adds the extensions
-  for `browser`; a Playwright launch must add them itself:
-  `args: [...execSync("/usr/bin/browser-extension-args").trim().split(" ")]`.
+  for `browser`; a Playwright launch must add them itself **and** drop
+  Playwright's own `--disable-extensions`, or no extension loads:
+  `ignoreDefaultArgs: ["--disable-extensions"], args: [...execSync("/usr/bin/browser-extension-args").toString().trim().split(" ")]`.
 - If a site asks to connect a wallet, unlock it or confirm a transaction:
   stop and report it to the owner. That is the owner's step (above), again.
 
@@ -57,17 +67,29 @@ Verified on the sandbox image (Chromium 156, Phantom 26.46.0):
   `browser` (its `manifest.json` is reachable).
 - The sign-in window starts with it.
 - Profile state persists between containers on one volume.
+- Headless (Playwright `launchPersistentContext`, `headless: true`, with
+  `ignoreDefaultArgs: ["--disable-extensions"]`): Phantom's service worker
+  starts and `window.solana.isPhantom` is injected into pages. Without
+  `ignoreDefaultArgs` nothing loads (Playwright disables extensions).
+- A connect request on an empty profile opens Phantom's `onboarding.html`
+  page and fails: there is no wallet until the owner sets one up.
 
 Not verified:
 
 - Creating or unlocking a wallet in the sign-in window.
 - A site's "Connect wallet" session carrying over into the agent's headless
   run.
-- Whether Phantom refuses the headless browser.
 
 ## Changing the extensions
 
 `ARG BROWSER_EXTENSIONS` in `docker/sandbox/Containerfile`: space-separated
-Chrome Web Store ids. Extensions are pinned at build time, so
-`make sandbox-image` is also the update. To build without any, pass an empty
-`BROWSER_EXTENSIONS`.
+Chrome Web Store ids, empty by default. Phantom:
+
+```bash
+podman build --build-arg BROWSER_EXTENSIONS=bfnaelmomeimhlpmgjnjophhpkkoljpa \
+  -f docker/sandbox/Containerfile -t localhost/susutaku-sandbox:latest docker/sandbox
+```
+
+Extensions are pinned at build time, so a rebuild is also the update.
+`/usr/bin/browser-extension-args` prints the load flags (nothing, exit 0,
+when none are built in).

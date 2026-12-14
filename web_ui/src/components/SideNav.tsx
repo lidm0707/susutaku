@@ -17,6 +17,7 @@ import {
   Folder,
   ShieldAlert,
   Sparkles,
+  Wallet,
 } from "lucide-react";
 import { use_workspaces } from "./WorkspaceContext.tsx";
 import {
@@ -47,6 +48,7 @@ const ITEMS = [
   { to: "/agents", title: "agents", Icon: Bot },
   { to: "/artifacts", title: "artifacts", Icon: Sparkles },
   { to: "/files", title: "files", Icon: Folder },
+  { to: "/wallet", title: "wallet", Icon: Wallet },
   { to: "/settings", title: "settings", Icon: Settings },
 ];
 

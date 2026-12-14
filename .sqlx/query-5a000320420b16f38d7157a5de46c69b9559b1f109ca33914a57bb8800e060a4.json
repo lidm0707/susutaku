@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE wallet_requests SET status = 'expired', decided_at = now()\n               WHERE status = 'pending' AND created_at < now() - make_interval(hours => $1::INT)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5a000320420b16f38d7157a5de46c69b9559b1f109ca33914a57bb8800e060a4"
+}

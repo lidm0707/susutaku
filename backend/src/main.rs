@@ -92,6 +92,8 @@ async fn main() {
         backend::infra::agent_sessions::DbSessionObserver::spawn((*task_store).clone()),
     );
     manager.set_observer(sessions.clone());
+    // Wallet requests from sandboxes (`/workspace/.wallet/`), see infra::wallet.
+    backend::infra::wallet::bridge::spawn((*task_store).clone());
     // One registry turns an agent's `provider:model` into an engine.
     let providers = Arc::new(backend::infra::providers::ProviderRegistry::new(
         model.clone(),

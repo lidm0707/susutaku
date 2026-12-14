@@ -22,20 +22,30 @@ function use_closing(open: boolean) {
   return mounted;
 }
 
+/// Open overlays, innermost last: Escape closes only the top one (a modal
+/// opened from a slide-over must not close the slide-over too), and the
+/// page scroll comes back only when the last one closes.
+const open_stack: symbol[] = [];
+
 function use_overlay(open: boolean, on_close: () => void) {
   const box = useRef<HTMLDivElement>(null);
+  const close = useRef(on_close);
+  close.current = on_close;
   useEffect(() => {
     if (!open) return;
+    const me = Symbol("overlay");
+    open_stack.push(me);
     const on_key = (e: KeyboardEvent) => {
-      if (e.key === ESC_KEY) on_close();
+      if (e.key === ESC_KEY && open_stack[open_stack.length - 1] === me) close.current();
     };
     document.addEventListener("keydown", on_key);
     document.body.style.overflow = "hidden";
     return () => {
       document.removeEventListener("keydown", on_key);
-      document.body.style.overflow = "";
+      open_stack.splice(open_stack.indexOf(me), 1);
+      if (open_stack.length === 0) document.body.style.overflow = "";
     };
-  }, [open, on_close]);
+  }, [open]);
   useEffect(() => {
     if (open) box.current?.focus();
   }, [open]);
@@ -208,7 +218,12 @@ type PromptModalProps = {
 };
 
 export function PromptModal({ open, title, placeholder, on_close, on_submit, initial = "", submit_label = "create" }: PromptModalProps) {
-  const value = useRef("");
+  // starts as `initial` on every open: a rename submitted unchanged keeps
+  // its name, and text typed in an earlier open never leaks into this one
+  const value = useRef(initial);
+  useEffect(() => {
+    if (open) value.current = initial;
+  }, [open, initial]);
   return (
     <Modal open={open} title={title} on_close={on_close}>
       <form

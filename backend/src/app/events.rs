@@ -18,6 +18,8 @@ pub enum EventKind {
     Notification,
     /// An agent output (image/HTML) was kept as an artifact.
     Artifact,
+    /// A wallet request was filed, answered or signed (Wallet page).
+    Wallet,
 }
 
 #[derive(Debug, Clone, Serialize)]

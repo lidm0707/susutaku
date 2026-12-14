@@ -15,6 +15,8 @@ pub const NOTIFICATION_LIST_MAX: i64 = 200;
 pub enum NotificationKind {
     CardRun,
     RoutineRun,
+    /// An agent asks to sign with its wallet (Wallet page).
+    WalletRequest,
 }
 
 impl NotificationKind {
@@ -22,6 +24,7 @@ impl NotificationKind {
         match self {
             Self::CardRun => "card_run",
             Self::RoutineRun => "routine_run",
+            Self::WalletRequest => "wallet_request",
         }
     }
 
@@ -29,6 +32,7 @@ impl NotificationKind {
         match s {
             "card_run" => Some(Self::CardRun),
             "routine_run" => Some(Self::RoutineRun),
+            "wallet_request" => Some(Self::WalletRequest),
             _ => None,
         }
     }
@@ -94,6 +98,19 @@ impl NotificationNew {
             routine_id: Some(routine_id),
             title: name.to_owned(),
             status: NotificationStatus::from_ok(ok),
+            summary: clip_summary(summary),
+        }
+    }
+
+    /// An agent's wallet request waits for the owner (status `ok` = it was
+    /// filed; the answer lives on the Wallet page).
+    pub fn wallet_request(card_id: Option<i64>, agent: &str, summary: &str) -> Self {
+        Self {
+            kind: NotificationKind::WalletRequest,
+            card_id,
+            routine_id: None,
+            title: format!("{agent} asks to sign"),
+            status: NotificationStatus::Ok,
             summary: clip_summary(summary),
         }
     }

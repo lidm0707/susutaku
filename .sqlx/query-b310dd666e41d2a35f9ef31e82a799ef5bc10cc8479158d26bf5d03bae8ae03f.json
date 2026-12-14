@@ -1,0 +1,132 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, agent, scope, card_id, chain, kind, payload, payload_hash, send, reason, origin,\n                      decoded, status, result, error, grant_id, decided_by,\n                      to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\",\n                      to_char(decided_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS decided_at\n               FROM wallet_requests WHERE agent = $1 AND scope = $2 AND payload_hash = $3\n               ORDER BY id DESC LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "agent",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "scope",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "card_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "chain",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "payload",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "payload_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "send",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "origin",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "decoded",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "result",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 14,
+        "name": "error",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 15,
+        "name": "grant_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "decided_by",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 17,
+        "name": "created_at!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 18,
+        "name": "decided_at",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "b310dd666e41d2a35f9ef31e82a799ef5bc10cc8479158d26bf5d03bae8ae03f"
+}
