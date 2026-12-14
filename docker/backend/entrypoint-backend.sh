@@ -33,12 +33,21 @@ write_storage_conf() {
     esac > /etc/containers/storage.conf
 }
 
-# Build the default sandbox image once (cached in the podman storage volume
-# across restarts; skipped when it already exists).
+# Build the default sandbox image (cached in the podman storage volume across
+# restarts). The image carries a hash of its build files as a label: a
+# backend image with new sandbox files (wallet CLI, browser wrapper, …)
+# rebuilds it instead of keeping the stale one. The same label lets the
+# backend drop per-agent caches committed from an older base
+# (core-agent `podman/image.rs`, BUILD_LABEL).
+SANDBOX_CTX=/usr/share/susutaku/sandbox
+SANDBOX_LABEL=susutaku.sandbox.build
 ensure_sandbox_image() {
-    podman image exists "$SANDBOX_IMAGE" && return 0
-    podman build -f /usr/share/susutaku/sandbox/Containerfile \
-        -t "$SANDBOX_IMAGE" /usr/share/susutaku/sandbox
+    want=$(cd "$SANDBOX_CTX" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+    have=$(podman image inspect --format "{{ index .Labels \"$SANDBOX_LABEL\" }}" "$SANDBOX_IMAGE" 2>/dev/null || true)
+    [ "$have" = "$want" ] && return 0
+    echo "building sandbox image ($SANDBOX_LABEL=$want, was '${have:-none}')"
+    podman build -f "$SANDBOX_CTX/Containerfile" --label "$SANDBOX_LABEL=$want" \
+        -t "$SANDBOX_IMAGE" "$SANDBOX_CTX"
 }
 
 if command -v podman >/dev/null 2>&1; then

@@ -39,6 +39,7 @@
 pub mod codex;
 pub mod context;
 pub mod image;
+pub mod image_build;
 pub mod install;
 pub mod limits;
 pub mod runner;
@@ -47,7 +48,10 @@ pub mod state;
 pub mod util;
 
 pub use codex::CodexEnv;
-pub use image::{AgentImage, cached_tag, ensure as ensure_image, resolve as resolve_image};
+pub use image::{
+    AgentImage, BUILD_LABEL, cache_is_current, cached_tag, ensure as ensure_image,
+    resolve as resolve_image,
+};
 pub use limits::{NetworkPolicy, NetworkPolicyChoice, SandboxConfig, SandboxLimits};
 pub use sandbox::{Role, Sandbox, run};
 pub use state::SANDBOX_PREFIX;

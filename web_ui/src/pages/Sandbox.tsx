@@ -8,6 +8,7 @@ import {
   type SandboxDir,
 } from "../lib.js";
 import AgentSessions from "../features/sandbox/AgentSessions.tsx";
+import SandboxImage from "../features/sandbox/SandboxImage.tsx";
 
 export default function Sandbox() {
   const [dirs, setDirs] = useState<SandboxDir[]>([]);
@@ -110,6 +111,7 @@ export default function Sandbox() {
           <RotateCcw size={14} /> {armed && armed === agent.trim() ? "confirm reset" : "reset jail"}
         </button>
       </form>
+      <SandboxImage />
       <AgentSessions />
       <section className="log" aria-label="sandbox dirs">
         {dirs.length === 0 && <p className="empty">No sandbox dirs found.</p>}

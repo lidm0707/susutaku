@@ -519,6 +519,7 @@ dependencies = [
  "scraper",
  "serde",
  "serde_json",
+ "sha2",
  "ureq 2.12.1",
 ]
 

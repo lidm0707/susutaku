@@ -62,7 +62,10 @@ allowed it.
 ## Agent: how to sign
 
 The sandbox image ships the `wallet` CLI and the `susutaku-wallet` Node
-module. Neither holds a key.
+module. Neither holds a key. `wallet: command not found` means the agent runs
+from an image built before them: on a host backend run `make sandbox-image`;
+the container backend rebuilds it at start when `docker/sandbox/` changed.
+Old per-agent caches are then skipped (docs/podman-sandbox.md).
 
 ```bash
 wallet address
