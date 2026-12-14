@@ -33,21 +33,33 @@ write_storage_conf() {
     esac > /etc/containers/storage.conf
 }
 
-# Build the default sandbox image (cached in the podman storage volume across
-# restarts). The image carries a hash of its build files as a label: a
-# backend image with new sandbox files (wallet CLI, browser wrapper, …)
-# rebuilds it instead of keeping the stale one. The same label lets the
-# backend drop per-agent caches committed from an older base
-# (core-agent `podman/image.rs`, BUILD_LABEL).
+# The default sandbox image lives in the podman storage volume across
+# restarts. It carries a hash of its build files as a label: a backend image
+# with new sandbox files (wallet CLI, browser wrapper, …) rebuilds it instead
+# of keeping the stale one. The same label lets the backend skip per-agent
+# caches committed from an older base (core-agent `podman/image.rs`).
+#
+# Only a missing image is built before the backend starts (sandboxes cannot
+# run without one). An outdated image is rebuilt in the background: the
+# backend answers at once (no 502 behind nginx while it builds) and sandboxes
+# keep the old image until the new one is tagged.
 SANDBOX_CTX=/usr/share/susutaku/sandbox
 SANDBOX_LABEL=susutaku.sandbox.build
-ensure_sandbox_image() {
-    want=$(cd "$SANDBOX_CTX" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+sandbox_build_id() {
+    (cd "$SANDBOX_CTX" && find . -type f | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-16)
+}
+sandbox_image_current() {
     have=$(podman image inspect --format "{{ index .Labels \"$SANDBOX_LABEL\" }}" "$SANDBOX_IMAGE" 2>/dev/null || true)
-    [ "$have" = "$want" ] && return 0
-    echo "building sandbox image ($SANDBOX_LABEL=$want, was '${have:-none}')"
+    [ "$have" = "$(sandbox_build_id)" ]
+}
+build_sandbox_image() {
+    want=$(sandbox_build_id)
+    echo "building sandbox image ($SANDBOX_LABEL=$want)"
     podman build -f "$SANDBOX_CTX/Containerfile" --label "$SANDBOX_LABEL=$want" \
         -t "$SANDBOX_IMAGE" "$SANDBOX_CTX"
+}
+ensure_sandbox_image() {
+    podman image exists "$SANDBOX_IMAGE" || build_sandbox_image
 }
 
 if command -v podman >/dev/null 2>&1; then
@@ -59,8 +71,14 @@ if command -v podman >/dev/null 2>&1; then
         echo "podman overlay storage unusable here; falling back to vfs"
         write_storage_conf vfs
     fi
-    ensure_sandbox_image \
-        || echo "sandbox image build failed; sandbox runs will error until it exists"
+    if ! podman image exists "$SANDBOX_IMAGE"; then
+        build_sandbox_image \
+            || echo "sandbox image build failed; sandbox runs will error until it exists"
+    elif ! sandbox_image_current; then
+        echo "sandbox image is outdated; rebuilding in the background"
+        { build_sandbox_image && echo "sandbox image rebuilt" \
+            || echo "sandbox image rebuild failed; the old image stays in use"; } &
+    fi
 fi
 
 exec /usr/local/bin/backend
