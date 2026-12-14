@@ -134,6 +134,10 @@ susutaku/
   stops. Deploy storage defaults to overlay (fuse-overlayfs) with an
   automatic vfs fallback (`SUSUTAKU_PODMAN_STORAGE`). Details:
   `docs/podman-sandbox.md`.
+- Sandbox image updates: the image is labelled `susutaku.sandbox.build`
+  (hash of `docker/sandbox/`); the entrypoint rebuilds it when the hash
+  changes, agent caches from an older build are skipped, and the Sandbox
+  page rebuilds it on demand (owner; `POST /api/sandbox/image/rebuild`).
 
 ## Playwright e2e
 

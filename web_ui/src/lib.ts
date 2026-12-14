@@ -1079,6 +1079,46 @@ export async function reset_agent_jail(agent: string): Promise<JailResetReply> {
   ).json();
 }
 
+export type SandboxBuildState = "idle" | "running" | "done" | "failed";
+
+export interface SandboxBuildJob {
+  state: SandboxBuildState;
+  fresh: boolean;
+  started_at: string | null;
+  finished_at: string | null;
+  /** Build id of a finished build, or why it failed. */
+  result: string | null;
+  log: string[];
+}
+
+export interface SandboxImageStatus {
+  image: string;
+  exists: boolean;
+  created: string | null;
+  build: string | null;
+  context_build: string | null;
+  /** The sandbox build files changed since the image was built. */
+  outdated: boolean;
+  caches: { agent: string; build: string | null; current: boolean }[];
+  job: SandboxBuildJob;
+}
+
+/** The default sandbox image, its agent caches and the last rebuild. */
+export async function fetch_sandbox_image(): Promise<SandboxImageStatus> {
+  return (await api("/api/sandbox/image")).json();
+}
+
+/** Rebuilds the default sandbox image in the background (owner only). */
+export async function rebuild_sandbox_image(fresh: boolean): Promise<SandboxBuildJob> {
+  return (
+    await api("/api/sandbox/image/rebuild", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fresh }),
+    })
+  ).json();
+}
+
 export interface SandboxLogEntry {
   role: string;
   content: string;

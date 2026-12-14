@@ -7360,3 +7360,30 @@ section:first-child > .inbox-h {
   background: transparent;
   border: 1px solid #333;
 }
+
+/* --- sandbox image (sandbox page) --- */
+.sandbox-image {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0 1rem 1rem;
+}
+.sandbox-image-fresh {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+}
+.sandbox-image-loglink {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+}
+.sandbox-image-log {
+  max-height: 18rem;
+  overflow: auto;
+}

@@ -217,6 +217,8 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .route("/api/manager/agents/{agent}/logs", get(agent_logs))
         .route("/api/manager/agents/{agent}/finish", post(finish_agent))
         .route("/api/manager/agents/{agent}/reset", post(reset_agent_jail))
+        .route("/api/sandbox/image", get(sandbox_image_status))
+        .route("/api/sandbox/image/rebuild", post(sandbox_image_rebuild))
         .route(
             "/api/manager/agents/{agent}/token",
             post(issue_agent_run_token),
@@ -5567,6 +5569,82 @@ async fn reset_agent_jail(
         finished,
         profile_removed,
     }))
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct AgentCacheView {
+    agent: String,
+    build: Option<String>,
+    /// Built on the current default image: the agent's next run uses it.
+    current: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct SandboxImageReply {
+    image: String,
+    exists: bool,
+    created: Option<String>,
+    /// Build id label of the image.
+    build: Option<String>,
+    /// Build id of the sandbox build files the backend sees.
+    context_build: Option<String>,
+    /// The build files changed since the image was built.
+    outdated: bool,
+    caches: Vec<AgentCacheView>,
+    job: crate::infra::sandbox_image::BuildJob,
+}
+
+/// The default sandbox image: is it current with its build files, which
+/// agent caches will still be used, and the last rebuild.
+async fn sandbox_image_status(
+    State(state): State<ManagerState>,
+    headers: http::HeaderMap,
+) -> Result<Json<SandboxImageReply>, ApiError> {
+    bearer_user(&headers, "", &state.store).await?;
+    let report = tokio::task::spawn_blocking(core_agent::podman::image_build::report)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(SandboxImageReply {
+        outdated: report.outdated(),
+        image: report.image,
+        exists: report.exists,
+        created: report.created,
+        build: report.build,
+        context_build: report.context_build,
+        caches: report
+            .caches
+            .into_iter()
+            .map(|c| AgentCacheView {
+                agent: c.agent,
+                build: c.build,
+                current: c.current,
+            })
+            .collect(),
+        job: crate::infra::sandbox_image::job(),
+    }))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct SandboxRebuildRequest {
+    /// `--pull --no-cache`: new base images and fresh packages.
+    #[serde(default)]
+    fresh: bool,
+}
+
+/// Rebuilds the default sandbox image (owner only). Runs in the background;
+/// poll `GET /api/sandbox/image`. Running sandboxes keep their old image.
+async fn sandbox_image_rebuild(
+    State(state): State<ManagerState>,
+    headers: http::HeaderMap,
+    Json(req): Json<SandboxRebuildRequest>,
+) -> Result<Json<crate::infra::sandbox_image::BuildJob>, ApiError> {
+    let user = bearer_user(&headers, "", &state.store).await?;
+    require_owner(&user)?;
+    use crate::infra::sandbox_image::{StartError, start};
+    start(req.fresh).map(Json).map_err(|e| match e {
+        StartError::AlreadyRunning => ApiError(e.message().to_owned(), StatusCode::CONFLICT),
+        StartError::NoBuildFiles => ApiError::bad_request(e.message()),
+    })
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
