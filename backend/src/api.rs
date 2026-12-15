@@ -4912,19 +4912,28 @@ async fn run_routine_now(
         }
         None => None,
     };
-    let (_, row) = crate::app::routine_run::run_routine_manual(
-        &state.app,
-        &state.store,
-        crate::app::routine_run::RoutineRunners {
-            engine: state.engine.as_ref(),
-            engines: state.engines.as_deref(),
-            wt: state.wt.as_deref(),
-            web: Some(&routine_web_tools()),
-        },
-        &routine,
-        reply.as_ref(),
-    )
+    // The run lives in its own task: a routine takes minutes, and a dropped
+    // request (page left, proxy or browser gave up) must not cancel it — the
+    // run is still stored, notified and posted; only this reply is lost.
+    let task = state.clone();
+    let (_, row) = tokio::spawn(async move {
+        let web = routine_web_tools();
+        crate::app::routine_run::run_routine_manual(
+            &task.app,
+            &task.store,
+            crate::app::routine_run::RoutineRunners {
+                engine: task.engine.as_ref(),
+                engines: task.engines.as_deref(),
+                wt: task.wt.as_deref(),
+                web: Some(&web),
+            },
+            &routine,
+            reply.as_ref(),
+        )
+        .await
+    })
     .await
+    .map_err(|e| ApiError::internal(format!("routine run task failed: {e}")))?
     .map_err(task_err)?;
     Ok(Json(RoutineRunDto::from(row)))
 }
