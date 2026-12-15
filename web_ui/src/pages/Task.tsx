@@ -1652,7 +1652,9 @@ function RunLive({ card, run }: { card: Card | null; run: CardRun | null }) {
         </h3>
         {p && (
           <p className="run-stage-stage">
-            {p.retry ? "retry" : "step"} {p.round}/{p.rounds} · {p.last_tool}
+            {p.rate_limited
+              ? p.last_output
+              : `${p.retry ? "retry" : "step"} ${p.round}/${p.rounds} · ${p.last_tool}`}
           </p>
         )}
         {stream}
@@ -1774,7 +1776,9 @@ function ActiveStrip({ runs, on_open }: { runs: ActiveRun[]; on_open: (card: Car
             <span className="active-chip-title">#{r.card.id} {r.card.title}</span>
             {r.progress && (
               <span className="active-chip-progress">
-                step {r.progress.round}/{r.progress.rounds}
+                {r.progress.rate_limited
+                  ? "rate limited"
+                  : `step ${r.progress.round}/${r.progress.rounds}`}
               </span>
             )}
           </button>

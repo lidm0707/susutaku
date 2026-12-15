@@ -247,6 +247,15 @@ susutaku/
   costs nothing. Other stops: cancel, an approval wait, the same call with
   the same result `REPEAT_MAX` times in a row (`RepeatGuard`, failed as
   stuck), or every leg used (failed).
+  Inference turns (`submit_retry`): ordinary failures retry
+  `INFER_RETRY_MAX` times 2 s apart; a rate limit
+  (`domain/valueobject/rate_limit.rs` `RateLimit`: HTTP 429/529, the claude
+  CLI's `is_error` usage-limit result) waits instead — backoff or a near
+  reset, within `RATE_LIMIT_WAIT_BUDGET_SECS`, shown on the card as
+  `rate_limited` progress — and a used-up quota fails the run at once with
+  its reset time. A dropped CLI turn (timeout/cancel) kills its `claude`
+  child (`infra/cli_child.rs` `ChildSlot`). Approval resumes run through
+  `run_card_detached` like manual runs.
 
 ## Agent permissions (Claude Code-style)
 
