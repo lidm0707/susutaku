@@ -88,3 +88,35 @@ fn other_tools_stay_one_line() {
         Some(ToolCall::Search("rust jobs <<x".into()))
     );
 }
+
+#[test]
+fn commands_after_the_delimiter_belong_to_the_call() {
+    let reply = "TOOL: SHELL cat > inv.rs <<'EOF'\nfn main() {}\nEOF\nrustc --edition 2021 -O -o inv inv.rs && ./inv\n\nI will report the result.";
+    match ToolCall::parse(reply) {
+        Some(ToolCall::Shell(cmd)) => {
+            assert!(cmd.ends_with("rustc --edition 2021 -O -o inv inv.rs && ./inv"), "{cmd}");
+            assert!(!cmd.contains("report"));
+        }
+        other => panic!("expected a shell call, got {other:?}"),
+    }
+}
+
+#[test]
+fn prose_after_the_delimiter_is_left_out() {
+    let reply = "TOOL: SHELL cat > a.txt <<EOF\nhi\nEOF\nDone soon.\nจากนั้นรายงานผล";
+    assert_eq!(
+        ToolCall::parse(reply),
+        Some(ToolCall::Shell("cat > a.txt <<EOF\nhi\nEOF".into()))
+    );
+}
+
+#[test]
+fn upper_case_marker_glued_to_prose_still_counts() {
+    let reply = "แผน: เขียนไฟล์ → อ่าน outputTOOL: SHELL ls -la";
+    assert_eq!(ToolCall::parse(reply), Some(ToolCall::Shell("ls -la".into())));
+}
+
+#[test]
+fn glued_lower_case_word_is_not_a_tool() {
+    assert!(ToolCall::parse("see mytool: shell ls").is_none());
+}
