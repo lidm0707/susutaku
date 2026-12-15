@@ -289,13 +289,14 @@ impl BoardOps for BoardService {
                 }
             }
             BoardOp::RunCard { card_id } => {
-                let record = super::card_run::run_card(
-                    &self.app,
+                // detached: the chat turn that asked may end before the run
+                let record = super::card_run::run_card_detached(
+                    self.store.clone(),
                     self.engine.clone(),
-                    self.engines.as_deref(),
+                    self.engines.clone(),
                     card_id,
                     task_rs::TRIGGER_MANUAL,
-                    self.wt.as_deref(),
+                    self.wt.clone(),
                     None,
                 )
                 .await

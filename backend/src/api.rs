@@ -3131,13 +3131,13 @@ async fn run_card(
     user: AuthUser,
 ) -> Result<Json<crate::app::card_run::RunRecord>, ApiError> {
     require_edit(&user)?;
-    let record = crate::app::card_run::run_card(
-        &state.app,
+    let record = crate::app::card_run::run_card_detached(
+        state.app.store.clone(),
         state.engine.clone(),
-        state.engines.as_deref(),
+        state.engines.clone(),
         id,
         task_rs::TRIGGER_MANUAL,
-        state.wt.as_deref(),
+        state.wt.clone(),
         None,
     )
     .await
@@ -3167,14 +3167,14 @@ async fn retry_card_run(
 ) -> Result<Json<crate::app::card_run::RunRecord>, ApiError> {
     require_edit(&user)?;
     let context = crate::app::card_run::prior_context(&state.app, id).await;
-    let record = crate::app::card_run::run_card(
-        &state.app,
+    let record = crate::app::card_run::run_card_detached(
+        state.app.store.clone(),
         state.engine.clone(),
-        state.engines.as_deref(),
+        state.engines.clone(),
         id,
         task_rs::TRIGGER_MANUAL,
-        state.wt.as_deref(),
-        context.as_deref(),
+        state.wt.clone(),
+        context,
     )
     .await
     .map_err(task_err)?;
