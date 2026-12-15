@@ -41,7 +41,18 @@ function App() {
   return (
     <WorkspaceProvider>
       <ProjectProvider>
-        <div className="bg-art" aria-hidden="true" />
+        <div className="bg-art" aria-hidden="true">
+          {/* the mascot dozes off, sleeps, and wakes with a start — on a loop */}
+          <div className="bg-figure">
+            <span className="bg-lid bg-lid-left" />
+            <span className="bg-lid bg-lid-right" />
+            <span className="bg-zzz">
+              <span>z</span>
+              <span>z</span>
+              <span>Z</span>
+            </span>
+          </div>
+        </div>
         <div className={chat_open && docked ? "chat-dock-main" : ""}>
         <Routes>
         <Route path="/" element={<Login />} />
