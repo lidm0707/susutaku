@@ -144,3 +144,35 @@ fn content_holding_the_closing_tag_is_kept_whole() {
         other => panic!("expected a coding call, got {other:?}"),
     }
 }
+
+/// `mem_share/1/board-list.md` was saved as `# Board\n- project 1 …` with
+/// literal backslash-n: a one-line note has no other way to break lines.
+#[test]
+fn a_one_line_memory_note_gets_real_line_breaks() {
+    let reply = r"TOOL: MEMORY share board-list | # Board\n- project 1\n- card 1";
+    match ToolCall::parse(reply) {
+        Some(ToolCall::Memory { text, .. }) => assert_eq!(text, "# Board\n- project 1\n- card 1"),
+        other => panic!("expected a memory call, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_one_line_file_block_gets_real_line_breaks() {
+    let reply = r#"<invoke name="coding"><parameter name="path">notes.md</parameter><parameter name="code"># Notes\r\n- one\n- two</parameter></invoke>"#;
+    match ToolCall::parse(reply) {
+        Some(ToolCall::Coding { code, .. }) => assert_eq!(code, "# Notes\n- one\n- two"),
+        other => panic!("expected a coding call, got {other:?}"),
+    }
+}
+
+#[test]
+fn string_escapes_in_a_real_multi_line_file_are_kept() {
+    let code = "fn main() {\n    println!(\"a\\nb\");\n}";
+    let reply = format!(
+        "<invoke name=\"coding\"><parameter name=\"path\">m.rs</parameter><parameter name=\"code\">{code}</parameter></invoke>"
+    );
+    match ToolCall::parse(&reply) {
+        Some(ToolCall::Coding { code: got, .. }) => assert_eq!(got, code),
+        other => panic!("expected a coding call, got {other:?}"),
+    }
+}
