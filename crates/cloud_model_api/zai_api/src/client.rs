@@ -26,13 +26,38 @@ pub const INCLUDE_USAGE_FIELD: &str = "include_usage";
 pub const SSE_DATA_PREFIX: &str = "data:";
 pub const SSE_DONE_MARKER: &str = "[DONE]";
 pub const EMPTY_BODY_NOTE: &str = "<unreadable body>";
+/// Whole-request bound for one-shot (non-streamed) calls. Never set on a
+/// streamed call: ureq's request timeout also covers reading the body, so it
+/// cut every streamed reply at 5 minutes ("timed out reading response") —
+/// card 36's 35k-char page needs longer than that.
 pub const REQUEST_TIMEOUT_SECS: u64 = 300;
 /// Bound on establishing the TCP/TLS connection: a black-holed host must
 /// fail fast with a clear error instead of stalling the whole request slot.
 pub const CONNECT_TIMEOUT_SECS: u64 = 10;
-/// Max gap between SSE bytes: ureq's request timeout ends at the response
-/// headers, so without this a stalled stream blocks the reader forever.
+/// Max gap between SSE bytes: a streamed call has no whole-request bound
+/// (a long reply that keeps producing text may take as long as it needs),
+/// so this is what fails a stalled stream.
 pub const STREAM_READ_TIMEOUT_SECS: u64 = 180;
+
+/// The time limits a client uses; the defaults are the constants above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timeouts {
+    pub connect: std::time::Duration,
+    /// Whole request, one-shot calls only.
+    pub request: std::time::Duration,
+    /// Longest silence between bytes of a streamed reply.
+    pub stream_gap: std::time::Duration,
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Self {
+            connect: std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS),
+            request: std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS),
+            stream_gap: std::time::Duration::from_secs(STREAM_READ_TIMEOUT_SECS),
+        }
+    }
+}
 /// Proxy env vars consulted for the zai endpoint, in priority order. ureq
 /// does not read these itself — without this the backend bypasses a proxy
 /// the browser uses, and z.ai connections black-hole (connect ok, no
@@ -89,6 +114,9 @@ pub struct ZaiClient {
     endpoint: Endpoint,
     /// Proxy URL from settings (`zai.proxy` in setting.json); beats the env.
     proxy: Option<String>,
+    /// Chat-completions URL used instead of the endpoint's (tests, gateways).
+    url: Option<String>,
+    timeouts: Timeouts,
 }
 
 impl ZaiClient {
@@ -99,6 +127,8 @@ impl ZaiClient {
             model: model.to_string(),
             endpoint: Endpoint::default(),
             proxy: None,
+            url: None,
+            timeouts: Timeouts::default(),
         }
     }
 
@@ -122,6 +152,21 @@ impl ZaiClient {
     pub fn with_endpoint(mut self, endpoint: Endpoint) -> Self {
         self.endpoint = endpoint;
         self
+    }
+
+    /// Send chat completions to `url` instead of the endpoint's.
+    pub fn with_url(mut self, url: &str) -> Self {
+        self.url = Some(url.to_string());
+        self
+    }
+
+    pub fn with_timeouts(mut self, timeouts: Timeouts) -> Self {
+        self.timeouts = timeouts;
+        self
+    }
+
+    fn url(&self) -> &str {
+        self.url.as_deref().unwrap_or(self.endpoint.url())
     }
 
     /// Proxy URL for all requests of this client (invalid urls are ignored,
@@ -154,38 +199,44 @@ impl ZaiClient {
     }
 
     fn send(&self, body: &str) -> Result<String, AiError> {
-        self.post(&self.plain_agent(), body)?
+        self.post(&self.plain_agent(), body, Some(self.timeouts.request))?
             .into_string()
             .map_err(|e| AiError::Http(e.to_string()))
     }
 
     fn plain_agent(&self) -> ureq::Agent {
-        let mut builder = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS));
+        let mut builder = ureq::AgentBuilder::new().timeout_connect(self.timeouts.connect);
         if let Some(proxy) = request_proxy(self) {
             builder = builder.proxy(proxy);
         }
         builder.build()
     }
 
-    /// Agent whose socket reads time out: ureq's request timeout ends when
-    /// the response headers arrive, so a stalled SSE stream would otherwise
-    /// block the reader thread forever.
+    /// Agent whose socket reads time out after `stream_gap` of silence: the
+    /// only bound on a streamed call, so a stalled SSE stream still fails
+    /// while a long one that keeps sending text runs to the end.
     fn streaming_agent(&self) -> ureq::Agent {
         let mut builder = ureq::AgentBuilder::new()
-            .timeout_connect(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS))
-            .timeout_read(std::time::Duration::from_secs(STREAM_READ_TIMEOUT_SECS));
+            .timeout_connect(self.timeouts.connect)
+            .timeout_read(self.timeouts.stream_gap);
         if let Some(proxy) = request_proxy(self) {
             builder = builder.proxy(proxy);
         }
         builder.build()
     }
 
-    fn post(&self, agent: &ureq::Agent, body: &str) -> Result<ureq::Response, AiError> {
-        agent
-            .post(self.endpoint.url())
-            .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
-            .set(CONTENT_TYPE, JSON_CONTENT_TYPE)
+    /// `whole` bounds the entire call, body included: one-shot calls only.
+    fn post(
+        &self,
+        agent: &ureq::Agent,
+        body: &str,
+        whole: Option<std::time::Duration>,
+    ) -> Result<ureq::Response, AiError> {
+        let mut req = agent.post(self.url());
+        if let Some(t) = whole {
+            req = req.timeout(t);
+        }
+        req.set(CONTENT_TYPE, JSON_CONTENT_TYPE)
             .set(AUTH_HEADER, &format!("{BEARER_PREFIX}{}", self.api_key))
             .send_string(body)
             .map_err(|e| match e {
@@ -202,7 +253,7 @@ impl ZaiClient {
     /// OpenAI-compatible SSE stream of content deltas. The request sets
     /// `"stream": true` and the caller iterates `DeltaStream` as tokens arrive.
     fn send_stream(&self, body: &str) -> Result<DeltaStream, AiError> {
-        let reader = self.post(&self.streaming_agent(), body)?.into_reader();
+        let reader = self.post(&self.streaming_agent(), body, None)?.into_reader();
         Ok(DeltaStream {
             reader: std::io::BufReader::new(Box::new(reader)),
             done: false,
