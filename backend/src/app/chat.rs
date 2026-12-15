@@ -42,7 +42,9 @@ const TOOL_ERROR: &str = "tool failed: ";
 const TOOL_FALLBACK_NOTE: &str = "(the model could not finish this run; try again)";
 const TOOL_MALFORMED: &str = "malformed tool line: nothing was run. The format is exactly `TOOL: KIND arg` — e.g. `TOOL: CARD_CREATE <numeric project_id> <short title> | <description>`. Ids are numbers: call BOARD_LIST (or CARD_FIND) first when you don't know them, then repeat the tool line.";
 
-/// Fed back when the model repeats the board call it just made: the call is
+/// Fed back when the model repeats a call that already succeeded in this
+/// turn (the board call it just made, a URL it fetched, the shell command
+/// it just ran): the call is
 /// not run a second time (no double edit, run or Discord post).
 pub const TOOL_REPEATED: &str = "that exact call already ran in this turn and succeeded (its result is above); it was NOT run again. Do the NEXT step of the user's request with a different tool line, or answer.";
 /// Repeated calls that cost no tool round; later repeats eat the budget so
@@ -1023,6 +1025,10 @@ impl ChatUseCase {
         let mut rounds = 0usize;
         // The last board call that succeeded: the same call again is skipped.
         let mut done_board: Option<ToolCall> = None;
+        // URLs already fetched in this turn, and the shell command that just
+        // succeeded: asking again is answered with TOOL_REPEATED, not re-run.
+        let mut fetched: Vec<String> = Vec::new();
+        let mut last_shell: Option<String> = None;
         let mut repeats = 0usize;
         loop {
             let call = match self.next_call(&reply, allow_tools, rounds) {
@@ -1060,7 +1066,12 @@ impl ChatUseCase {
             rounds += 1;
             let runner = base_runner.clone();
             // Every call passes the permission gate before it runs.
-            let repeated = done_board.as_ref() == Some(&call);
+            let repeated = done_board.as_ref() == Some(&call)
+                || match &call {
+                    ToolCall::Fetch(url) => fetched.contains(url),
+                    ToolCall::Shell(c) => last_shell.as_deref() == Some(c.as_str()),
+                    _ => false,
+                };
             let mut verdict = PermissionGate::check(&policy, &call, false);
             if !repeated
                 && verdict.decision == Decision::Ask
@@ -1088,6 +1099,8 @@ impl ChatUseCase {
                 context.push_str(TOOL_RESULT_HEADER);
                 context.push_str(&note);
             } else {
+                // only an unbroken run of the same command counts as a repeat
+                last_shell = None;
                 match call {
                     ToolCall::Search(query) if tools.allows(ToolKind::Search) => {
                         searched = true;
@@ -1103,6 +1116,9 @@ impl ChatUseCase {
                     }
                     ToolCall::Fetch(url) if tools.allows(ToolKind::Fetch) => {
                         let result = self.fetch_blocking(&url).await;
+                        if result.is_ok() {
+                            fetched.push(url.clone());
+                        }
                         trace.push(ToolUse::new(ToolKind::Fetch, &url, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let page = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
@@ -1113,6 +1129,9 @@ impl ChatUseCase {
                         let result = self
                             .shell_blocking_on(Arc::clone(&runner), &shell_cmd, network)
                             .await;
+                        if result.is_ok() {
+                            last_shell = Some(shell_cmd.clone());
+                        }
                         let mut use_ = ToolUse::new(ToolKind::Shell, &shell_cmd, &result);
                         if result.is_ok() {
                             for path in
