@@ -11,8 +11,8 @@ use backend::app::routine_run::{
     EARLIER_RUN_CHARS, EARLIER_RUNS_HEAD, FILES_WRITTEN_HEAD, FINAL_NOW, FOLDER_LIST_HEAD,
     INFER_MAX_TOKENS, NOTE_CALL_CUT, NOTE_CUT, NOTE_FILE_WRITTEN, NOTE_NO_BOARD, NOTE_ROUNDS_OUT,
     NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, RunTools, WebOffer,
-    WebTools, earlier_runs_block, folder_block, folder_files, offered_web, routine_context,
-    run_loop, run_with_tools,
+    WebTools, earlier_runs_block, folder_block, folder_files, is_whole_page, offered_web,
+    routine_context, run_loop, run_with_tools,
 };
 use backend::domain::service::permission::NOTE_NEEDS_APPROVAL;
 use backend::domain::{GenReply, GenStats, SearchResult, ToolSet};
@@ -439,6 +439,31 @@ async fn an_answer_still_cut_says_so() {
     .await;
     assert!(run.output.ends_with(NOTE_CUT), "{}", run.output);
     assert_eq!(script.calls(), 1 + CONTINUE_MAX);
+}
+
+#[tokio::test]
+async fn a_whole_page_at_the_limit_is_not_continued() {
+    let page = "<!doctype html>\n<html><body>quiz</body></HTML>\n";
+    let cut = format!("CUT:{page}");
+    let (script, engine) = Scripted::engine(&[cut.as_str(), "(nothing was missing)"]);
+    let run = run_with_tools(
+        &engine,
+        None,
+        &WebOffer::default(),
+        &Permissions::default(),
+        "task".to_owned(),
+    )
+    .await;
+    assert_eq!(run.output, page);
+    assert_eq!(script.calls(), 1);
+}
+
+#[test]
+fn whole_page_needs_the_closing_tag() {
+    assert!(is_whole_page("<html></html>  \n"));
+    assert!(!is_whole_page("<html><body>half"));
+    assert!(!is_whole_page("ok"));
+    assert!(!is_whole_page("ทดสอบ"));
 }
 
 #[tokio::test]

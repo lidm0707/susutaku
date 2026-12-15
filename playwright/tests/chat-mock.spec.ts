@@ -27,8 +27,9 @@ test.skip(
 // sandbox image cannot be built there. Those stacks set E2E_SKIP_SANDBOX=1.
 const SANDBOX_AVAILABLE = process.env.E2E_SKIP_SANDBOX !== "1";
 
-function mockChat(request: APIRequestContext, body: object) {
-  return request.post(`${API}/api/chat`, { data: body });
+async function mockChat(request: APIRequestContext, body: object) {
+  const headers = { Authorization: `Bearer ${await loginToken()}` };
+  return request.post(`${API}/api/chat`, { headers, data: body });
 }
 
 // The chat modal only sends when an agent is selected; an agent whose model
@@ -97,13 +98,14 @@ async function openChatModal(page: import("@playwright/test").Page) {
 test.describe("chat against the mock model (backend in container)", () => {
   test("local provider lists the mock model and selects it", async ({ request }) => {
     // the Local provider reads /v1/models from the OpenAI-compatible server
-    const res = await request.get(`${API}/api/models`);
+    const headers = { Authorization: `Bearer ${await loginToken()}` };
+    const res = await request.get(`${API}/api/models`, { headers });
     expect(res.ok()).toBeTruthy();
     const models = (await res.json()) as { name: string; selected: boolean }[];
     expect(models.some((m) => m.name === MOCK_MODEL)).toBe(true);
-    const sel = await request.post(`${API}/api/models/select`, { data: { name: MOCK_MODEL } });
+    const sel = await request.post(`${API}/api/models/select`, { headers, data: { name: MOCK_MODEL } });
     expect(sel.ok()).toBeTruthy();
-    const after = (await (await request.get(`${API}/api/models`)).json()) as { name: string; selected: boolean }[];
+    const after = (await (await request.get(`${API}/api/models`, { headers })).json()) as { name: string; selected: boolean }[];
     expect(after.find((m) => m.name === MOCK_MODEL)?.selected).toBe(true);
   });
 
@@ -265,7 +267,9 @@ test.describe("chat against the mock model (backend in container)", () => {
     request,
   }) => {
     test.skip(!SANDBOX_AVAILABLE, "nested podman sandbox unusable on this docker VM");
+    const headers = { Authorization: `Bearer ${await loginToken()}` };
     const res = await request.post(`${API}/api/manager/agents`, {
+      headers,
       data: { agent: SANDBOX_AGENT_NAME },
     });
     expect(res.ok()).toBeTruthy();
@@ -275,7 +279,7 @@ test.describe("chat against the mock model (backend in container)", () => {
 
     const run = await request.post(
       `${API}/api/manager/agents/${SANDBOX_AGENT_NAME}/run`,
-      { data: { cmd: `echo ${AGENT_OUTPUT_MARKER}` } }
+      { headers, data: { cmd: `echo ${AGENT_OUTPUT_MARKER}` } }
     );
     expect(run.ok()).toBeTruthy();
     const done = (await run.json()) as { output: string };

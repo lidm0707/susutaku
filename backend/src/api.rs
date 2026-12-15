@@ -191,6 +191,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
 ) -> Router {
     let task_store_for_sched = task_store.clone();
     let chat_store = task_store.clone();
+    let login_store = task_store.clone();
     let core = Router::new()
         .route("/api/health", get(health))
         .route("/api/models/select", post(select_model))
@@ -337,24 +338,27 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         Some(routine_web_tools()),
     ));
     let engine = use_case.inference();
-    core.merge(auth)
-        .merge(codex_chat)
-        .merge(claude)
-        .merge(settings)
-        .merge(local_settings_router)
-        .merge(quota)
-        .merge(task_router(task_state(
-            task_store,
-            sched,
-            engine,
-            Some(engines),
-            Some(std::sync::Arc::new(crate::app::card_run::WorkTree::new(
-                manager.clone(),
+    with_login(
+        core.merge(auth)
+            .merge(codex_chat)
+            .merge(claude)
+            .merge(settings)
+            .merge(local_settings_router)
+            .merge(quota)
+            .merge(task_router(task_state(
+                task_store,
+                sched,
+                engine,
+                Some(engines),
+                Some(std::sync::Arc::new(crate::app::card_run::WorkTree::new(
+                    manager.clone(),
+                ))),
             ))),
-        )))
-        .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(Extension(manager))
-        .layer(Extension(chat_store))
+        login_store,
+    )
+    .layer(tower_http::trace::TraceLayer::new_for_http())
+    .layer(Extension(manager))
+    .layer(Extension(chat_store))
 }
 
 fn task_router(state: TaskStore) -> Router {
@@ -505,6 +509,45 @@ const FORBIDDEN_MSG: &str = "forbidden";
 const PASSWORD_CHANGE_REQUIRED_MSG: &str = "password change required";
 const CHANGE_PASSWORD_PATH: &str = "/api/auth/change-password";
 const LOGOUT_PATH: &str = "/api/auth/logout";
+/// Every route under this prefix needs a logged-in user, except [`OPEN_ROUTES`].
+pub const API_PREFIX: &str = "/api/";
+/// Routes reachable without a user login. Each one has its own check or
+/// nothing to protect: login and bootstrap, the first-user signup
+/// (`create_user` decides), the events socket (token in its query), agent
+/// results (a run ticket) and the MCP OAuth callback (single-use `state`).
+pub const OPEN_ROUTES: &[&str] = &[
+    "/api/health",
+    "/api/auth/login",
+    "/api/auth/bootstrap",
+    "/api/auth/users",
+    "/api/events",
+    "/api/agent-results",
+    MCP_OAUTH_CALLBACK_ROUTE,
+];
+
+/// Wrap `router` so every `/api/` route outside [`OPEN_ROUTES`] needs a valid
+/// bearer token.
+pub fn with_login(router: Router, store: std::sync::Arc<crate::infra::postgres::Store>) -> Router {
+    router.layer(axum::middleware::from_fn_with_state(store, require_login))
+}
+
+/// Default-deny login check for the whole API: a handler that forgets its
+/// `AuthUser` is still never reachable anonymously. Role checks stay in the
+/// handlers.
+async fn require_login(
+    State(store): State<std::sync::Arc<crate::infra::postgres::Store>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    if !path.starts_with(API_PREFIX) || OPEN_ROUTES.contains(&path) {
+        return next.run(req).await;
+    }
+    match bearer_user(req.headers(), path, &store).await {
+        Ok(_) => next.run(req).await,
+        Err(e) => e.into_response(),
+    }
+}
 const ATTACHMENTS_DIR: &str = "attachments";
 const ATTACHMENT_UPLOAD_PREFIX: &str = "upload-";
 const ATTACHMENT_FIELD: &str = "file";
