@@ -94,6 +94,16 @@ const NAME_ATTR: &str = "name=";
 const PARAM_TITLE: &str = "title";
 const PARAM_TITLE_ALIAS: &str = "name";
 const PARAM_CLOSE: &str = "</parameter>";
+/// A model slip seen from GLM: `</parameter name="code">` closes one
+/// parameter and opens the next in a single tag.
+const PARAM_CLOSE_GLUED: &str = "</parameter name=\"";
+const PARAM_CLOSE_SPLIT: &str = "</parameter><parameter name=\"";
+/// `<invoke name="` — any such block offers a tool, even a broken one.
+const INVOKE_NAMED: &str = "<invoke name=\"";
+/// Heredoc operator in a shell command: its body sits on the next lines.
+const HEREDOC: &str = "<<";
+/// Line continuation at the end of a shell line.
+const LINE_CONT: char = '\\';
 const XML_SEARCH: &str = "search";
 const XML_FETCH: &str = "fetch";
 const XML_SHELL: &str = "shell";
@@ -153,7 +163,7 @@ impl ToolCall {
             .split_once("</think>")
             .map(|(_, after)| after)
             .unwrap_or(reply);
-        if Self::parse_xml(visible).is_some() {
+        if Self::parse_xml(visible).is_some() || visible.contains(INVOKE_NAMED) {
             return true;
         }
         !Self::tool_args(visible).is_empty()
@@ -189,8 +199,7 @@ impl ToolCall {
             })
             .map(|(i, _)| {
                 let rest = &visible[i + TOOL_PREFIX.len()..];
-                let end = rest.find('\n').unwrap_or(rest.len());
-                rest[..end].trim()
+                rest[..command_end(rest)].trim()
             })
             .collect()
     }
@@ -312,7 +321,8 @@ impl ToolCall {
         let open = reply.split_once(INVOKE_OPEN)?.1;
         let (attrs, body) = open.split_once('>')?;
         let name = attr_value(attrs, NAME_ATTR)?.to_lowercase();
-        let p = |key: &str| param_value(body, key);
+        let body = body.replace(PARAM_CLOSE_GLUED, PARAM_CLOSE_SPLIT);
+        let p = |key: &str| param_value(&body, key);
         match name.as_str() {
             XML_SEARCH => Some(Self::Search(p("query")?.to_string())),
             XML_FETCH => Some(Self::Fetch(p("url")?.to_string())),
@@ -484,6 +494,62 @@ impl ToolCall {
             cmd: cmd.to_string(),
         })
     }
+}
+
+/// End of the argument after `TOOL:`: the first line, except that a
+/// `SHELL` / `AGENT_RUN` command keeps its heredoc body (through the
+/// delimiter line) and lines joined by a trailing `\\`.
+fn command_end(rest: &str) -> usize {
+    let first_end = rest.find('\n').unwrap_or(rest.len());
+    let kind = rest[..first_end]
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_uppercase();
+    if kind != TOOL_SHELL && kind != TOOL_AGENT_RUN {
+        return first_end;
+    }
+    let mut end = first_end;
+    // trailing-backslash continuation
+    while end < rest.len() && rest[..end].trim_end().ends_with(LINE_CONT) {
+        end = line_end(rest, end + 1);
+    }
+    let Some(delim) = heredoc_delim(&rest[..end]) else {
+        return end;
+    };
+    let mut at = end;
+    while at < rest.len() {
+        let next = line_end(rest, at + 1);
+        if rest[at + 1..next].trim() == delim {
+            return next;
+        }
+        at = next;
+    }
+    // no closing delimiter: keep the first line only, bash says why
+    end
+}
+
+/// Index of the end of the line that starts at `from`.
+fn line_end(rest: &str, from: usize) -> usize {
+    let from = from.min(rest.len());
+    rest[from..].find('\n').map_or(rest.len(), |i| from + i)
+}
+
+/// Delimiter word of the first heredoc in `line` (`<<EOF`, `<< 'EOF'`,
+/// `<<-"END"`); `None` for no heredoc or a here-string (`<<<`).
+fn heredoc_delim(line: &str) -> Option<String> {
+    let (_, after) = line.split_once(HEREDOC)?;
+    if after.starts_with('<') {
+        return None;
+    }
+    let word: String = after
+        .trim_start_matches('-')
+        .trim_start()
+        .chars()
+        .take_while(|c| !c.is_whitespace() && !";&|)<>".contains(*c))
+        .filter(|c| *c != '\'' && *c != '"')
+        .collect();
+    (!word.is_empty()).then_some(word)
 }
 
 fn attr_value<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
