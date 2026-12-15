@@ -303,13 +303,14 @@ impl WorkTree {
 }
 
 /// Manager slot identity of a sandbox run: slot key `agent#<card_id>`,
-/// task string `<card_id>`, and the card-pinned sandbox image.
+/// task string `<card_id>`, and the card-pinned sandbox image (`None`: the
+/// agent's cached image, else the default sandbox image).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxRun {
     pub slot: String,
     pub agent: String,
     pub task: String,
-    pub image: String,
+    pub image: Option<String>,
     /// Outbound internet for the run's commands (policy `Network` rule).
     pub network: bool,
 }
@@ -319,16 +320,40 @@ enum RunMode {
     Work(SandboxRun),
 }
 
-/// Sandbox mode iff a work tree is wired, the card has an agent and a
-/// pinned sandbox image; otherwise text inference.
-fn select_mode(wt: Option<&WorkTree>, card: &CardRow) -> RunMode {
-    let (Some(_), Some(agent), Some(image)) = (
+/// Where a card's run happens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunPlace {
+    /// Model text only: no shell, git or network.
+    Text,
+    /// The agent's sandbox; `image` is the card's pin, `None` = the agent's
+    /// cached image, else the default sandbox image.
+    Sandbox { image: Option<String> },
+}
+
+/// A card with a pinned image runs in the sandbox, and so does a card whose
+/// agent has GitHub connected (`GH_TOKEN`): git and `gh` exist only there,
+/// so without it a connected agent could never push (nothing ever reached
+/// the agent's GitHub account while every card ran as text).
+pub fn run_place(card_image: Option<&str>, agent_env: &task_rs::AgentEnv) -> RunPlace {
+    let pinned = card_image.map(str::trim).filter(|i| !i.is_empty());
+    match pinned {
+        Some(image) => RunPlace::Sandbox {
+            image: Some(image.to_owned()),
+        },
+        None if agent_env.names().contains(&task_rs::GitEnv::Token.name()) => {
+            RunPlace::Sandbox { image: None }
+        }
+        None => RunPlace::Text,
+    }
+}
+
+/// Sandbox mode iff a work tree is wired, the card has an agent and
+/// [`run_place`] says sandbox; otherwise text inference.
+fn select_mode(wt: Option<&WorkTree>, card: &CardRow, agent_env: &task_rs::AgentEnv) -> RunMode {
+    let (Some(_), Some(agent), RunPlace::Sandbox { image }) = (
         wt,
         card.agent_name.as_deref(),
-        card.image
-            .as_deref()
-            .map(str::trim)
-            .filter(|i| !i.is_empty()),
+        run_place(card.image.as_deref(), agent_env),
     ) else {
         return RunMode::Text;
     };
@@ -336,7 +361,7 @@ fn select_mode(wt: Option<&WorkTree>, card: &CardRow) -> RunMode {
         slot: slot_key(agent, card.id),
         agent: agent.to_owned(),
         task: card.id.to_string(),
-        image: image.to_owned(),
+        image,
         // decided from the agent's policy once it is loaded
         network: false,
     })
@@ -504,6 +529,11 @@ pub async fn run_card(
     card.agent_name = crate::infra::settings::default_agent::or_default(card.agent_name.as_deref());
     let agent = card.agent_name.clone().unwrap_or_default();
     if app.cards.set_run_start(card_id, &agent).await.is_ok() {
+        // a new run starts with no progress: an earlier run's "retry 5/5"
+        // must not show under it (card 39 showed one from three days before)
+        if has_progress(&card) {
+            write_progress(app, card_id, serde_json::Value::Null).await;
+        }
         crate::app::events::publish(crate::app::events::EventKind::Card);
         log_event(app, card_id, RUN_EVENT_RUN, &agent).await;
     }
@@ -513,7 +543,15 @@ pub async fn run_card(
         cancel: &cancel,
         context,
     };
-    let record = match select_mode(wt, &card) {
+    // the agent's env decides whether its card needs the sandbox (GitHub)
+    let agent_env = match agent.is_empty() {
+        true => task_rs::AgentEnv::default(),
+        false => match app.agents.by_name(&agent).await {
+            Ok(Some(cfg)) => cfg.env(),
+            _ => task_rs::AgentEnv::default(),
+        },
+    };
+    let record = match select_mode(wt, &card, &agent_env) {
         RunMode::Text => execute(app, engine.as_ref(), engines, &card, &ctx).await,
         RunMode::Work(run) => {
             execute_work(
@@ -963,7 +1001,7 @@ async fn execute_work(
     // Files touched from here on are this run's outputs (artifact scan).
     let started = std::time::SystemTime::now();
     let work_tree = match wt
-        .spawn_task(&run.agent, &run.slot, &run.task, Some(run.image.clone()))
+        .spawn_task(&run.agent, &run.slot, &run.task, run.image.clone())
         .await
     {
         Ok(tree) => tree,
@@ -1138,6 +1176,14 @@ async fn report_progress(
 }
 
 /// Persist a progress snapshot into the card state and publish the event.
+/// The card's state still holds a run's progress.
+fn has_progress(card: &CardRow) -> bool {
+    card.agent_state
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .is_some_and(|v| v.get(RUN_PROGRESS_KEY).is_some_and(|p| !p.is_null()))
+}
+
 async fn write_progress(app: &TaskApp, card_id: i64, progress: serde_json::Value) {
     let Ok(Some(card)) = app.cards.get(card_id).await else {
         return;
