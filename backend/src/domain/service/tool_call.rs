@@ -102,6 +102,10 @@ const PARAM_CLOSE_SPLIT: &str = "</parameter><parameter name=\"";
 const INVOKE_NAMED: &str = "<invoke name=\"";
 /// Heredoc operator in a shell command: its body sits on the next lines.
 const HEREDOC: &str = "<<";
+/// A line ending like a sentence is prose, not a command.
+const SENTENCE_ENDS: &[char] = &['.', ':', '!', '?'];
+/// A line starting with one of these continues the command before it.
+const CHAIN_STARTS: &[&str] = &["&&", "||", "|", ";"];
 /// Line continuation at the end of a shell line.
 const LINE_CONT: char = '\\';
 const XML_SEARCH: &str = "search";
@@ -193,9 +197,12 @@ impl ToolCall {
         lower
             .match_indices(marker.as_str())
             .filter(|(i, _)| {
-                // word boundary: not glued to a letter/digit before the marker
+                // word boundary: not glued to a letter/digit before the
+                // marker — except the exact upper-case `TOOL:` a model
+                // glued to its prose ("…read the outputTOOL: SHELL ls")
                 i.checked_sub(1)
                     .is_none_or(|p| !bytes[p].is_ascii_alphanumeric())
+                    || visible[*i..].starts_with(TOOL_PREFIX)
             })
             .map(|(i, _)| {
                 let rest = &visible[i + TOOL_PREFIX.len()..];
@@ -521,12 +528,42 @@ fn command_end(rest: &str) -> usize {
     while at < rest.len() {
         let next = line_end(rest, at + 1);
         if rest[at + 1..next].trim() == delim {
-            return next;
+            return follow_up_commands(rest, next);
         }
         at = next;
     }
     // no closing delimiter: keep the first line only, bash says why
     end
+}
+
+/// After a heredoc's delimiter, models often put the rest of the command on
+/// the next lines (`EOF` then `rustc a.rs && ./a`): keep the lines that look
+/// like commands, stop at a blank line or prose.
+fn follow_up_commands(rest: &str, mut end: usize) -> usize {
+    while end < rest.len() {
+        let next = line_end(rest, end + 1);
+        if !looks_like_command(&rest[end + 1..next]) {
+            break;
+        }
+        end = next;
+    }
+    end
+}
+
+/// A shell line, not prose: ASCII only, not ending like a sentence, and
+/// starting with a chain operator or a command-shaped word.
+fn looks_like_command(line: &str) -> bool {
+    let line = line.trim();
+    if line.is_empty() || !line.is_ascii() || line.ends_with(SENTENCE_ENDS) {
+        return false;
+    }
+    if CHAIN_STARTS.iter().any(|op| line.starts_with(op)) {
+        return true;
+    }
+    let word = line.split_whitespace().next().unwrap_or_default();
+    word.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_./~-=$".contains(c))
+        && line.contains(' ')
 }
 
 /// Index of the end of the line that starts at `from`.
