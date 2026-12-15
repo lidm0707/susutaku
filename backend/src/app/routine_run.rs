@@ -51,6 +51,9 @@ pub const EARLIER_RUN_CHARS: usize = 1500;
 pub const CONTINUE_MAX: usize = 3;
 /// A reply this close to [`INFER_MAX_TOKENS`] counts as cut off.
 pub const CUT_MARGIN_TOKENS: usize = 8;
+/// A whole HTML page ends with this tag: once it is there, a reply that hit
+/// the length limit is complete, not cut.
+const HTML_END_TAG: &str = "</html>";
 
 pub const NOTE_FILE_WRITTEN: &str = "file written";
 pub const NOTE_NO_FOLDER: &str = "this run has no folder to write to";
@@ -709,12 +712,21 @@ pub async fn run_loop(
     }
 }
 
+/// True when `text` is a complete HTML document (it closes with `</html>`):
+/// a page that ends right at the length limit needs no continuation.
+pub fn is_whole_page(text: &str) -> bool {
+    let end = text.trim_end();
+    end.len() >= HTML_END_TAG.len()
+        && end.is_char_boundary(end.len() - HTML_END_TAG.len())
+        && end[end.len() - HTML_END_TAG.len()..].eq_ignore_ascii_case(HTML_END_TAG)
+}
+
 /// A final answer cut at the length limit is asked to continue (up to
 /// [`CONTINUE_MAX`] times); one still cut after that says so.
 async fn complete(engine: &Arc<dyn Inference>, base: &str, reply: Reply) -> String {
     let Reply { mut text, mut cut } = reply;
     for _ in 0..CONTINUE_MAX {
-        if !cut {
+        if !cut || is_whole_page(&text) {
             return text;
         }
         let more = infer(
@@ -730,7 +742,7 @@ async fn complete(engine: &Arc<dyn Inference>, base: &str, reply: Reply) -> Stri
             Err(_) => break,
         }
     }
-    if cut {
+    if cut && !is_whole_page(&text) {
         text.push_str(NOTE_CUT);
     }
     text
