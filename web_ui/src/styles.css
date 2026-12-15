@@ -115,8 +115,8 @@ body {
 }
 
 /* The art itself: a box with the image's own aspect ratio, anchored
-   bottom-left (same place `contain` put it), so the eyelids and the
-   "z z Z" can be placed in percent of the picture. */
+   bottom-left (same place `contain` put it), so every layer below can be
+   placed in percent of the picture (1670 x 941 px). */
 .bg-figure {
   --doze-cycle: 18s;
   position: absolute;
@@ -124,39 +124,127 @@ body {
   bottom: 0;
   width: min(100%, calc(100vh * 1670 / 941));
   aspect-ratio: 1670 / 941;
-  background: url("/bg.png") center / 100% 100% no-repeat;
   /* she sits at the desk: slump and nod from the elbow on the desk */
   transform-origin: 36% 100%;
   animation: bg-doze var(--doze-cycle) ease-in-out infinite;
   will-change: transform;
 }
 
-/* eyelids drawn over each eye: skin with a lash line, they close top-down */
-.bg-lid {
+/* full-size copies of the art; parts are cut out with clip-path */
+.bg-layer {
   position: absolute;
-  border-radius: 45% 45% 50% 50% / 30% 30% 70% 70%;
-  background: linear-gradient(180deg, #f9d9d4 0%, #f4c3bf 80%);
-  border-bottom: 2px solid #3b2a4a;
-  box-shadow: 0 0 3px 1px rgba(244, 195, 191, 0.85);
-  transform-origin: 50% 0;
+  inset: 0;
+  background: url("/bg.png") center / 100% 100% no-repeat;
+}
+
+/* the base has soft holes where the moving parts sit; each part shows
+   only through the matching feathered mask (they float on a transparent
+   background, so nothing is left behind when they move) */
+.bg-base {
+  mask: url("/mascot/mask-base.svg") center / 100% 100% no-repeat luminance;
+}
+
+.bg-antenna {
+  mask: url("/mascot/mask-antenna.svg") center / 100% 100% no-repeat luminance;
+  transform-origin: 35.93% 23.91%;
+  animation:
+    bg-antenna-sway 4.6s ease-in-out infinite alternate,
+    bg-antenna-droop var(--doze-cycle) ease-in-out infinite;
+}
+
+.bg-hearts {
+  mask: url("/mascot/mask-hearts.svg") center / 100% 100% no-repeat luminance;
+  transform-origin: 49.88% 38.26%;
+  animation: bg-heartbeat 2.4s ease-in-out infinite;
+}
+
+.bg-orb {
+  mask: url("/mascot/mask-orb.svg") center / 100% 100% no-repeat luminance;
+  animation: bg-orb 6s ease-in-out infinite;
+}
+
+/* face frames made from the art (img2img: half-closed and closed eyes),
+   cross-faded over the face; the mask keeps only eyes and mouth */
+.bg-face {
+  position: absolute;
+  left: 19.04%;
+  top: 28.48%;
+  width: 22.99%;
+  height: 40.81%;
+  mask:
+    radial-gradient(18% 13% at 33% 42%, #000 55%, transparent 100%),
+    radial-gradient(18% 13% at 69% 56%, #000 55%, transparent 100%),
+    radial-gradient(12% 9% at 45% 63%, #000 50%, transparent 100%);
+}
+
+.bg-face span {
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
   opacity: 0;
-  animation: bg-lid var(--doze-cycle) ease-in-out infinite;
 }
 
-.bg-lid-left {
-  left: 24.4%;
-  top: 43.1%;
-  width: 4.6%;
-  height: 4.5%;
-  rotate: 12deg;
+.bg-face-half {
+  background-image: url("/mascot/face-half.jpg");
+  animation: bg-face-half var(--doze-cycle) ease-in-out infinite;
 }
 
-.bg-lid-right {
-  left: 32.7%;
-  top: 48.9%;
-  width: 4.4%;
-  height: 4.9%;
-  rotate: 18deg;
+.bg-face-closed {
+  background-image: url("/mascot/face-closed.jpg");
+  animation: bg-face-closed var(--doze-cycle) ease-in-out infinite;
+}
+
+/* a light band sweeping down the hologram screen */
+.bg-screen {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  clip-path: polygon(2.1% 55.79%, 18.26% 60.57%, 19.46% 85.55%, 1.8% 84.48%);
+}
+
+.bg-screen::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 52%;
+  width: 22%;
+  height: 4%;
+  background: linear-gradient(180deg, transparent, rgba(225, 250, 255, 0.5) 50%, transparent);
+  animation: bg-scan 4.5s linear infinite;
+}
+
+/* steam from the mug */
+.bg-steam {
+  position: absolute;
+  left: 27.6%;
+  top: 68%;
+  width: 5.6%;
+  height: 20%;
+}
+
+.bg-steam span {
+  position: absolute;
+  bottom: 0;
+  left: 28%;
+  width: 44%;
+  height: 40%;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(235, 246, 255, 0.85), transparent);
+  filter: blur(1.5px);
+  opacity: 0;
+  animation: bg-steam 4.2s ease-out infinite;
+}
+
+.bg-steam span:nth-child(2) {
+  left: 10%;
+  animation-delay: 1.4s;
+}
+
+.bg-steam span:nth-child(3) {
+  left: 50%;
+  animation-delay: 2.8s;
 }
 
 .bg-zzz {
@@ -231,30 +319,122 @@ body {
   }
 }
 
-/* eyes: heavy at the first nod, closed through the sleep, snap open */
-@keyframes bg-lid {
+/* eyes get heavy at the first nod, half open again, then close for the
+   sleep; on waking both frames fade out fast (eyes snap open) */
+@keyframes bg-face-half {
   0%,
-  20% {
+  17% {
     opacity: 0;
-    transform: scaleY(0.2);
   }
-  24% {
+  21% {
     opacity: 1;
-    transform: scaleY(0.75);
   }
-  27% {
+  25% {
+    opacity: 0.3;
+  }
+  30%,
+  72% {
     opacity: 1;
-    transform: scaleY(0.35);
   }
-  33%,
-  73% {
-    opacity: 1;
-    transform: scaleY(1);
-  }
-  74.5%,
+  74%,
   100% {
     opacity: 0;
-    transform: scaleY(0.2);
+  }
+}
+
+@keyframes bg-face-closed {
+  0%,
+  30% {
+    opacity: 0;
+  }
+  36%,
+  72% {
+    opacity: 1;
+  }
+  73.5%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes bg-antenna-sway {
+  from {
+    rotate: -1.4deg;
+  }
+  to {
+    rotate: 1.4deg;
+  }
+}
+
+/* the antenna droops while she sleeps and springs up when she wakes */
+@keyframes bg-antenna-droop {
+  0%,
+  20% {
+    transform: rotate(0deg);
+  }
+  40%,
+  71% {
+    transform: rotate(3.5deg);
+  }
+  74.5% {
+    transform: rotate(-2.5deg);
+  }
+  78% {
+    transform: rotate(1deg);
+  }
+  82%,
+  100% {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes bg-heartbeat {
+  0%,
+  40%,
+  100% {
+    transform: scale(1);
+  }
+  10% {
+    transform: scale(1.12);
+  }
+  20% {
+    transform: scale(1.02);
+  }
+  30% {
+    transform: scale(1.08);
+  }
+}
+
+@keyframes bg-orb {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  50% {
+    transform: translate(0.3%, -1.2%);
+  }
+}
+
+@keyframes bg-scan {
+  from {
+    transform: translateY(0);
+  }
+  to {
+    transform: translateY(900%);
+  }
+}
+
+@keyframes bg-steam {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.6, 0.8);
+  }
+  25% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-20%, -120%) scale(1.3, 1.4);
   }
 }
 
@@ -268,10 +448,7 @@ body {
   46% {
     opacity: 1;
   }
-  60% {
-    opacity: 0;
-    transform: translate(0.6em, -2.4em) scale(1.1);
-  }
+  60%,
   100% {
     opacity: 0;
     transform: translate(0.6em, -2.4em) scale(1.1);
@@ -282,11 +459,15 @@ body {
   .bg-art,
   .bg-art::before,
   .bg-art::after,
-  .bg-figure {
+  .bg-figure,
+  .bg-figure *,
+  .bg-figure *::after {
     animation: none;
   }
 
-  .bg-lid,
+  .bg-face,
+  .bg-steam,
+  .bg-screen,
   .bg-zzz {
     display: none;
   }
