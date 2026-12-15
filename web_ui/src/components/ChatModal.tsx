@@ -3,6 +3,7 @@ import { useLocation } from "react-router-dom";
 import { Bot, Brain, Camera, Crosshair, ExternalLink, Link2, MessageSquarePlus, PanelRight, Send, Wrench, X } from "lucide-react";
 import {
   API_BASE,
+  authed_fetch,
   ApiError,
   cancel_chat_run,
   chat_codex,
@@ -900,7 +901,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
         on_event?.({ type: "approval", id: p.id, call: p.call });
       }
     }, APPROVAL_POLL_MS);
-    const res = await fetch(`${API_BASE}/api/chat`, {
+    const res = await authed_fetch(`${API_BASE}/api/chat`, {
       method: "POST",
       headers,
       body: JSON.stringify({

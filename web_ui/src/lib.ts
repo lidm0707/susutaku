@@ -238,7 +238,7 @@ export interface ClientEnv {
 export type ClientEnvInput = Pick<ClientEnv, "user_agent" | "platform" | "language" | "timezone" | "screen" | "workspace_path">;
 
 export async function fetch_client_env(): Promise<ClientEnv> {
-  const res = await fetch(`${API_BASE}/api/settings/client-env`);
+  const res = await authed_fetch(`${API_BASE}/api/settings/client-env`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -246,7 +246,7 @@ export async function fetch_client_env(): Promise<ClientEnv> {
 export async function save_client_env(
   env: ClientEnvInput
 ): Promise<ClientEnv> {
-  const res = await fetch(`${API_BASE}/api/settings/client-env`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/client-env`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(env),
@@ -262,7 +262,7 @@ export interface EnvVar {
 }
 
 export async function fetch_env_vars(): Promise<EnvVar[]> {
-  const res = await fetch(`${API_BASE}/api/settings/env-vars`);
+  const res = await authed_fetch(`${API_BASE}/api/settings/env-vars`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   const body = await res.json();
   return body.vars as EnvVar[];
@@ -273,7 +273,7 @@ export async function set_env_var(
   value?: string,
   secret = false
 ): Promise<EnvVar[]> {
-  const res = await fetch(`${API_BASE}/api/settings/env-vars`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/env-vars`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, value, secret }),
@@ -284,7 +284,7 @@ export async function set_env_var(
 }
 
 export async function remove_env_var(name: string): Promise<EnvVar[]> {
-  const res = await fetch(
+  const res = await authed_fetch(
     `${API_BASE}/api/settings/env-vars/${encodeURIComponent(name)}`,
     { method: "DELETE" }
   );
@@ -356,6 +356,16 @@ export function connect_events(on_event: (e: BoardEvent) => void): () => void {
     if (retry != null) window.clearTimeout(retry);
     ws?.close();
   };
+}
+
+/// `fetch` plus the login token: same Response, no throwing, no toast. Every
+/// `/api` route needs a login, so raw calls (streams, status-specific handling)
+/// go through this instead of bare `fetch`.
+export function authed_fetch(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  const token = get_token();
+  if (token && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${token}`);
+  return fetch(url, { ...init, headers });
 }
 
 async function api(path: string, opts: RequestInit = {}, silent = false): Promise<Response> {
@@ -461,13 +471,13 @@ export async function fetch_host_spec(): Promise<HostSpec> {
 }
 
 export async function fetch_models(): Promise<ModelInfo[]> {
-  const res = await fetch(`${API_BASE}/api/models`);
+  const res = await authed_fetch(`${API_BASE}/api/models`);
   if (!res.ok) throw new Error(`${res.status} fetching models`);
   return res.json();
 }
 
 export async function select_model(name: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/models/select`, {
+  const res = await authed_fetch(`${API_BASE}/api/models/select`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name }),
@@ -476,7 +486,7 @@ export async function select_model(name: string): Promise<void> {
 }
 
 export async function codex_start(): Promise<{ authorize_url: string }> {
-  const res = await fetch(`${API_BASE}/api/auth/codex/start`, { method: "POST" });
+  const res = await authed_fetch(`${API_BASE}/api/auth/codex/start`, { method: "POST" });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
@@ -488,13 +498,13 @@ export interface CodexStatus {
 }
 
 export async function codex_status(): Promise<CodexStatus> {
-  const res = await fetch(`${API_BASE}/api/auth/codex/status`);
+  const res = await authed_fetch(`${API_BASE}/api/auth/codex/status`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
 
 export async function fetch_codex_models(): Promise<CodexModel[]> {
-  const res = await fetch(`${API_BASE}/api/auth/codex/models`);
+  const res = await authed_fetch(`${API_BASE}/api/auth/codex/models`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -505,7 +515,7 @@ export async function chat_codex(
   thread_id?: number,
   card_id?: number
 ): Promise<ChatReply> {
-  const res = await fetch(`${API_BASE}/api/chat/codex`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat/codex`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message, model, thread_id, card_id }),
@@ -515,13 +525,13 @@ export async function chat_codex(
 }
 
 export async function claude_start(): Promise<{ authorize_url: string }> {
-  const res = await fetch(`${API_BASE}/api/auth/claude/start`, { method: "POST" });
+  const res = await authed_fetch(`${API_BASE}/api/auth/claude/start`, { method: "POST" });
   if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
 export async function claude_callback(code: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/auth/claude/callback`, {
+  const res = await authed_fetch(`${API_BASE}/api/auth/claude/callback`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ code }),
@@ -530,13 +540,13 @@ export async function claude_callback(code: string): Promise<void> {
 }
 
 export async function claude_status(): Promise<CodexStatus> {
-  const res = await fetch(`${API_BASE}/api/auth/claude/status`);
+  const res = await authed_fetch(`${API_BASE}/api/auth/claude/status`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
 
 export async function chat_claude(message: string): Promise<ChatReply> {
-  const res = await fetch(`${API_BASE}/api/chat/claude`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat/claude`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ message }),
@@ -550,13 +560,13 @@ export interface AlertSettings {
 }
 
 export async function fetch_alert_settings(): Promise<AlertSettings> {
-  const res = await fetch(`${API_BASE}/api/settings/alerts`);
+  const res = await authed_fetch(`${API_BASE}/api/settings/alerts`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
 
 export async function save_alert_settings(webhook_url: string | null): Promise<AlertSettings> {
-  const res = await fetch(`${API_BASE}/api/settings/alerts`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/alerts`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ webhook_url }),
@@ -566,7 +576,7 @@ export async function save_alert_settings(webhook_url: string | null): Promise<A
 }
 
 export async function fetch_zai_settings(): Promise<ZaiSettings> {
-  const res = await fetch(`${API_BASE}/api/settings/zai`);
+  const res = await authed_fetch(`${API_BASE}/api/settings/zai`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -576,7 +586,7 @@ export async function save_zai_schedule(
   say_hi_interval_mins: number | null,
   timezone: string | null
 ): Promise<ZaiSettings> {
-  const res = await fetch(`${API_BASE}/api/settings/zai`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/zai`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ say_hi_time, say_hi_interval_mins, timezone }),
@@ -586,7 +596,7 @@ export async function save_zai_schedule(
 }
 
 export async function save_zai_settings(api_key: string, model: string): Promise<ZaiSettings> {
-  const res = await fetch(`${API_BASE}/api/settings/zai`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/zai`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ api_key, model }),
@@ -648,7 +658,7 @@ export async function save_local_settings(endpoint: string, api_key?: string): P
 }
 
 export async function zai_model_action(req: ZaiModelAction): Promise<ZaiSettings> {
-  const res = await fetch(`${API_BASE}/api/settings/zai/models`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/zai/models`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(req),
@@ -673,19 +683,19 @@ export interface PlatformQuota {
 }
 
 export async function fetch_quota_board(): Promise<PlatformQuota[]> {
-  const res = await fetch(`${API_BASE}/api/quota`);
+  const res = await authed_fetch(`${API_BASE}/api/quota`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return (await res.json()).platforms;
 }
 
 export async function fetch_zai_quota(): Promise<ZaiQuota> {
-  const res = await fetch(`${API_BASE}/api/settings/zai/quota`);
+  const res = await authed_fetch(`${API_BASE}/api/settings/zai/quota`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
 
 export async function zai_say_hi(): Promise<{ ok: boolean; reply: string }> {
-  const res = await fetch(`${API_BASE}/api/settings/zai/hi`, { method: "POST" });
+  const res = await authed_fetch(`${API_BASE}/api/settings/zai/hi`, { method: "POST" });
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -702,7 +712,7 @@ export async function chat_zai(
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = get_token();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/chat/zai`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat/zai`, {
     method: "POST",
     headers,
     body: JSON.stringify({ message, model: model || undefined, system, agent, thread_id, image, project_id }),
@@ -848,7 +858,7 @@ export async function chat_zai_stream(
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = get_token();
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/chat/zai/stream`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat/zai/stream`, {
     method: "POST",
     headers,
     body: JSON.stringify({ message, model: model || undefined, system, agent, thread_id, image, run_id, project_id, card_id }),
@@ -887,7 +897,7 @@ export async function cancel_chat_run(run_id: string): Promise<void> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = get_token();
   if (token) headers.Authorization = `Bearer ${token}`;
-  await fetch(`${API_BASE}/api/chat/zai/cancel`, {
+  await authed_fetch(`${API_BASE}/api/chat/zai/cancel`, {
     method: "POST",
     headers,
     body: JSON.stringify({ run_id }),
@@ -962,7 +972,7 @@ export interface ChatMessageRow {
 
 export async function fetch_chat_threads(project_id?: number | null): Promise<ChatThreadRow[]> {
   const qs = project_id == null ? "" : `?project_id=${project_id}`;
-  const res = await fetch(`${API_BASE}/api/chat/threads${qs}`);
+  const res = await authed_fetch(`${API_BASE}/api/chat/threads${qs}`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -972,7 +982,7 @@ export async function create_chat_thread(
   title: string,
   project_id?: number | null
 ): Promise<ChatThreadRow> {
-  const res = await fetch(`${API_BASE}/api/chat/threads`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat/threads`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ agent, title, project_id: project_id ?? null }),
@@ -982,7 +992,7 @@ export async function create_chat_thread(
 }
 
 export async function fetch_chat_messages(thread_id: number): Promise<ChatMessageRow[]> {
-  const res = await fetch(`${API_BASE}/api/chat/threads/${thread_id}`);
+  const res = await authed_fetch(`${API_BASE}/api/chat/threads/${thread_id}`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -996,7 +1006,7 @@ export interface LiveTurn {
 }
 
 export async function fetch_live_turns(thread_id: number): Promise<LiveTurn[]> {
-  const res = await fetch(`${API_BASE}/api/chat/threads/${thread_id}/live`);
+  const res = await authed_fetch(`${API_BASE}/api/chat/threads/${thread_id}/live`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -1004,7 +1014,7 @@ export async function fetch_live_turns(thread_id: number): Promise<LiveTurn[]> {
 /// Zed-style compaction: the backend summarizes the transcript and collapses
 /// the stored history into that summary; returns the summary text.
 export async function compact_chat_thread(thread_id: number): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/chat/threads/${thread_id}/compact`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat/threads/${thread_id}/compact`, {
     method: "POST",
   });
   if (!res.ok) throw new ApiError(res.status, await res.text());
@@ -1013,12 +1023,12 @@ export async function compact_chat_thread(thread_id: number): Promise<string> {
 }
 
 export async function delete_chat_thread(thread_id: number): Promise<void> {
-  const res = await fetch(`${API_BASE}/api/chat/threads/${thread_id}`, { method: "DELETE" });
+  const res = await authed_fetch(`${API_BASE}/api/chat/threads/${thread_id}`, { method: "DELETE" });
   if (!res.ok) throw new ApiError(res.status, await res.text());
 }
 
 export async function render_prompt(sections: PromptSection[]): Promise<RenderedPrompt> {
-  const res = await fetch(`${API_BASE}/api/prompts/render`, {
+  const res = await authed_fetch(`${API_BASE}/api/prompts/render`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sections }),
@@ -1028,13 +1038,13 @@ export async function render_prompt(sections: PromptSection[]): Promise<Rendered
 }
 
 export async function fetch_system_prompt(): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/settings/system-prompt`);
+  const res = await authed_fetch(`${API_BASE}/api/settings/system-prompt`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return (await res.json()).prompt;
 }
 
 export async function save_system_prompt(prompt: string): Promise<string> {
-  const res = await fetch(`${API_BASE}/api/settings/system-prompt`, {
+  const res = await authed_fetch(`${API_BASE}/api/settings/system-prompt`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ prompt }),
@@ -1044,13 +1054,13 @@ export async function save_system_prompt(prompt: string): Promise<string> {
 }
 
 export async function fetch_sandboxes(): Promise<SandboxDir[]> {
-  const res = await fetch(`${API_BASE}/api/sandbox`);
+  const res = await authed_fetch(`${API_BASE}/api/sandbox`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
 
 export async function purge_sandbox(pid: number): Promise<{ removed: boolean }> {
-  const res = await fetch(`${API_BASE}/api/sandbox/purge`, {
+  const res = await authed_fetch(`${API_BASE}/api/sandbox/purge`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ pid }),
@@ -1060,7 +1070,7 @@ export async function purge_sandbox(pid: number): Promise<{ removed: boolean }> 
 }
 
 export async function sweep_sandboxes(): Promise<{ removed: number }> {
-  const res = await fetch(`${API_BASE}/api/sandbox/sweep`, { method: "POST" });
+  const res = await authed_fetch(`${API_BASE}/api/sandbox/sweep`, { method: "POST" });
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -1125,7 +1135,7 @@ export interface SandboxLogEntry {
 }
 
 export async function fetch_sandbox_logs(path: string): Promise<SandboxLogEntry[]> {
-  const res = await fetch(`${API_BASE}/api/sandbox/logs?path=${encodeURIComponent(path)}`);
+  const res = await authed_fetch(`${API_BASE}/api/sandbox/logs?path=${encodeURIComponent(path)}`);
   if (!res.ok) throw new ApiError(res.status, await res.text());
   return res.json();
 }
@@ -1314,7 +1324,7 @@ export async function chat(
   };
   const token = get_token();
   if (token) headers["Authorization"] = `Bearer ${token}`;
-  const res = await fetch(`${API_BASE}/api/chat`, {
+  const res = await authed_fetch(`${API_BASE}/api/chat`, {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -1335,7 +1345,7 @@ export async function cancel_card_run(id: number): Promise<boolean> {
 const headers: Record<string, string> = { "Content-Type": "application/json" };
 const token = get_token();
 if (token) headers.Authorization = `Bearer ${token}`;
-const res = await fetch(`${API_BASE}/api/task/cards/${id}/cancel`, {
+const res = await authed_fetch(`${API_BASE}/api/task/cards/${id}/cancel`, {
   method: "POST",
   headers,
 });
