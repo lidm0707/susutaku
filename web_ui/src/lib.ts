@@ -172,6 +172,8 @@ export interface RunProgress {
   last_output?: string;
   /** true while the run is waiting to retry inference */
   retry?: boolean;
+  /** true while the run waits out a provider rate limit (no round/rounds; last_output says how long) */
+  rate_limited?: boolean;
   updated_at: string;
 }
 
@@ -1224,7 +1226,7 @@ export async function fetch_card_events(card_id: number, after = 0): Promise<Run
 
 export interface ActiveRun {
   card: Card;
-  progress: { round: number; rounds: number; last_tool: string } | null;
+  progress: { round: number; rounds: number; last_tool: string; rate_limited?: boolean } | null;
 }
 
 export async function fetch_active_runs(): Promise<ActiveRun[]> {

@@ -18,7 +18,8 @@ use task_rs::store::{CardRow, RunRecordNew, StoreError};
 use task_rs::{AgentConfigRow, Decision, Permissions, SkillRow, TaskStatus};
 
 use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
-use crate::domain::valueobject::{MemName, MemScope};
+use crate::domain::valueobject::rate_limit::RATE_LIMIT_WAIT_BUDGET_SECS;
+use crate::domain::valueobject::{MemName, MemScope, RateLimit};
 use crate::infra::mem_notes::MemNotes;
 use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
@@ -824,8 +825,15 @@ pub const RETRY_LABEL: &str = "retry";
 pub const RETRY_NEXT_IN: &str = "next in";
 pub const RETRY_ATTEMPTS_NOTE: &str = "attempts";
 
+pub const NOTE_RATE_LIMITED: &str = "rate limit: ";
+/// How often a rate-limit wait checks the card's cancel flag.
+pub const RATE_LIMIT_CANCEL_POLL_MS: u64 = 1000;
+
 /// One inference turn with bounded retries. Every failed attempt is written
 /// to the card progress so the UI can show the retry count and next retry.
+/// A rate limit is not an ordinary failure: it waits for the provider
+/// (backoff, or until a near reset) within `RATE_LIMIT_WAIT_BUDGET_SECS`,
+/// and stops at once with the reset time when the quota is used up.
 async fn submit_retry(
     app: &TaskApp,
     card_id: i64,
@@ -835,21 +843,91 @@ async fn submit_retry(
     prompt: String,
     max_tokens: usize,
 ) -> Result<String, String> {
-    for attempt in 1..=INFER_RETRY_MAX {
-        match submit(engine, engines, cfg, prompt.clone(), max_tokens).await {
+    let mut failures = 0usize;
+    let mut throttles = 0u32;
+    let mut waited = std::time::Duration::ZERO;
+    let budget = std::time::Duration::from_secs(RATE_LIMIT_WAIT_BUDGET_SECS);
+    loop {
+        let e = match submit(engine, engines, cfg, prompt.clone(), max_tokens).await {
             Ok(text) => {
                 log_event(app, card_id, RUN_EVENT_GEN, &text).await;
                 return Ok(text);
             }
-            Err(e) if attempt < INFER_RETRY_MAX => {
-                tracing::warn!(attempt, error = %e, "inference retry scheduled");
-                report_retry(app, card_id, attempt).await;
-                tokio::time::sleep(std::time::Duration::from_millis(INFER_RETRY_DELAY_MS)).await;
+            Err(e) => e,
+        };
+        if let Some(limit) = RateLimit::detect(&e) {
+            let left = budget.saturating_sub(waited);
+            let Some(wait) = limit.wait(throttles, unix_now(), left) else {
+                return Err(format!("{NOTE_RATE_LIMITED}{} — {e}", limit.describe()));
+            };
+            tracing::warn!(card_id, wait_s = wait.as_secs(), error = %e, "rate limited, waiting");
+            throttles += 1;
+            waited += wait;
+            report_rate_limit(app, card_id, &limit, wait).await;
+            if !wait_unless_cancelled(card_id, wait).await {
+                return Err(NOTE_RUN_CANCELLED.to_owned());
             }
-            Err(e) => return Err(format!("{e} after {INFER_RETRY_MAX} {RETRY_ATTEMPTS_NOTE}")),
+            continue;
         }
+        failures += 1;
+        if failures >= INFER_RETRY_MAX {
+            return Err(format!("{e} after {INFER_RETRY_MAX} {RETRY_ATTEMPTS_NOTE}"));
+        }
+        tracing::warn!(attempt = failures, error = %e, "inference retry scheduled");
+        report_retry(app, card_id, failures).await;
+        tokio::time::sleep(std::time::Duration::from_millis(INFER_RETRY_DELAY_MS)).await;
     }
-    unreachable!("retry loop always returns")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// Sleep `wait`, waking early when the card's run is cancelled.
+/// False = cancelled.
+async fn wait_unless_cancelled(card_id: i64, wait: std::time::Duration) -> bool {
+    let poll = std::time::Duration::from_millis(RATE_LIMIT_CANCEL_POLL_MS);
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if run_cancelled(card_id) {
+            return false;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= until {
+            return true;
+        }
+        tokio::time::sleep(poll.min(until - now)).await;
+    }
+}
+
+fn run_cancelled(card_id: i64) -> bool {
+    cancel_registry()
+        .read()
+        .ok()
+        .and_then(|r| r.get(&card_id).map(CancelFlag::is_cancelled))
+        .unwrap_or(false)
+}
+
+/// Show the rate-limit wait on the card so a long pause never looks stuck.
+async fn report_rate_limit(
+    app: &TaskApp,
+    card_id: i64,
+    limit: &RateLimit,
+    wait: std::time::Duration,
+) {
+    let line = format!("{} — {RETRY_NEXT_IN} {}s", limit.describe(), wait.as_secs());
+    let progress = serde_json::json!({
+        "last_tool": PROGRESS_TOOL_INFER,
+        "last_output": line,
+        "retry": true,
+        "rate_limited": true,
+        "updated_at": now_iso(),
+    });
+    write_progress(app, card_id, progress).await;
+    log_event(app, card_id, RUN_EVENT_RETRY, &line).await;
 }
 
 async fn report_retry(app: &TaskApp, card_id: i64, failed_attempt: usize) {

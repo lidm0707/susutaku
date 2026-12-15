@@ -3558,16 +3558,18 @@ async fn answer_card_approval(
         .await
         .map_err(task_err)?;
     // Resume in the background: the run picks up the prior attempt's events.
+    // Detached like a manual run, so a resume that dies mid-way is recorded
+    // as failed instead of leaving the card "running" with no run.
     tokio::spawn(async move {
         let context = crate::app::card_run::prior_context(&state.app, id).await;
-        if let Err(e) = crate::app::card_run::run_card(
-            &state.app,
+        if let Err(e) = crate::app::card_run::run_card_detached(
+            state.app.store.clone(),
             state.engine.clone(),
-            state.engines.as_deref(),
+            state.engines.clone(),
             id,
             task_rs::TRIGGER_MANUAL,
-            state.wt.as_deref(),
-            context.as_deref(),
+            state.wt.clone(),
+            context,
         )
         .await
         {
