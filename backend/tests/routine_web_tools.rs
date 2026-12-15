@@ -467,8 +467,12 @@ fn whole_page_needs_the_closing_tag() {
 }
 
 #[tokio::test]
-async fn a_cut_off_tool_call_is_not_run() {
-    let (script, engine) = Scripted::engine(&["CUT:TOOL: SEARCH btc price", ANSWER]);
+async fn a_tool_call_still_cut_after_every_continue_is_not_run() {
+    // the first reply and each of the CONTINUE_MAX continues hit the limit
+    let cut = "CUT:TOOL: SEARCH btc price";
+    let mut replies = vec![cut; CONTINUE_MAX + 1];
+    replies.push(ANSWER);
+    let (script, engine) = Scripted::engine(&replies);
     let (counting, tools) = web();
     let policy = Permissions::default();
     let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
@@ -477,7 +481,29 @@ async fn a_cut_off_tool_call_is_not_run() {
 
     assert_eq!(run.output, ANSWER);
     assert_eq!(counting.searches.load(Ordering::SeqCst), 0);
-    assert!(script.prompt(1).contains(NOTE_CALL_CUT));
+    assert!(script.prompt(CONTINUE_MAX + 1).contains(NOTE_CALL_CUT));
+}
+
+/// Routine #27 lost every file it wrote: the coding block ran into the
+/// length limit and a cut call was dropped. It is now continued, joined
+/// and written.
+#[tokio::test]
+async fn a_file_block_cut_in_half_is_continued_and_written() {
+    let folder = Folder::new("cut-write");
+    let (first, rest) = FILE_BLOCK.split_at(FILE_BLOCK.len() / 2);
+    let first = format!("{CUT}{first}");
+    let (script, engine) = Scripted::engine(&[first.as_str(), rest, ANSWER]);
+    let policy = Permissions::from_stored(Some(ALLOW_LOCAL));
+    let tools = local(&policy, Some(&folder.0));
+
+    let run = run_loop(&engine, &tools, "task".to_owned()).await;
+
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join(FILE_PATH)).expect("file"),
+        FILE_BODY
+    );
+    assert!(script.prompt(2).contains(NOTE_FILE_WRITTEN));
+    assert!(run.output.starts_with(ANSWER));
 }
 
 fn earlier(output: &str, ok: bool) -> task_rs::RoutineRunRow {

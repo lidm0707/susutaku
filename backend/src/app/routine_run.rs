@@ -54,6 +54,8 @@ pub const CUT_MARGIN_TOKENS: usize = 8;
 /// A whole HTML page ends with this tag: once it is there, a reply that hit
 /// the length limit is complete, not cut.
 const HTML_END_TAG: &str = "</html>";
+/// A tool block ends with this tag: a cut reply that reached it is whole.
+const INVOKE_END_TAG: &str = "</invoke>";
 
 pub const NOTE_FILE_WRITTEN: &str = "file written";
 pub const NOTE_NO_FOLDER: &str = "this run has no folder to write to";
@@ -61,7 +63,7 @@ pub const NOTE_FOLDER_FULL: &str = "the routine folder is full: overwrite an exi
 pub const NOTE_SYMLINK: &str = "refused: that path is a symlink";
 pub const NOTE_NO_BOARD: &str = "the board cannot be read in this run";
 /// Fed back when a reply holding a tool call was cut at the length limit.
-pub const NOTE_CALL_CUT: &str = "your reply was cut off at the length limit before the tool call was complete: nothing was run. Send a smaller call (split a long file into several files).";
+pub const NOTE_CALL_CUT: &str = "your reply was cut off at the length limit before the tool call was complete, even after being continued: nothing was run. Send a smaller call (split a long file into several files).";
 /// Appended when a final answer is still cut after [`CONTINUE_MAX`] tries.
 pub const NOTE_CUT: &str = "\n\n[output cut off at the length limit]";
 const CONTINUE_HEAD: &str = "\n\n--- your answer so far (it was cut off at the length limit) ---\n";
@@ -686,9 +688,17 @@ pub async fn run_loop(
     let mut transcript = String::new();
     let mut written: Vec<String> = Vec::new();
     for _ in 0..ROUTINE_TOOL_ROUNDS {
-        let reply = match infer(engine, format!("{prompt}{transcript}")).await {
+        let base = format!("{prompt}{transcript}");
+        let reply = match infer(engine, base.clone()).await {
             Ok(reply) => reply,
             Err(note) => return fail(&note),
+        };
+        // A tool call cut at the length limit (a long file block) is
+        // continued like a long answer before it is judged.
+        let reply = if reply.cut && tools.offer.any() && ToolCall::offers(&reply.text) {
+            extend(engine, &base, reply).await
+        } else {
+            reply
         };
         let note = match next_step(reply, &tools.offer) {
             Step::Final(reply) => {
@@ -731,10 +741,26 @@ pub fn is_whole_page(text: &str) -> bool {
 /// A final answer cut at the length limit is asked to continue (up to
 /// [`CONTINUE_MAX`] times); one still cut after that says so.
 async fn complete(engine: &Arc<dyn Inference>, base: &str, reply: Reply) -> String {
+    let Reply { mut text, cut } = extend(engine, base, reply).await;
+    if cut && !is_whole_page(&text) {
+        text.push_str(NOTE_CUT);
+    }
+    text
+}
+
+/// True when a reply that hit the length limit is still whole: a complete
+/// HTML page, or a tool block that closed (`</invoke>`).
+fn is_finished(text: &str) -> bool {
+    is_whole_page(text) || text.trim_end().ends_with(INVOKE_END_TAG)
+}
+
+/// Asks a reply cut at the length limit to go on (up to [`CONTINUE_MAX`]
+/// times) and joins the parts; `cut` stays set when it never finished.
+async fn extend(engine: &Arc<dyn Inference>, base: &str, reply: Reply) -> Reply {
     let Reply { mut text, mut cut } = reply;
     for _ in 0..CONTINUE_MAX {
-        if !cut || is_whole_page(&text) {
-            return text;
+        if !cut || is_finished(&text) {
+            return Reply { text, cut: false };
         }
         let more = infer(
             engine,
@@ -749,10 +775,8 @@ async fn complete(engine: &Arc<dyn Inference>, base: &str, reply: Reply) -> Stri
             Err(_) => break,
         }
     }
-    if cut && !is_whole_page(&text) {
-        text.push_str(NOTE_CUT);
-    }
-    text
+    let cut = cut && !is_finished(&text);
+    Reply { text, cut }
 }
 
 /// The answer plus the files this run really wrote (nothing when none).
