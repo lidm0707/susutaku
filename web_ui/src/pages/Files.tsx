@@ -22,6 +22,7 @@ import {
   upload_file,
   type FileEntry,
 } from "../lib.js";
+import { Eol, detect_eol, tab_edit, to_disk, to_editor } from "../features/files/editor_text.js";
 import { PromptModal, SlideOver } from "../ui/Overlay.js";
 import { Button } from "../ui/controls.js";
 import { toast } from "../ui/Toast.js";
@@ -58,11 +59,13 @@ function cut_path(root: string): string {
 
 type Prompt = { kind: "folder" } | { kind: "file" } | { kind: "rename"; entry: FileEntry };
 
-/// A text file open in the editor: `saved` is what is on disk.
+/// A text file open in the editor: `saved` is what is on disk (with `\n`
+/// line endings, like `text`); `eol` is the file's own line ending.
 interface Editing {
   name: string;
   saved: string;
   text: string;
+  eol: Eol;
 }
 
 /// Writes `text` as the file `name` in `dir` (creates or replaces it).
@@ -125,8 +128,9 @@ export default function Files() {
       set_path(join(path, entry.name));
     } else if (file_is_text(entry.name) && entry.size <= PREVIEW_MAX_BYTES) {
       try {
-        const text = await (await fetch_file_blob(join(path, entry.name))).text();
-        set_editing({ name: entry.name, saved: text, text });
+        const disk = await (await fetch_file_blob(join(path, entry.name))).text();
+        const text = to_editor(disk);
+        set_editing({ name: entry.name, saved: text, text, eol: detect_eol(disk) });
       } catch {
         /* api() already toasted */
       }
@@ -152,8 +156,8 @@ export default function Files() {
 
   async function save_editing() {
     if (!editing || busy) return;
-    const { name, text } = editing;
-    if (!(await run(() => save_text(path, name, text), `${name} saved`))) return;
+    const { name, text, eol } = editing;
+    if (!(await run(() => save_text(path, name, to_disk(text, eol)), `${name} saved`))) return;
     set_editing((cur) => (cur && cur.name === name ? { ...cur, saved: text } : cur));
   }
 
@@ -172,7 +176,7 @@ export default function Files() {
         return;
       }
       void run(() => save_text(path, value, ""), `file "${value}" created`).then(
-        (ok) => ok && set_editing({ name: value, saved: "", text: "" }),
+        (ok) => ok && set_editing({ name: value, saved: "", text: "", eol: Eol.Lf }),
       );
     } else {
       void run(() => rename_file(join(path, prompt.entry.name), join(path, value)), `renamed to "${value}"`);
@@ -328,11 +332,21 @@ export default function Files() {
                 if ((e.metaKey || e.ctrlKey) && e.key === "s") {
                   e.preventDefault();
                   void save_editing();
+                } else if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                  // indent like a code editor; Esc closes the panel
+                  e.preventDefault();
+                  const ta = e.currentTarget;
+                  const next = tab_edit(ta.value, ta.selectionStart, ta.selectionEnd, e.shiftKey);
+                  set_editing({ ...editing, text: next.value });
+                  requestAnimationFrame(() => ta.setSelectionRange(next.start, next.end));
                 }
               }}
             />
             <footer className="files-editor-foot">
-              <span className="sub">{dirty ? "unsaved changes · ⌘/Ctrl+S to save" : "saved"}</span>
+              <span className="sub">
+                {dirty ? "unsaved changes · ⌘/Ctrl+S to save" : "saved"}
+                {editing.eol === Eol.Crlf ? " · CRLF" : ""} · Tab indents, Shift+Tab outdents
+              </span>
               <Button className="btn-primary" type="submit" disabled={busy || !dirty}>
                 <Save size={14} /> {busy ? "saving…" : "save"}
               </Button>

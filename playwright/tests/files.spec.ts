@@ -154,4 +154,35 @@ test.describe("files", () => {
       });
     }
   });
+  test("the editor indents with Tab and keeps a file's CRLF line endings", async ({ page, login }) => {
+    await login;
+    const name = `crlf-${Date.now()}.md`;
+    const del = () =>
+      fetch(`${api("/api/files")}?${new URLSearchParams({ path: name })}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+    try {
+      await openFiles(page);
+      await page.setInputFiles('input[type="file"]', {
+        name,
+        mimeType: "text/markdown",
+        buffer: Buffer.from("# title\r\nline\r\n"),
+      });
+      await page.locator(".files-name", { hasText: new RegExp(`^${name}$`) }).click();
+      const editor = page.locator('textarea[aria-label="file content"]');
+      await expect(editor).toHaveValue("# title\nline\n");
+      // Tab indents at the caret instead of leaving the box
+      await editor.press("Control+End");
+      await editor.press("Tab");
+      await expect(editor).toBeFocused();
+      await editor.pressSequentially("x");
+      await editor.press("Control+s");
+      await expect(page.locator(".files-editor-foot")).toContainText("saved");
+      // every line ending stays CRLF, the new line included
+      await expect.poll(() => raw(name)).toBe("# title\r\nline\r\n    x");
+    } finally {
+      await del();
+    }
+  });
 });
