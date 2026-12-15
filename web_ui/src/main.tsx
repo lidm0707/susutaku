@@ -44,8 +44,20 @@ function App() {
         <div className="bg-art" aria-hidden="true">
           {/* the mascot dozes off, sleeps, and wakes with a start — on a loop */}
           <div className="bg-figure">
-            <span className="bg-lid bg-lid-left" />
-            <span className="bg-lid bg-lid-right" />
+            <span className="bg-layer bg-base" />
+            <span className="bg-layer bg-antenna" />
+            <span className="bg-layer bg-hearts" />
+            <span className="bg-layer bg-orb" />
+            <span className="bg-face">
+              <span className="bg-face-half" />
+              <span className="bg-face-closed" />
+            </span>
+            <span className="bg-screen" />
+            <span className="bg-steam">
+              <span />
+              <span />
+              <span />
+            </span>
             <span className="bg-zzz">
               <span>z</span>
               <span>z</span>

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1670 941" preserveAspectRatio="none">
+  <!-- luminance mask in bg.png pixels: white = this moving part, feathered edge -->
+  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1670" height="941"><feGaussianBlur stdDeviation="6"/></filter>
+  <rect width="1670" height="941" fill="#000"/>
+  <path d="M797 320H870V403H797Z" fill="#fff" filter="url(#f)"/>
+</svg>
