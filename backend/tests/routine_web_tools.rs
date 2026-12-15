@@ -10,7 +10,7 @@ use backend::app::routine_run::{
     CONTEXT_DISCORD_ON, CONTEXT_NO_WEB, CONTEXT_TOOLS, CONTEXT_WEB, CONTINUE_MAX,
     EARLIER_RUN_CHARS, EARLIER_RUNS_HEAD, FILES_WRITTEN_HEAD, FINAL_NOW, FOLDER_LIST_HEAD,
     INFER_MAX_TOKENS, NOTE_CALL_CUT, NOTE_CUT, NOTE_FILE_WRITTEN, NOTE_NO_BOARD, NOTE_ROUNDS_OUT,
-    NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, RunTools, WebOffer,
+    NOTE_TOOL_MALFORMED, NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, RunTools, WebOffer,
     WebTools, earlier_runs_block, folder_block, folder_files, is_whole_page, offered_web,
     routine_context, run_loop, run_with_tools,
 };
@@ -511,4 +511,21 @@ fn earlier_runs_and_folder_files_are_shown_to_the_next_run() {
     let listed = folder_block(&[FILE_PATH.to_owned()]);
     assert!(listed.starts_with(FOLDER_LIST_HEAD));
     assert!(listed.contains(FILE_PATH));
+}
+
+/// Routine #27 posted a broken `<invoke>` block to Discord as its answer:
+/// a call that does not parse now gets the malformed note and the run goes
+/// on to a real answer.
+#[tokio::test]
+async fn a_broken_invoke_block_is_never_the_output() {
+    let broken = "<invoke name=\"coding\"><parameter name=\"file\">a.py</parameter></invoke>";
+    let (script, engine) = Scripted::engine(&[broken, ANSWER]);
+    let (_counting, tools) = web();
+    let policy = Permissions::default();
+    let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
+
+    let run = run_with_tools(&engine, Some(&tools), &offer, &policy, "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    assert!(script.prompt(1).contains(NOTE_TOOL_MALFORMED));
 }

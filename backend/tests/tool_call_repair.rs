@@ -120,3 +120,27 @@ fn upper_case_marker_glued_to_prose_still_counts() {
 fn glued_lower_case_word_is_not_a_tool() {
     assert!(ToolCall::parse("see mytool: shell ls").is_none());
 }
+
+/// Routine #27's real output: `<code>` as its own tag, and two blocks in
+/// one reply.
+const CODE_TAG: &str = "<invoke name=\"coding\"><parameter name=\"path\">thai-rag-pipeline/receipt_ocr.py</parameter><code># receipt_ocr.py\nimport json, re\nprint(json.dumps({}))\n</code></invoke><invoke name=\"coding\"><parameter name=\"path\">other.py</parameter><code>second</code></invoke>";
+
+#[test]
+fn a_code_tag_is_the_code_parameter() {
+    match ToolCall::parse(CODE_TAG) {
+        Some(ToolCall::Coding { path, code }) => {
+            assert_eq!(path, "thai-rag-pipeline/receipt_ocr.py");
+            assert_eq!(code, "# receipt_ocr.py\nimport json, re\nprint(json.dumps({}))");
+        }
+        other => panic!("expected a coding call, got {other:?}"),
+    }
+}
+
+#[test]
+fn content_holding_the_closing_tag_is_kept_whole() {
+    let reply = "<invoke name=\"coding\"><parameter name=\"path\">a.html</parameter><code><pre><code>x</code></pre></code></invoke>";
+    match ToolCall::parse(reply) {
+        Some(ToolCall::Coding { code, .. }) => assert_eq!(code, "<pre><code>x</code></pre>"),
+        other => panic!("expected a coding call, got {other:?}"),
+    }
+}
