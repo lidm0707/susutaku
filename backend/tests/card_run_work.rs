@@ -132,3 +132,39 @@ fn work_step_retries_malformed_tool_offer() {
         WorkStep::Final(_)
     ));
 }
+
+/// Nothing ever reached the agents' GitHub account: every card ran as text
+/// (no image pinned), where git and gh do not exist. An agent with GitHub
+/// connected now runs its cards in its sandbox.
+mod run_place {
+    use backend::app::card_run::{RunPlace, run_place};
+    use task_rs::AgentEnv;
+
+    const PINNED: &str = "localhost/my-image:1";
+
+    fn env(json: &str) -> AgentEnv {
+        AgentEnv::from_stored(json)
+    }
+
+    fn github() -> AgentEnv {
+        env(r#"[{"name":"GH_TOKEN","value":"x","secret":true},{"name":"GIT_AUTHOR_NAME","value":"bot"}]"#)
+    }
+
+    #[test]
+    fn a_card_without_an_image_and_no_github_stays_text() {
+        assert_eq!(run_place(None, &AgentEnv::default()), RunPlace::Text);
+        assert_eq!(run_place(Some("  "), &env(r#"[{"name":"OTHER","value":"1"}]"#)), RunPlace::Text);
+    }
+
+    #[test]
+    fn an_agent_with_github_runs_in_its_own_sandbox_image() {
+        assert_eq!(run_place(None, &github()), RunPlace::Sandbox { image: None });
+    }
+
+    #[test]
+    fn a_pinned_image_always_wins() {
+        let want = RunPlace::Sandbox { image: Some(PINNED.to_owned()) };
+        assert_eq!(run_place(Some(PINNED), &AgentEnv::default()), want);
+        assert_eq!(run_place(Some(PINNED), &github()), want);
+    }
+}

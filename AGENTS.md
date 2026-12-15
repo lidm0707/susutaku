@@ -237,7 +237,9 @@ susutaku/
 - Card runs: `backend/src/app/card_run.rs` — run the card's assigned agent.
   Text mode (model inference) by default; sandbox mode (SHELL/AGENT_RUN/
   coding toolcalls in a manager task slot) when the card has a pinned
-  sandbox `image`. There is no git integration: no repo binding, push or PR.
+  sandbox `image`, or when its agent has GitHub connected (`GH_TOKEN`) —
+  then the agent's cached / default image, so git and `gh` exist
+  (`card_run::run_place`). There is no git integration: no repo binding, push or PR.
   A sandbox run keeps going by itself until the agent gives its final
   summary: legs of `CARD_TOOL_ROUNDS` rounds, up to `CARD_LEGS_MAX` legs;
   between legs the agent writes a progress checkpoint (`CHECKPOINT_PROMPT`)
