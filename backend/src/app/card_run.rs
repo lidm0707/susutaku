@@ -420,6 +420,67 @@ struct RunCtx<'a> {
     context: Option<&'a str>,
 }
 
+/// Summary of the failed run recorded when a run's task dies mid-way.
+pub const NOTE_RUN_ABORTED: &str = "run stopped unexpectedly: ";
+
+/// [`run_card`] in a task of its own, for callers that may go away mid-run:
+/// an HTTP request the browser or proxy drops, or a chat turn that ends.
+/// Awaited inline, a dropped caller dropped the run with it, and the card
+/// stayed `running` with no run ever recorded (card 36 sat at "running ·
+/// boss" with no progress for an hour). The caller still gets the record
+/// when it is there to wait; a run whose task dies (panic) is recorded as
+/// failed so the card never sticks.
+pub async fn run_card_detached(
+    store: Arc<crate::infra::postgres::Store>,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Option<Arc<dyn ModelEngines>>,
+    card_id: i64,
+    trigger: &'static str,
+    wt: Option<Arc<WorkTree>>,
+    context: Option<String>,
+) -> Result<RunRecord, StoreError> {
+    let task_store = store.clone();
+    let joined = tokio::spawn(async move {
+        let app = super::task::build(task_store);
+        run_card(
+            &app,
+            engine,
+            engines.as_deref(),
+            card_id,
+            trigger,
+            wt.as_deref(),
+            context.as_deref(),
+        )
+        .await
+    })
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(e) => {
+            unregister_cancel(card_id);
+            let summary = format!("{NOTE_RUN_ABORTED}{e}");
+            let agent = store
+                .get(card_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|c| c.last_agent)
+                .unwrap_or_default();
+            store
+                .record_run(RunRecordNew {
+                    card_id,
+                    trigger: trigger.to_owned(),
+                    agent,
+                    ok: false,
+                    summary: summary.clone(),
+                })
+                .await?;
+            crate::app::events::publish(crate::app::events::EventKind::Card);
+            Err(StoreError::RunAborted(summary))
+        }
+    }
+}
+
 /// Run the card's assigned agent once. A card without an agent still records
 /// a failed run so the card moves on instead of silently staying put.
 /// The agent's configured model is routed through `engines` first (cloud
