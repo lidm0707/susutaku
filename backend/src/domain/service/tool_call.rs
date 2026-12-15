@@ -94,6 +94,7 @@ const NAME_ATTR: &str = "name=";
 const PARAM_TITLE: &str = "title";
 const PARAM_TITLE_ALIAS: &str = "name";
 const PARAM_CLOSE: &str = "</parameter>";
+const INVOKE_CLOSE: &str = "</invoke>";
 /// A model slip seen from GLM: `</parameter name="code">` closes one
 /// parameter and opens the next in a single tag.
 const PARAM_CLOSE_GLUED: &str = "</parameter name=\"";
@@ -596,8 +597,24 @@ fn attr_value<'a>(attrs: &'a str, key: &str) -> Option<&'a str> {
 
 fn param_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     let tag = format!("<parameter name=\"{key}\">");
-    let rest = body.split_once(tag.as_str())?.1;
+    let Some((_, rest)) = body.split_once(tag.as_str()) else {
+        return bare_tag_value(body, key);
+    };
     // Lenient close: a truncated reply may omit `</parameter>` — take the
     // rest rather than dropping the whole call.
     Some(rest.split_once(PARAM_CLOSE).map_or(rest, |(v, _)| v).trim())
+}
+
+/// GLM sometimes writes a parameter as its own tag: `<code>…</code>`
+/// instead of `<parameter name="code">…</parameter>`. The value runs to the
+/// LAST closing tag before `</invoke>` (file content may itself contain
+/// the tag), or to `</invoke>` / the end when the close is missing.
+fn bare_tag_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
+    let open = format!("<{key}>");
+    let rest = body.split_once(open.as_str())?.1;
+    // stay inside this call: a reply may hold a second <invoke> block
+    let scope = rest.split_once(INVOKE_CLOSE).map_or(rest, |(v, _)| v);
+    let close = format!("</{key}>");
+    let value = scope.rfind(close.as_str()).map_or(scope, |end| &scope[..end]);
+    Some(value.trim())
 }

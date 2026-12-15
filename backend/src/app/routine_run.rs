@@ -81,6 +81,9 @@ const NOTE_TOOL_ERROR: &str = "tool failed: ";
 const NOTE_NO_RESULTS: &str = "no results";
 const NOTE_TASK_PANIC: &str = "tool task panicked";
 /// Fed back when the model calls anything but the offered tools.
+/// Fed back when the reply tries a tool call that does not parse (a broken
+/// `<invoke>` block, a bad `TOOL:` line): nothing ran, here is the format.
+pub const NOTE_TOOL_MALFORMED: &str = "malformed tool call: nothing was run. A file is written with exactly <invoke name=\"coding\"><parameter name=\"path\">relative/path</parameter><parameter name=\"code\">complete file content</parameter></invoke>; other tools are one `TOOL:` line (like `TOOL: SEARCH <query>`). Repeat the call well-formed, or write the final answer.";
 pub const NOTE_TOOL_UNAVAILABLE: &str = "that tool is not available in a routine run: nothing was run. Only the tools listed above exist here. Write the final answer, or call an offered tool as one `TOOL:` line (like `TOOL: SEARCH <query>` / `TOOL: FETCH <url>`).";
 const CALLED_HEAD: &str = "\n\nYou called: ";
 /// Appended once the tool rounds are used up: one last, tool-free reply.
@@ -631,8 +634,10 @@ struct Reply {
 enum Step {
     Final(Reply),
     Call(ToolCall),
-    /// A tool line that is malformed or not offered here.
+    /// A well-formed call to a tool not offered here.
     Unavailable,
+    /// Something that looks like a tool call but does not parse.
+    Malformed,
     /// A tool call in a reply cut at the length limit: never run.
     CutCall,
 }
@@ -646,7 +651,8 @@ fn next_step(reply: Reply, offer: &WebOffer) -> Step {
     }
     match ToolCall::parse(&reply.text) {
         Some(call) if offer.allows(&call) => Step::Call(call),
-        _ => Step::Unavailable,
+        Some(_) => Step::Unavailable,
+        None => Step::Malformed,
     }
 }
 
@@ -690,6 +696,7 @@ pub async fn run_loop(
                 return done(with_files(text, tools.folder, &written));
             }
             Step::Unavailable => NOTE_TOOL_UNAVAILABLE.to_owned(),
+            Step::Malformed => NOTE_TOOL_MALFORMED.to_owned(),
             Step::CutCall => NOTE_CALL_CUT.to_owned(),
             Step::Call(call) => {
                 transcript.push_str(CALLED_HEAD);
