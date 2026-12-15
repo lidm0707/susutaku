@@ -107,6 +107,9 @@ const HEREDOC: &str = "<<";
 const SENTENCE_ENDS: &[char] = &['.', ':', '!', '?'];
 /// A line starting with one of these continues the command before it.
 const CHAIN_STARTS: &[&str] = &["&&", "||", "|", ";"];
+/// `\n` / `\r\n` written as text (backslash + letter) in a one-line note.
+const ESCAPED_NL: &str = "\\n";
+const ESCAPED_CRLF: &str = "\\r\\n";
 /// Line continuation at the end of a shell line.
 const LINE_CONT: char = '\\';
 const XML_SEARCH: &str = "search";
@@ -311,6 +314,7 @@ impl ToolCall {
     /// `MEMORY share|own <name> | <markdown>`; `None` on a bad scope or
     /// name, or an empty / oversized body.
     fn memory(scope: &str, name: &str, text: &str) -> Option<Self> {
+        let text = unescape_one_line(text);
         let text = text.trim();
         if text.is_empty() || text.len() > MEM_TEXT_MAX {
             return None;
@@ -342,7 +346,7 @@ impl ToolCall {
                 }
                 Some(Self::Coding {
                     path,
-                    code: p("code")?.to_string(),
+                    code: unescape_one_line(p("code")?),
                 })
             }
             XML_CARD_CREATE | XML_CARD_CREATE_ALIAS => Some(Self::CardCreate {
@@ -502,6 +506,17 @@ impl ToolCall {
             cmd: cmd.to_string(),
         })
     }
+}
+
+/// A note or file written on one line with `\n` escapes (the one-line
+/// `TOOL: MEMORY … | # Title\n- item` form forces it) gets real line
+/// breaks. Text that already has a real line break is kept as written, so
+/// a source file's `"a\n"` string literals are never touched.
+pub fn unescape_one_line(text: &str) -> String {
+    if text.contains('\n') || !text.contains(ESCAPED_NL) {
+        return text.to_string();
+    }
+    text.replace(ESCAPED_CRLF, "\n").replace(ESCAPED_NL, "\n")
 }
 
 /// End of the argument after `TOOL:`: the first line, except that a
