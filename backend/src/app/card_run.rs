@@ -176,6 +176,8 @@ pub const TRANSCRIPT_BUDGET_TOKENS: usize = latenspace::kat_tool_call::PRUNER_DE
 pub const NOTE_ROUNDS_OUT: &str = "\n\nrun ended: out of tool rounds before the agent finished";
 /// Card agent_state key: calls a human approved once for the next run.
 pub const APPROVED_CALLS_KEY: &str = "approved_calls";
+/// `RunRecord.pending_approval` in the stored run ledger.
+pub const PENDING_APPROVAL_FIELD: &str = "pending_approval";
 pub const NOTE_WAITING_APPROVAL: &str = "waiting for approval: ";
 pub const NOTE_APPROVAL_DENIED: &str = "approval denied: ";
 
@@ -425,18 +427,43 @@ pub fn cancel_run(card_id: i64) -> bool {
     ok
 }
 
-fn register_cancel(card_id: i64) -> CancelFlag {
-    let cancel = CancelFlag::new();
-    if let Ok(mut r) = cancel_registry().write() {
-        r.insert(card_id, cancel.clone());
-    }
-    cancel
+/// A card's claim on running: at most one run per card. A second run (a
+/// double-clicked approve, run pressed while a run is live) would spawn the
+/// same sandbox slot, tearing the live run's work tree down under it.
+/// Dropping the claim (run end, error, panic unwind) frees the card.
+struct RunClaim {
+    card_id: i64,
+    cancel: CancelFlag,
 }
 
-fn unregister_cancel(card_id: i64) {
-    if let Ok(mut r) = cancel_registry().write() {
-        r.remove(&card_id);
+impl RunClaim {
+    /// `None` when the card already has a run in flight.
+    fn take(card_id: i64) -> Option<Self> {
+        let registry = cancel_registry();
+        let mut runs = registry.write().ok()?;
+        if runs.contains_key(&card_id) {
+            return None;
+        }
+        let cancel = CancelFlag::new();
+        runs.insert(card_id, cancel.clone());
+        Some(Self { card_id, cancel })
     }
+}
+
+impl Drop for RunClaim {
+    fn drop(&mut self) {
+        if let Ok(mut runs) = cancel_registry().write() {
+            runs.remove(&self.card_id);
+        }
+    }
+}
+
+/// True while the card has a run in flight.
+pub fn run_live(card_id: i64) -> bool {
+    cancel_registry()
+        .read()
+        .map(|r| r.contains_key(&card_id))
+        .unwrap_or(false)
 }
 
 /// Per-run controls threaded through execution: the cancel flag and the
@@ -483,7 +510,7 @@ pub async fn run_card_detached(
     match joined {
         Ok(result) => result,
         Err(e) => {
-            unregister_cancel(card_id);
+            // the run's claim was dropped with its task: the card is free
             let summary = format!("{NOTE_RUN_ABORTED}{e}");
             let agent = store
                 .get(card_id)
@@ -520,6 +547,7 @@ pub async fn run_card(
     wt: Option<&WorkTree>,
     context: Option<&str>,
 ) -> Result<RunRecord, StoreError> {
+    let claim = RunClaim::take(card_id).ok_or(StoreError::RunInProgress)?;
     let mut card = app
         .cards
         .get(card_id)
@@ -539,9 +567,8 @@ pub async fn run_card(
         log_event(app, card_id, RUN_EVENT_RUN, &agent).await;
     }
     move_to_column(app, card_id, &card.column_id, TaskStatus::InProgress).await?;
-    let cancel = register_cancel(card_id);
     let ctx = RunCtx {
-        cancel: &cancel,
+        cancel: &claim.cancel,
         context,
     };
     // the agent's env decides whether its card needs the sandbox (GitHub)
@@ -567,8 +594,9 @@ pub async fn run_card(
             .await
         }
     };
-    unregister_cancel(card_id);
     let record = persist(app, card_id, &card, record, trigger).await?;
+    // held through persist: a new run never races this one's ledger write
+    drop(claim);
     log_event(
         app,
         card_id,
@@ -1575,12 +1603,18 @@ pub fn pending_approval(card: &CardRow) -> Option<PendingCall> {
 }
 
 /// Approve the waiting call once: the next run may make exactly that call.
+/// The last run record stops naming the call in the same write, so the card
+/// leaves the approval inbox at once — before, it stayed "waiting" until the
+/// resumed run finished, and a second click started a second run.
 pub async fn grant_pending(
     app: &TaskApp,
     card: &CardRow,
     call: PendingCall,
 ) -> Result<(), StoreError> {
     let mut state = card_state(card);
+    if let Some(run) = state.get_mut(RUN_KEY).and_then(|r| r.as_object_mut()) {
+        run.insert(PENDING_APPROVAL_FIELD.to_owned(), serde_json::Value::Null);
+    }
     state.insert(
         APPROVED_CALLS_KEY.to_owned(),
         serde_json::to_value(vec![call]).map_err(|e| StoreError::BadSpec(e.to_string()))?,

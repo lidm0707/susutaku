@@ -255,7 +255,11 @@ susutaku/
   `rate_limited` progress — and a used-up quota fails the run at once with
   its reset time. A dropped CLI turn (timeout/cancel) kills its `claude`
   child (`infra/cli_child.rs` `ChildSlot`). Approval resumes run through
-  `run_card_detached` like manual runs.
+  `run_card_detached` like manual runs; "allow" clears the run record's
+  `pending_approval` in the same write, so the card leaves the inbox at
+  once. One run per card (`RunClaim`): a second run/retry/approve while one
+  is live gets `StoreError::RunInProgress` (HTTP 409) instead of tearing
+  the live run's sandbox slot down.
 
 ## Agent permissions (Claude Code-style)
 
