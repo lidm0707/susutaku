@@ -3531,6 +3531,9 @@ async fn answer_card_approval(
         .await
         .map_err(task_err)?
         .ok_or_else(|| ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND))?;
+    if crate::app::card_run::run_live(id) {
+        return Err(task_err(task_rs::StoreError::RunInProgress));
+    }
     let call = crate::app::card_run::pending_approval(&card)
         .ok_or_else(|| ApiError::bad_request("this task is not waiting for an approval"))?;
     record_activity(
@@ -5084,6 +5087,9 @@ fn cfg_err(e: task_rs::StoreError) -> ApiError {
         task_rs::StoreError::AgentTaken => ApiError::bad_request("agent name already taken"),
         task_rs::StoreError::SkillTaken => ApiError::bad_request("skill name already taken"),
         task_rs::StoreError::BadSpec(msg) => ApiError::bad_request(msg),
+        task_rs::StoreError::RunInProgress => {
+            ApiError(task_rs::StoreError::RunInProgress.to_string(), StatusCode::CONFLICT)
+        }
         other => ApiError::internal(other.to_string()),
     }
 }
