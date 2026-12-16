@@ -58,6 +58,11 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
+/// Host work tree of a chat thread's env (`work/thread-envs/<thread>`).
+pub fn thread_work_tree(thread_id: &str) -> PathBuf {
+    PathBuf::from(ENVS_ROOT).join(sanitize(thread_id))
+}
+
 /// Dir-name-safe thread id (ids are numeric strings; strip anything else).
 fn sanitize(thread_id: &str) -> String {
     thread_id

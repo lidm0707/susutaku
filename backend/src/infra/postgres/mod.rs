@@ -15,6 +15,7 @@ pub mod agent_token;
 pub mod artifact;
 pub mod attachment;
 pub mod card;
+pub mod card_thread;
 pub mod chat;
 pub mod comment;
 pub mod notification;
@@ -533,6 +534,13 @@ CREATE TABLE IF NOT EXISTS wallet_signatures (
     summary    TEXT NOT NULL DEFAULT '',
     tx_ref     TEXT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS card_threads (
+    card_id    BIGINT PRIMARY KEY REFERENCES task_cards(id) ON DELETE CASCADE,
+    thread_id  BIGINT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+    linked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 "#,
 ];

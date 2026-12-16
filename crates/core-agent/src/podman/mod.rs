@@ -59,6 +59,13 @@ pub use state::{SandboxDir, list_dirs, load_transcript, purge_dir, state_path};
 
 pub(crate) const WORKSPACE_MOUNT: &str = "workspace";
 
+/// Host path of the workspace (mounted at `/workspace`) of a sandbox rooted
+/// at `work_tree` (the path a manager slot or thread env is created in).
+/// Files meant for the agent's shell go here, not in `work_tree` itself.
+pub fn workspace_in(work_tree: &Path) -> std::path::PathBuf {
+    work_tree.join(state::sandbox_subdir()).join(WORKSPACE_MOUNT)
+}
+
 pub fn run_in_sandbox(cmd: &str) -> Result<String, std::io::Error> {
     sandbox::run(cmd)
 }

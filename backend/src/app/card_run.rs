@@ -21,6 +21,7 @@ use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::domain::valueobject::rate_limit::RATE_LIMIT_WAIT_BUDGET_SECS;
 use crate::domain::valueobject::{MemName, MemScope, RateLimit};
 use crate::infra::mem_notes::MemNotes;
+use crate::infra::workspace_seed;
 use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
 
@@ -196,6 +197,8 @@ pub const CONTEXT_HEADING: &str = "PREVIOUS ATTEMPT CONTEXT: a prior run of this
 pub const CONTEXT_LABEL: &str = "previous run";
 /// Transcript label for the archived context of this card's last session.
 pub const SESSION_CONTEXT_LABEL: &str = "previous session context";
+/// Transcript label of the note that the chat's files were copied in.
+pub const SEED_LABEL: &str = "files from the chat";
 /// Most of a previous session's context.md fed into a new run (chars,
 /// kept from the end — the latest steps matter most).
 pub const SESSION_CONTEXT_MAX_CHARS: usize = 8000;
@@ -1117,6 +1120,13 @@ async fn execute_work(
     if let Err(e) = wt.set_env(&run.slot, cfg.env().pairs()) {
         return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}"));
     }
+    let seeded = seed_from_chat(app, card.id, &agent, &work_tree).await;
+    // Seeded copies are inputs, not this run's outputs: start the artifact
+    // clock after them.
+    let started = match seeded {
+        Some(_) => std::time::SystemTime::now(),
+        None => started,
+    };
     let mut transcript = ToolPruner::with_counter(
         ToolPruner::new(TRANSCRIPT_BUDGET_TOKENS),
         Box::new(modelless::policy::token_count),
@@ -1132,6 +1142,9 @@ async fn execute_work(
     }
     if let Some(prev) = previous.as_deref() {
         append_tool(&mut transcript, SESSION_CONTEXT_LABEL, prev);
+    }
+    if let Some(note) = seeded.as_deref() {
+        append_tool(&mut transcript, SEED_LABEL, note);
     }
     for round in 0..CARD_ROUNDS_TOTAL {
         if ctx.cancel.is_cancelled() {
@@ -1261,6 +1274,57 @@ async fn execute_work(
         pending_approval: None,
     }
 }
+
+/// Copy the files of the chat this card came from into its workspace, so the
+/// agent sees the code that chat wrote. `Some(note)` for the transcript when
+/// anything was copied; a missing link, empty chat or copy error is `None`.
+async fn seed_from_chat(
+    app: &TaskApp,
+    card_id: i64,
+    agent: &str,
+    work_tree: &Path,
+) -> Option<String> {
+    let thread_id = match app.store.card_thread(card_id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::warn!(card_id, error = %e, "card thread lookup failed");
+            return None;
+        }
+    };
+    let (agent, dst) = (
+        agent.to_owned(),
+        core_agent::podman::workspace_in(work_tree),
+    );
+    let report = tokio::task::spawn_blocking(move || {
+        let sources = workspace_seed::chat_workspaces(thread_id, &agent);
+        workspace_seed::seed(&sources, &dst)
+    })
+    .await;
+    let report = match report {
+        Ok(Ok(r)) if r.files > 0 => r,
+        Ok(Ok(_)) => return None,
+        Ok(Err(e)) => {
+            tracing::warn!(card_id, thread_id, error = %e, "chat files not copied");
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let mut note = format!(
+        "{SEED_NOTE_OPEN}{thread_id}{SEED_NOTE_MID}{} files{SEED_NOTE_CLOSE}",
+        report.files
+    );
+    if report.capped {
+        note.push_str(SEED_NOTE_CAPPED);
+    }
+    log_event(app, card_id, RUN_EVENT_NOTE, &note).await;
+    Some(note)
+}
+
+pub const SEED_NOTE_OPEN: &str = "this card came from chat thread ";
+pub const SEED_NOTE_MID: &str = ": ";
+pub const SEED_NOTE_CLOSE: &str = " that chat wrote are already in /workspace (your shell's working directory) — look with `ls -la` and `git status` before writing anything new; build target/ and node_modules/ were left out.";
+pub const SEED_NOTE_CAPPED: &str = " Some files were left out (size cap).";
 
 /// Snapshot run progress into the card state so the UI can show what the
 /// agent is doing mid-run (the board refreshes via the published event).
@@ -1531,7 +1595,12 @@ async fn exec_tool(
     }
     ToolStep::Output(match call {
         ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd, run.network).await),
-        ToolCall::Coding { path, code } => match resolve_in_tree(work_tree, &path) {
+        // Into the workspace the shell sees (`/workspace`): written into the
+        // slot root, a file never showed up for `ls`, `git` or `gh`.
+        ToolCall::Coding { path, code } => match resolve_in_tree(
+            &core_agent::podman::workspace_in(work_tree),
+            &path,
+        ) {
             Ok(target) => match write_new_file(&target, &code).await {
                 Ok(()) => "file written".to_owned(),
                 Err(e) => format!("{NOTE_WRITE_ERR}{e}"),

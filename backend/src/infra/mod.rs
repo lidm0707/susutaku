@@ -25,4 +25,5 @@ pub mod search;
 pub mod settings;
 pub mod thread_env;
 pub mod wallet;
+pub mod workspace_seed;
 pub mod zai;
