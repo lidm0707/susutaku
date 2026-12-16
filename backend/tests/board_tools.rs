@@ -291,6 +291,7 @@ async fn board_port_denies_missing_token() {
         .exec(BoardRequest {
             token: None,
             op: BoardOp::Summary,
+            thread_id: None,
         })
         .await;
     assert!(out.is_err());
@@ -306,6 +307,7 @@ async fn board_port_executes_with_token() {
                 card_id: 3,
                 agent: "nightly".into(),
             },
+            thread_id: None,
         })
         .await;
     assert_eq!(out.unwrap(), "agent nightly assigned to card 3");

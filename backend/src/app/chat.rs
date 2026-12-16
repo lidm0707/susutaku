@@ -495,9 +495,10 @@ impl ChatUseCase {
             title: short_title(&cmd.message),
             description: Some(cmd.message.chars().take(AUTO_DESC_MAX_CHARS).collect()),
         };
-        let created = self.board_blocking(Some(token.clone()), create).await;
+        let created = self.board_blocking(cmd, Some(token.clone()), create).await;
         let card_id = parse_card_id(&created)?;
         self.board_blocking(
+            cmd,
             Some(token.clone()),
             BoardOp::AssignAgent {
                 card_id,
@@ -506,7 +507,7 @@ impl ChatUseCase {
         )
         .await;
         let run = self
-            .board_blocking(Some(token), BoardOp::RunCard { card_id })
+            .board_blocking(cmd, Some(token), BoardOp::RunCard { card_id })
             .await;
         Some(format!(
             "{AUTO_REPLY_OPEN}card {card_id} for agent {agent} and ran it:\n{run}"
@@ -810,12 +811,24 @@ impl ChatUseCase {
         }
     }
 
-    async fn board_blocking(&self, token: Option<String>, op: BoardOp) -> String {
-        match self.board.exec(BoardRequest { token, op }).await {
+    async fn board_blocking(
+        &self,
+        cmd: &ChatCmd,
+        token: Option<String>,
+        op: BoardOp,
+    ) -> String {
+        let thread_id = thread_of(cmd);
+        match self.board.exec(BoardRequest { token, op, thread_id }).await {
             Ok(out) => out,
             Err(e) => format!("error: {e}"),
         }
     }
+}
+
+/// The turn's chat thread as a stored thread id (`None` for a thread-less
+/// turn or a non-numeric key).
+fn thread_of(cmd: &ChatCmd) -> Option<i64> {
+    cmd.thread_id.as_deref().and_then(|t| t.trim().parse().ok())
 }
 
 /// True when the message opens like a pasted system prompt (`# System …`,
@@ -1210,7 +1223,7 @@ impl ChatUseCase {
                         let token = cmd.board_token.clone();
                         let kind = Self::board_kind(&call).expect("matched guard");
                         let op = Self::board_op(&call).expect("matched guard");
-                        let out = self.board_blocking(token, op).await;
+                        let out = self.board_blocking(&cmd, token, op).await;
                         // Track card-flow progress: a created card with an agent
                         // but no run gets auto-run after the loop (see below).
                         match &call {
@@ -1292,7 +1305,7 @@ impl ChatUseCase {
             && PermissionGate::allows(&policy, &ToolCall::CardRun { card_id }, false)
         {
             let run = self
-                .board_blocking(cmd.board_token.clone(), BoardOp::RunCard { card_id })
+                .board_blocking(&cmd, cmd.board_token.clone(), BoardOp::RunCard { card_id })
                 .await;
             let note = format!("\n\n{AUTO_RUN_NOTE}{run}");
             last_good.0.push_str(&note);

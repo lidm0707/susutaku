@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO card_threads (card_id, thread_id) VALUES ($1, $2)\n               ON CONFLICT (card_id) DO UPDATE SET thread_id = EXCLUDED.thread_id, linked_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af262d61234b0ba7eaabeefeb2f8e2ea524572a9852b044eae86ccf6291cc378"
+}

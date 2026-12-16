@@ -260,6 +260,16 @@ susutaku/
   once. One run per card (`RunClaim`): a second run/retry/approve while one
   is live gets `StoreError::RunInProgress` (HTTP 409) instead of tearing
   the live run's sandbox slot down.
+  Card-run CODING writes into the slot's mounted workspace
+  (`core_agent::podman::workspace_in(work_tree)` = `/workspace`), where its
+  SHELL looks. Cards from chat: a card created or run from a chat thread
+  (`BoardRequest.thread_id`) is linked in `card_threads`; its sandbox run
+  starts with that chat's files copied into `/workspace`
+  (`infra/workspace_seed.rs`: the thread env's workspace, then the agent's
+  AGENT_RUN slot for that chat; no symlinks, no `target`/`node_modules`/
+  `.mem`/`.wallet`, `SEED_MAX_FILES`/`SEED_MAX_BYTES` caps) and a
+  transcript note saying so. Copies are one-way: the chat does not get the
+  card's changes back.
 
 ## Agent permissions (Claude Code-style)
 

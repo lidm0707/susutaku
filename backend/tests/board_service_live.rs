@@ -27,6 +27,7 @@ fn req(token: &str, op: BoardOp) -> BoardRequest {
     BoardRequest {
         token: Some(token.to_string()),
         op,
+        thread_id: None,
     }
 }
 

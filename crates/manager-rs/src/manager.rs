@@ -400,6 +400,11 @@ fn chat_task(chat: &str) -> String {
     format!("{CHAT_TASK_PREFIX}{}", sanitize(chat))
 }
 
+/// Host work tree of the slot with this key (`work/agents/<key>`).
+pub fn slot_work_tree(key: &str) -> PathBuf {
+    PathBuf::from(AGENTS_ROOT).join(sanitize(key))
+}
+
 /// Key of the slot `agent` uses in `chat` (see [`Manager::spawn_chat`]).
 pub fn chat_slot_key(agent: &str, chat: &str) -> String {
     slot_key(agent, Some(&chat_task(chat)))
