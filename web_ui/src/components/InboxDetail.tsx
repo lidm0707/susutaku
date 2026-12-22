@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ArrowUp, CalendarClock, CheckCircle2, ExternalLink, KanbanSquare, Play, XCircle } from "lucide-react";
+import { Button } from "../ui/controls.js";
+import { ArrowUp, CalendarClock, CheckCircle2, ExternalLink, KanbanSquare, Play, Wallet, XCircle } from "lucide-react";
 import {
   PARAM_CARD,
   PARAM_PROJECT,
@@ -244,6 +245,29 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
   );
 }
 
+/// A wallet request: what is asked, and the way to the Wallet page where it
+/// is answered (never answered from the inbox: the decode lives there).
+function WalletNoteDetail({ note, on_leave }: { note: FinishNote; on_leave: () => void }) {
+  const navigate = useNavigate();
+  return (
+    <article className="inbox-detail">
+      <header>
+        <h2>{note.title}</h2>
+      </header>
+      <p>{note.summary}</p>
+      <Button
+        variant="primary"
+        onClick={() => {
+          on_leave();
+          navigate("/wallet");
+        }}
+      >
+        <Wallet size={13} /> open the Wallet page to answer
+      </Button>
+    </article>
+  );
+}
+
 /// Right-hand pane of the inbox for the selected finished run.
 export default function InboxDetail({ note, on_leave }: { note: FinishNote; on_leave: () => void }) {
   if (note.kind === "card_run" && note.card_id != null) {
@@ -251,6 +275,9 @@ export default function InboxDetail({ note, on_leave }: { note: FinishNote; on_l
   }
   if (note.kind === "routine_run" && note.routine_id != null) {
     return <RoutineRunDetail key={note.id} note={note} on_leave={on_leave} />;
+  }
+  if (note.kind === "wallet_request") {
+    return <WalletNoteDetail note={note} on_leave={on_leave} />;
   }
   return <p className="inbox-empty">The source of this run is gone.</p>;
 }

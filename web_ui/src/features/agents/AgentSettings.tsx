@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import {
   API_BASE,
+  authed_fetch,
   attach_agent_skill,
   chat_codex,
   chat_zai,
@@ -407,7 +408,7 @@ export default function AgentSettings() {
         setReply(await chat_zai(message, ref.model, prompt_sections()));
       } else if (ref) {
         // local / Claude / Codex: one harness turn on exactly this model
-        const res = await fetch(`${API_BASE}/api/chat`, {
+        const res = await authed_fetch(`${API_BASE}/api/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message, model: fields.model }),
@@ -417,7 +418,7 @@ export default function AgentSettings() {
         setReply(await chat_codex(message, fields.model));
       } else if (local) {
         if (!local.selected) await select_model(fields.model);
-        const res = await fetch(`${API_BASE}/api/chat`, {
+        const res = await authed_fetch(`${API_BASE}/api/chat`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ message }),

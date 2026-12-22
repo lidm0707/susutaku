@@ -213,7 +213,7 @@ function LiveStep({ card }: { card: Card }) {
   return (
     <p className="card-live-step" aria-live="polite">
       <Loader2 size={12} className="spin" />
-      {p ? `${p.retry ? "retrying" : "working"} · step ${p.round} · ${p.last_tool}` : "starting…"}
+      {p?.rate_limited ? p.last_output : p ? `${p.retry ? "retrying" : "working"} · step ${p.round} · ${p.last_tool}` : "starting…"}
     </p>
   );
 }

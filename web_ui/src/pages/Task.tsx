@@ -1578,7 +1578,9 @@ function RunBadge({
   card: Card;
   on_open: () => void;
 }) {
-  if (!run) {
+  // A live run wins over the previous run's record: a run resumed after an
+  // approval kept showing "needs approval" until it finished.
+  if (!run || card.run_status === "running") {
     // Live/failed state straight off the run record fields (no run log yet).
     if (card.run_status === "running" || card.run_status === "error") {
       return (
@@ -1725,7 +1727,9 @@ function ActiveStrip({ runs, on_open }: { runs: ActiveRun[]; on_open: (card: Car
             <span className="active-chip-title">#{r.card.id} {r.card.title}</span>
             {r.progress && (
               <span className="active-chip-progress">
-                step {r.progress.round}/{r.progress.rounds}
+                {r.progress.rate_limited
+                  ? "rate limited"
+                  : `step ${r.progress.round}/${r.progress.rounds}`}
               </span>
             )}
           </button>

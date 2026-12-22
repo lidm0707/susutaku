@@ -41,7 +41,7 @@ RUN mkdir -p /etc/containers/containers.conf.d \
         > /etc/containers/containers.conf.d/99-nested.conf \
     && printf '[storage]\ndriver = "vfs"\nrunroot = "/run/containers/storage"\ngraphroot = "/var/lib/containers/storage"\n' > /etc/containers/storage.conf
 # Sandbox base image is built once at container start (see entrypoint).
-COPY docker/sandbox/Containerfile /usr/share/susutaku/sandbox/Containerfile
+COPY docker/sandbox/ /usr/share/susutaku/sandbox/
 COPY docker/backend/entrypoint-backend.sh /usr/local/bin/docker-entrypoint
 RUN chmod +x /usr/local/bin/docker-entrypoint
 COPY --from=build /app/target/release/backend /usr/local/bin/backend

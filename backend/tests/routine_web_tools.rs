@@ -10,9 +10,9 @@ use backend::app::routine_run::{
     CONTEXT_DISCORD_ON, CONTEXT_NO_WEB, CONTEXT_TOOLS, CONTEXT_WEB, CONTINUE_MAX,
     EARLIER_RUN_CHARS, EARLIER_RUNS_HEAD, FILES_WRITTEN_HEAD, FINAL_NOW, FOLDER_LIST_HEAD,
     INFER_MAX_TOKENS, NOTE_CALL_CUT, NOTE_CUT, NOTE_FILE_WRITTEN, NOTE_NO_BOARD, NOTE_ROUNDS_OUT,
-    NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, RunTools, WebOffer,
-    WebTools, earlier_runs_block, folder_block, folder_files, offered_web, routine_context,
-    run_loop, run_with_tools,
+    NOTE_TOOL_MALFORMED, NOTE_TOOL_UNAVAILABLE, ROUTINE_TOOL_ROUNDS, RoutineRunStatus, RunFacts, RunTools, WebOffer,
+    WebTools, earlier_runs_block, folder_block, folder_files, is_whole_page, offered_web,
+    routine_context, run_loop, run_with_tools,
 };
 use backend::domain::service::permission::NOTE_NEEDS_APPROVAL;
 use backend::domain::{GenReply, GenStats, SearchResult, ToolSet};
@@ -444,8 +444,37 @@ async fn an_answer_still_cut_says_so() {
 }
 
 #[tokio::test]
-async fn a_cut_off_tool_call_is_not_run() {
-    let (script, engine) = Scripted::engine(&["CUT:TOOL: SEARCH btc price", ANSWER]);
+async fn a_whole_page_at_the_limit_is_not_continued() {
+    let page = "<!doctype html>\n<html><body>quiz</body></HTML>\n";
+    let cut = format!("CUT:{page}");
+    let (script, engine) = Scripted::engine(&[cut.as_str(), "(nothing was missing)"]);
+    let run = run_with_tools(
+        &engine,
+        None,
+        &WebOffer::default(),
+        &Permissions::default(),
+        "task".to_owned(),
+    )
+    .await;
+    assert_eq!(run.output, page);
+    assert_eq!(script.calls(), 1);
+}
+
+#[test]
+fn whole_page_needs_the_closing_tag() {
+    assert!(is_whole_page("<html></html>  \n"));
+    assert!(!is_whole_page("<html><body>half"));
+    assert!(!is_whole_page("ok"));
+    assert!(!is_whole_page("ทดสอบ"));
+}
+
+#[tokio::test]
+async fn a_tool_call_still_cut_after_every_continue_is_not_run() {
+    // the first reply and each of the CONTINUE_MAX continues hit the limit
+    let cut = "CUT:TOOL: SEARCH btc price";
+    let mut replies = vec![cut; CONTINUE_MAX + 1];
+    replies.push(ANSWER);
+    let (script, engine) = Scripted::engine(&replies);
     let (counting, tools) = web();
     let policy = Permissions::default();
     let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
@@ -454,7 +483,29 @@ async fn a_cut_off_tool_call_is_not_run() {
 
     assert_eq!(run.output, ANSWER);
     assert_eq!(counting.searches.load(Ordering::SeqCst), 0);
-    assert!(script.prompt(1).contains(NOTE_CALL_CUT));
+    assert!(script.prompt(CONTINUE_MAX + 1).contains(NOTE_CALL_CUT));
+}
+
+/// Routine #27 lost every file it wrote: the coding block ran into the
+/// length limit and a cut call was dropped. It is now continued, joined
+/// and written.
+#[tokio::test]
+async fn a_file_block_cut_in_half_is_continued_and_written() {
+    let folder = Folder::new("cut-write");
+    let (first, rest) = FILE_BLOCK.split_at(FILE_BLOCK.len() / 2);
+    let first = format!("{CUT}{first}");
+    let (script, engine) = Scripted::engine(&[first.as_str(), rest, ANSWER]);
+    let policy = Permissions::from_stored(Some(ALLOW_LOCAL));
+    let tools = local(&policy, Some(&folder.0));
+
+    let run = run_loop(&engine, &tools, "task".to_owned()).await;
+
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join(FILE_PATH)).expect("file"),
+        FILE_BODY
+    );
+    assert!(script.prompt(2).contains(NOTE_FILE_WRITTEN));
+    assert!(run.output.starts_with(ANSWER));
 }
 
 fn earlier(output: &str, ok: bool) -> task_rs::RoutineRunRow {
@@ -488,4 +539,21 @@ fn earlier_runs_and_folder_files_are_shown_to_the_next_run() {
     let listed = folder_block(&[FILE_PATH.to_owned()]);
     assert!(listed.starts_with(FOLDER_LIST_HEAD));
     assert!(listed.contains(FILE_PATH));
+}
+
+/// Routine #27 posted a broken `<invoke>` block to Discord as its answer:
+/// a call that does not parse now gets the malformed note and the run goes
+/// on to a real answer.
+#[tokio::test]
+async fn a_broken_invoke_block_is_never_the_output() {
+    let broken = "<invoke name=\"coding\"><parameter name=\"file\">a.py</parameter></invoke>";
+    let (script, engine) = Scripted::engine(&[broken, ANSWER]);
+    let (_counting, tools) = web();
+    let policy = Permissions::default();
+    let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
+
+    let run = run_with_tools(&engine, Some(&tools), &offer, &policy, "task".to_owned()).await;
+
+    assert_eq!(run.output, ANSWER);
+    assert!(script.prompt(1).contains(NOTE_TOOL_MALFORMED));
 }

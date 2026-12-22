@@ -16,6 +16,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::domain::{ModelRef, ProviderKind, ReplyRx};
+use crate::infra::cli_child::ChildSlot;
 use crate::infra::model_client::{ModelCatalog, RemoteModel};
 use crate::infra::zai::chat::ZaiEngine;
 use crate::infra::zai::settings::SettingsState;
@@ -211,8 +212,8 @@ struct ClaudeEngine {
 impl Inference for ClaudeEngine {
     fn submit(&self, prompt: String, _max_tokens: usize, _think: bool) -> Result<ReplyRx, String> {
         let model = self.model.clone();
-        Ok(blocking_reply(model.clone(), move || {
-            crate::infra::claude::chat::chat(&prompt, Some(&model))
+        Ok(blocking_reply(model.clone(), move |slot| {
+            crate::infra::claude::chat::chat_in(&prompt, Some(&model), slot)
         }))
     }
 }
@@ -226,26 +227,48 @@ struct CodexEngine {
 impl Inference for CodexEngine {
     fn submit(&self, prompt: String, _max_tokens: usize, _think: bool) -> Result<ReplyRx, String> {
         let (model, work_tree) = (self.model.clone(), self.work_tree.clone());
-        Ok(blocking_reply(model.clone(), move || {
+        // runs as `podman` in a throwaway sandbox: no host child to kill
+        Ok(blocking_reply(model.clone(), move |_slot| {
             crate::infra::codex::chat::chat(&prompt, Some(&model), &work_tree)
         }))
     }
 }
 
 /// Run a blocking text-returning call and deliver it as a generation reply
-/// (CLI providers report no token stats).
+/// (CLI providers report no token stats). When the caller drops the reply
+/// receiver (turn timeout, cancelled run) the CLI child held in the slot is
+/// killed instead of running on beside the next attempt.
 fn blocking_reply(
     model: String,
-    call: impl FnOnce() -> Result<String, String> + Send + 'static,
+    call: impl FnOnce(&ChildSlot) -> Result<String, String> + Send + 'static,
 ) -> ReplyRx {
-    let (tx, rx) = tokio::sync::oneshot::channel();
+    let (mut tx, rx) = tokio::sync::oneshot::channel();
+    let (done_tx, mut done_rx) = tokio::sync::oneshot::channel();
+    let slot = ChildSlot::default();
+    let worker = slot.clone();
     tokio::task::spawn_blocking(move || {
-        let reply = call().map(|text| crate::domain::GenReply {
-            model,
-            text,
-            stats: crate::domain::GenStats::default(),
-        });
-        let _ = tx.send(reply);
+        let _ = done_tx.send(call(&worker));
+    });
+    tokio::spawn(async move {
+        let finished = tokio::select! {
+            done = &mut done_rx => Some(done),
+            () = tx.closed() => None,
+        };
+        match finished {
+            Some(done) => {
+                let reply = done
+                    .unwrap_or_else(|_| Err(NOTE_CLI_WORKER_GONE.to_owned()))
+                    .map(|text| crate::domain::GenReply {
+                        model,
+                        text,
+                        stats: crate::domain::GenStats::default(),
+                    });
+                let _ = tx.send(reply);
+            }
+            None => slot.kill(),
+        }
     });
     rx
 }
+
+const NOTE_CLI_WORKER_GONE: &str = "cli turn worker stopped without a reply";

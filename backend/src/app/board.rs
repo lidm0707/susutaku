@@ -198,6 +198,7 @@ fn find_score(card: &task_rs::CardRow, tokens: &[String]) -> u32 {
 impl BoardOps for BoardService {
     async fn exec(&self, req: BoardRequest) -> BoardResult {
         let role = self.editor(&req.token).await?;
+        let thread = req.thread_id;
         match req.op {
             BoardOp::CreateCard {
                 project_id,
@@ -216,6 +217,7 @@ impl BoardOps for BoardService {
                     estimate: None,
                 };
                 let id = self.store.add(card).await.map_err(|e| e.to_string())?;
+                self.link_thread(id, thread).await;
                 crate::app::events::publish(crate::app::events::EventKind::Card);
                 Ok(format!(
                     "card {id} created in project {project_id}: {title}"
@@ -289,13 +291,15 @@ impl BoardOps for BoardService {
                 }
             }
             BoardOp::RunCard { card_id } => {
-                let record = super::card_run::run_card(
-                    &self.app,
+                self.link_thread(card_id, thread).await;
+                // detached: the chat turn that asked may end before the run
+                let record = super::card_run::run_card_detached(
+                    self.store.clone(),
                     self.engine.clone(),
-                    self.engines.as_deref(),
+                    self.engines.clone(),
                     card_id,
                     task_rs::TRIGGER_MANUAL,
-                    self.wt.as_deref(),
+                    self.wt.clone(),
                     None,
                 )
                 .await
@@ -378,6 +382,17 @@ impl BoardOps for BoardService {
 impl BoardService {
     async fn summary(&self) -> Result<String, String> {
         board_summary(&self.store).await
+    }
+
+    /// Link a card to the chat thread that made or ran it. Best effort: a
+    /// failed link only means the card runs without that chat's files.
+    async fn link_thread(&self, card_id: i64, thread: Option<i64>) {
+        let Some(thread_id) = thread else {
+            return;
+        };
+        if let Err(e) = self.store.link_card_thread(card_id, thread_id).await {
+            tracing::warn!(card_id, thread_id, error = %e, "card thread link not stored");
+        }
     }
 
     async fn routine(&self, routine_id: i64) -> Result<task_rs::RoutineRow, String> {

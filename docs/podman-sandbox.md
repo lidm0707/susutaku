@@ -77,6 +77,25 @@ allow-list, `--network=none` by default, rlimits, timeout kill).
   survive its teardown and the next spawn starts from the cached image
   (manager-rs spawns with `Sandbox::new_in_with_image(work_tree,
   resolve_image(agent), Some(cache_tag))`).
+- **Stale images**: the default image carries the label
+  `susutaku.sandbox.build` (a hash of `docker/sandbox/`, set by
+  `make sandbox-image` and the backend entrypoint). The entrypoint rebuilds
+  the image when the hash differs, instead of keeping an old one in the
+  podman volume: in the background when an old image exists (the backend
+  starts at once and sandboxes use the old image until the new one is
+  tagged), before the backend only when there is no image at all. Commits inherit the label, so `resolve_image` skips an
+  agent cache whose label differs from the default image's (an unlabelled
+  cache too, once the default is labelled): after a rebuild every agent
+  starts from the new image, losing what it installed into the old cache.
+- **Update from the UI**: Sandbox page → **sandbox image** shows the image,
+  its build id vs the build files (`up to date` / `out of date`) and which
+  agent caches are skipped. **update** (owner only) rebuilds it in the
+  background (**fresh** = `--pull --no-cache`) with a live log:
+  `GET /api/sandbox/image`, `POST /api/sandbox/image/rebuild {fresh}`
+  (`core-agent` `podman/image_build.rs`, `backend/src/infra/sandbox_image.rs`).
+  The build files are found at `SUSUTAKU_SANDBOX_CONTEXT`, else
+  `/usr/share/susutaku/sandbox` (backend image), else `docker/sandbox`.
+  Running sandboxes keep the old image until they end or **reset jail**.
 - **Per-card image**: the `TOOL: CARD_IMAGE <card_id> <image>` board tool
   (`BOARD_TOOL_INSTRUCTION`) and `PUT /api/task/cards/{id}/image` store an
   image on the card row (`cards.image`); `CARD_FIND`/board listings show

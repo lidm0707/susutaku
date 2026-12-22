@@ -136,7 +136,7 @@ export default function Routines() {
     try {
       await delete_routine(id);
       setRoutines((cur) => (cur ?? []).filter((r) => r.id !== id));
-      toast("routine deleted");
+      toast("routine deleted", "success");
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     }

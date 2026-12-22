@@ -52,6 +52,13 @@ pub enum StoreError {
     BadCredentials,
     #[error("unknown role: {0}")]
     BadRole(String),
+    /// A card run's task ended without finishing (it panicked).
+    #[error("run stopped: {0}")]
+    RunAborted(String),
+    /// The card already has a run in flight; a second one would tear its
+    /// sandbox slot down.
+    #[error("this task is already running")]
+    RunInProgress,
     #[error("hash error: {0}")]
     Hash(String),
     #[error(transparent)]

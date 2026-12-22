@@ -187,6 +187,15 @@ fn agent_with_a_shell_gets_a_sandbox_without_a_pinned_image() {
 }
 
 #[test]
+fn github_alone_is_enough_for_a_sandbox() {
+    let mut cfg = work_cfg();
+    cfg.allowed_tools = vec!["search".into()];
+    cfg.env = format!(r#"[{{"name":"{GITHUB_TOKEN_VAR}","value":"t","secret":true}}]"#);
+    let mode = select_mode(true, &plain_card(None), Some(&cfg));
+    assert_eq!(mode_image(mode), Some(None));
+}
+
+#[test]
 fn agent_without_a_shell_stays_in_text_mode() {
     let mut no_tool = work_cfg();
     no_tool.allowed_tools = vec!["search".into()];
@@ -231,4 +240,39 @@ fn work_prompt_names_the_cloned_project_repository() {
     let prompt = work_prompt(&work_cfg(), &card, "", &[], true, "", Some(&repo));
     assert!(prompt.contains("https://github.com/octocat/Hello-World"));
     assert!(prompt.contains("ALREADY cloned in `Hello-World/`"));
+}
+/// Nothing ever reached the agents' GitHub account: every card ran as text
+/// (no image pinned), where git and gh do not exist. An agent with GitHub
+/// connected now runs its cards in its sandbox.
+mod run_place {
+    use backend::app::card_run::{RunPlace, run_place};
+    use task_rs::AgentEnv;
+
+    const PINNED: &str = "localhost/my-image:1";
+
+    fn env(json: &str) -> AgentEnv {
+        AgentEnv::from_stored(json)
+    }
+
+    fn github() -> AgentEnv {
+        env(r#"[{"name":"GH_TOKEN","value":"x","secret":true},{"name":"GIT_AUTHOR_NAME","value":"bot"}]"#)
+    }
+
+    #[test]
+    fn a_card_without_an_image_and_no_github_stays_text() {
+        assert_eq!(run_place(None, &AgentEnv::default()), RunPlace::Text);
+        assert_eq!(run_place(Some("  "), &env(r#"[{"name":"OTHER","value":"1"}]"#)), RunPlace::Text);
+    }
+
+    #[test]
+    fn an_agent_with_github_runs_in_its_own_sandbox_image() {
+        assert_eq!(run_place(None, &github()), RunPlace::Sandbox { image: None });
+    }
+
+    #[test]
+    fn a_pinned_image_always_wins() {
+        let want = RunPlace::Sandbox { image: Some(PINNED.to_owned()) };
+        assert_eq!(run_place(Some(PINNED), &AgentEnv::default()), want);
+        assert_eq!(run_place(Some(PINNED), &github()), want);
+    }
 }

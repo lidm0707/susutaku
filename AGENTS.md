@@ -134,6 +134,10 @@ susutaku/
   stops. Deploy storage defaults to overlay (fuse-overlayfs) with an
   automatic vfs fallback (`SUSUTAKU_PODMAN_STORAGE`). Details:
   `docs/podman-sandbox.md`.
+- Sandbox image updates: the image is labelled `susutaku.sandbox.build`
+  (hash of `docker/sandbox/`); the entrypoint rebuilds it when the hash
+  changes, agent caches from an older build are skipped, and the Sandbox
+  page rebuilds it on demand (owner; `POST /api/sandbox/image/rebuild`).
 
 ## Playwright e2e
 
@@ -238,9 +242,10 @@ susutaku/
   tree down.
 - Card runs: `backend/src/app/card_run.rs` — run the card's assigned agent.
   Sandbox mode (SHELL/AGENT_RUN/coding toolcalls in a manager task slot)
-  when the card pins a sandbox `image` OR its agent may use the shell (tool
-  list + policy, `select_mode`); no image set = the agent's own image. Text
-  mode (model inference) only for agents without a shell. The work prompt
+  when the card pins a sandbox `image`, its agent has GitHub connected
+  (`GH_TOKEN`, `run_place`) or its agent may use the shell (tool list +
+  policy, `select_mode`); no image set = the agent's own image. Text mode
+  (model inference) only for the rest. The work prompt
   says what git can do in this run (`GitAccess`: local / read / full, from
   the `Network` rule and `GH_TOKEN`). A project can bind a git repository
   (`projects.repo_url`, `task_rs::RepoUrl`: https only, never a credential;
@@ -248,10 +253,6 @@ susutaku/
   cloned (`clone_repo`, with the agent's network and GitHub account) and
   fails with the reason when it cannot be. Chat and routines do not clone it.
   Commit, push and pull requests stay the agent's own `git` / `gh` commands.
-  A run started over HTTP is its own task: closing the page does not stop
-  it. One run per card at a time (`RunClaim`; a second start or a second
-  approval answer gets 409). Allowing a parked call clears the question from
-  the card at once, then resumes.
   Follow-ups: `POST /api/tasks/{id}/message` `{text}` (editor+, 202 once
   started, 409 while a run is live) starts a new run whose task is that
   message, with the card's newest `RETRY_CONTEXT_EVENTS` events as context;
@@ -270,6 +271,30 @@ susutaku/
   costs nothing. Other stops: cancel, an approval wait, the same call with
   the same result `REPEAT_MAX` times in a row (`RepeatGuard`, failed as
   stuck), or every leg used (failed).
+  Inference turns (`submit_retry`): ordinary failures retry
+  `INFER_RETRY_MAX` times 2 s apart; a rate limit
+  (`domain/valueobject/rate_limit.rs` `RateLimit`: HTTP 429/529, the claude
+  CLI's `is_error` usage-limit result) waits instead — backoff or a near
+  reset, within `RATE_LIMIT_WAIT_BUDGET_SECS`, shown on the card as
+  `rate_limited` progress — and a used-up quota fails the run at once with
+  its reset time. A dropped CLI turn (timeout/cancel) kills its `claude`
+  child (`infra/cli_child.rs` `ChildSlot`). Approval resumes and follow-ups run
+  through `run_claimed_detached`, manual runs through `run_card_detached`
+  (own task: closing the page does not stop a run); "allow" clears the parked
+  run record in the same write, so the card leaves the inbox at once. One run per card (`RunClaim`): a second run/retry/approve while one
+  is live gets `StoreError::RunInProgress` (HTTP 409) instead of tearing
+  the live run's sandbox slot down.
+  Card-run CODING writes into the slot's mounted workspace
+  (`WorkTree::spawn_task` returns it; `/workspace` in the sandbox), where its
+  SHELL looks. Cards from chat: a card created or run from a chat thread
+  (`BoardRequest.thread_id`) is linked in `card_threads`; its sandbox run
+  starts with that chat's files copied into `/workspace`
+  (`infra/workspace_seed.rs`: the thread env's workspace, then the agent's
+  AGENT_RUN slot for that chat; no symlinks, no `target`/`node_modules`/
+  `.mem`/`.wallet`, `SEED_MAX_FILES`/`SEED_MAX_BYTES` caps) and a
+  transcript note saying so. Copies are one-way: the chat does not get the
+  card's changes back. They come before the project's clone, which is
+  skipped when that chat already cloned the repository.
 
 ## Agent permissions (Claude Code-style)
 
@@ -389,6 +414,26 @@ susutaku/
   `MemoryShare(<name>)` (asks unless allowed; `plan` denies both). Symlinked
   `.mem` folders or note files are refused on write and skipped on read.
   Store: `backend/src/infra/mem_notes.rs`; port `MemNoteStore`.
+
+## Agent wallets (sign with approval)
+
+- Keys live in the backend, sealed (AES-256-GCM, master key
+  `SUSUTAKU_WALLET_KEY` or file `SUSUTAKU_WALLET_KEY_FILE`, default
+  `./wallet.key` — losing it loses every wallet; deploy keeps it on the
+  settings volume). One wallet per agent + family (`solana`, `evm`).
+- The sandbox never holds a key: the `wallet` CLI / `susutaku-wallet` module
+  (`docker/sandbox/wallet/`, also injects `window.solana` + `window.ethereum`
+  into Playwright pages) writes `/workspace/.wallet/req-*.json`; the bridge
+  (`backend/src/infra/wallet/bridge.rs`) answers `res-*.json`. Scope comes
+  from the `agent_sessions` row (card slot → `card:<id>`, else `chat:<key>`).
+- Every request is decoded (`crates/task-rs/src/wallet.rs`); without a
+  covering grant it is pending (code 4100 / exit 3) and the owner answers on
+  the Wallet page: approve once, deny, or a grant per agent + task + chain
+  (1 h / 24 h / until the task is done, caps on signs and native value,
+  allowed targets), revocable. Risky requests (unlimited approvals,
+  `setApprovalForAll`, SetAuthority, permits, deploys) always ask.
+- API `/api/wallet/*` (owner decides; any role reads). Details:
+  `docs/wallet-signing.md`.
 
 ## Web search
 

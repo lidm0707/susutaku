@@ -5,7 +5,8 @@
 //! `agent_token` = agent_run_tokens, `routine` = routines+routine_runs,
 //! `attachment` = card_attachments,
 //! `notification` = notifications, `artifact` = artifacts,
-//! `agent_session` = agent_sessions, `approval` = approval_requests.
+//! `agent_session` = agent_sessions, `approval` = approval_requests,
+//! `wallet` = wallets + wallet_requests + wallet_grants + wallet_signatures.
 
 pub mod activity;
 pub mod agent;
@@ -15,6 +16,7 @@ pub mod artifact;
 pub mod attachment;
 pub mod approval;
 pub mod card;
+pub mod card_thread;
 pub mod chat;
 pub mod comment;
 pub mod notification;
@@ -24,6 +26,7 @@ pub mod run;
 pub mod run_event;
 pub mod skill;
 pub mod user;
+pub mod wallet;
 pub mod workspace;
 
 use sqlx::PgPool;
@@ -488,6 +491,84 @@ CREATE INDEX IF NOT EXISTS approval_requests_status_idx ON approval_requests (st
     // Git repository a project works on; card runs start with it cloned.
     r#"
 ALTER TABLE projects ADD COLUMN IF NOT EXISTS repo_url TEXT;
+"#,
+    // Agent wallets (see task_rs::wallet): one sealed key per agent + family.
+    r#"
+CREATE TABLE IF NOT EXISTS wallets (
+    id         BIGSERIAL PRIMARY KEY,
+    agent      TEXT NOT NULL,
+    family     TEXT NOT NULL,
+    address    TEXT NOT NULL,
+    sealed     BYTEA NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (agent, family)
+);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS wallet_requests (
+    id           BIGSERIAL PRIMARY KEY,
+    agent        TEXT NOT NULL,
+    scope        TEXT NOT NULL,
+    card_id      BIGINT REFERENCES task_cards(id) ON DELETE SET NULL,
+    chain        TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    payload      TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    send         BOOLEAN NOT NULL DEFAULT FALSE,
+    reason       TEXT NOT NULL DEFAULT '',
+    origin       TEXT NOT NULL DEFAULT '',
+    decoded      TEXT NOT NULL DEFAULT '{}',
+    status       TEXT NOT NULL DEFAULT 'pending',
+    result       TEXT,
+    error        TEXT,
+    grant_id     BIGINT,
+    decided_by   TEXT,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    decided_at   TIMESTAMPTZ
+);
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS wallet_requests_lookup
+    ON wallet_requests (agent, scope, payload_hash, id DESC);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS wallet_grants (
+    id          BIGSERIAL PRIMARY KEY,
+    agent       TEXT NOT NULL,
+    scope       TEXT NOT NULL,
+    card_id     BIGINT REFERENCES task_cards(id) ON DELETE SET NULL,
+    chain       TEXT NOT NULL,
+    limits      TEXT NOT NULL DEFAULT '{}',
+    uses        INTEGER NOT NULL DEFAULT 0,
+    revoked     BOOLEAN NOT NULL DEFAULT FALSE,
+    request_id  BIGINT,
+    created_by  TEXT NOT NULL DEFAULT '',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at  TIMESTAMPTZ
+);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS wallet_signatures (
+    id         BIGSERIAL PRIMARY KEY,
+    request_id BIGINT NOT NULL,
+    grant_id   BIGINT,
+    agent      TEXT NOT NULL,
+    scope      TEXT NOT NULL,
+    card_id    BIGINT REFERENCES task_cards(id) ON DELETE SET NULL,
+    chain      TEXT NOT NULL,
+    kind       TEXT NOT NULL,
+    native     TEXT NOT NULL DEFAULT '0',
+    summary    TEXT NOT NULL DEFAULT '',
+    tx_ref     TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS card_threads (
+    card_id    BIGINT PRIMARY KEY REFERENCES task_cards(id) ON DELETE CASCADE,
+    thread_id  BIGINT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+    linked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 "#,
 ];
 

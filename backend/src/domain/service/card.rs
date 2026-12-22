@@ -28,9 +28,14 @@ pub struct ActiveRun {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RunProgress {
+    #[serde(default)]
     pub round: usize,
+    #[serde(default)]
     pub rounds: usize,
     pub last_tool: String,
+    /// The run is waiting out a provider rate limit (no round count).
+    #[serde(default)]
+    pub rate_limited: bool,
 }
 
 impl CardService {

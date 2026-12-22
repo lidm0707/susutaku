@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, agent, scope, card_id, chain, limits, uses, revoked, request_id, created_by,\n                      to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\",\n                      to_char(revoked_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS revoked_at\n               FROM wallet_grants ORDER BY revoked, id DESC LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "agent",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "scope",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "card_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "chain",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "limits",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "uses",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 7,
+        "name": "revoked",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "request_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "created_by",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "created_at!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "revoked_at",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "2355c64846e1d373e5b6ce9019b71150efaf5db826631edbd7bba0ea59beaa5b"
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, KanbanSquare, MessageSquareText, XCircle } from "lucide-react";
+import { CalendarClock, CheckCircle2, KanbanSquare, MessageSquareText, Wallet, XCircle } from "lucide-react";
 import { SlideOver } from "../ui/Overlay.js";
 import ApprovalPrompt from "./ApprovalPrompt.js";
 import InboxDetail from "./InboxDetail.js";
@@ -58,13 +58,40 @@ export function use_inbox(): Inbox {
 }
 
 function NoteSource({ note }: { note: FinishNote }) {
-  const what =
-    note.kind === "card_run" ? `task #${note.card_id} · ${note.title}` : `routine · ${note.title}`;
+  switch (note.kind) {
+    case "card_run":
+      return (
+        <p className="inbox-source">
+          <KanbanSquare size={13} />
+          {`task #${note.card_id} · ${note.title}`}
+        </p>
+      );
+    case "routine_run":
+      return (
+        <p className="inbox-source">
+          <CalendarClock size={13} />
+          {`routine · ${note.title}`}
+        </p>
+      );
+    case "wallet_request":
+      return (
+        <p className="inbox-source">
+          <Wallet size={13} />
+          {note.card_id != null ? `wallet · task #${note.card_id} · ${note.title}` : `wallet · ${note.title}`}
+        </p>
+      );
+  }
+}
+
+/// A run finished or failed; a wallet request only asks (answered on the
+/// Wallet page), so it gets no success mark.
+function NoteState({ note, ok }: { note: FinishNote; ok: boolean }) {
+  if (note.kind === "wallet_request") return <>asks to sign</>;
   return (
-    <p className="inbox-source">
-      {note.kind === "card_run" ? <KanbanSquare size={13} /> : <CalendarClock size={13} />}
-      {what}
-    </p>
+    <>
+      {ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
+      {ok ? "finished" : "failed"}
+    </>
   );
 }
 
@@ -90,9 +117,8 @@ function NoteItem({
         onClick={on_select}
       >
         <NoteSource note={note} />
-        <p className={`inbox-note-status ${ok ? "ok" : "failed"}`}>
-          {ok ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
-          {ok ? "finished" : "failed"}
+        <p className={`inbox-note-status ${note.kind === "wallet_request" ? "" : ok ? "ok" : "failed"}`}>
+          <NoteState note={note} ok={ok} />
           <time dateTime={note.created_at}>{new Date(note.created_at).toLocaleString()}</time>
         </p>
         {note.summary && <p className="inbox-note-summary">{note.summary}</p>}

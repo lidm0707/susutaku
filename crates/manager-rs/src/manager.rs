@@ -405,6 +405,25 @@ fn chat_task(chat: &str) -> String {
     format!("{CHAT_TASK_PREFIX}{}", sanitize(chat))
 }
 
+/// Host work tree of the newest slot with this key: `work/agents/<key>`, or
+/// its latest `<key>~N` still on disk (see [`next_work_tree`]).
+pub fn slot_work_tree(key: &str) -> PathBuf {
+    let root = Path::new(AGENTS_ROOT);
+    let name = sanitize(key);
+    let prefix = format!("{name}{GENERATION_SEP}");
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let generation: u64 = file.to_str()?.strip_prefix(&prefix)?.parse().ok()?;
+            Some((generation, entry.path()))
+        })
+        .max_by_key(|(generation, _)| *generation)
+        .map_or_else(|| root.join(name), |(_, path)| path)
+}
+
 /// Key of the slot `agent` uses in `chat` (see [`Manager::spawn_chat`]).
 pub fn chat_slot_key(agent: &str, chat: &str) -> String {
     slot_key(agent, Some(&chat_task(chat)))
@@ -435,7 +454,6 @@ fn is_empty_dir(path: &Path) -> bool {
         .unwrap_or(true)
 }
 
-/// Removes a leftover work tree from a crashed run or backend restart.
 /// Separates a slot's folder name from its generation; `sanitize` never
 /// yields it, so it cannot clash with another agent's folder.
 const GENERATION_SEP: char = '~';
@@ -474,6 +492,7 @@ fn next_work_tree(key: &str) -> PathBuf {
     work_tree
 }
 
+/// Removes a leftover work tree from a crashed run or backend restart.
 fn reclaim_stale(work_tree: &Path) {
     if is_empty_dir(work_tree) {
         return;

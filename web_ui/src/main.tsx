@@ -12,6 +12,7 @@ import Attachments from "./pages/Attachments.jsx";
 import Routines from "./pages/Routines.tsx";
 import Approvals from "./pages/Approvals.tsx";
 import Artifacts from "./pages/Artifacts.tsx";
+import Wallet from "./pages/Wallet.tsx";
 import Files from "./pages/Files.tsx";
 import { get_token, set_query_param } from "./lib.js";
 import { Toaster } from "./ui/Toast.jsx";
@@ -41,7 +42,30 @@ function App() {
   return (
     <WorkspaceProvider>
       <ProjectProvider>
-        <div className="bg-art" aria-hidden="true" />
+        <div className="bg-art" aria-hidden="true">
+          {/* the mascot dozes off, sleeps, and wakes with a start — on a loop */}
+          <div className="bg-figure">
+            <span className="bg-layer bg-base" />
+            <span className="bg-layer bg-antenna" />
+            <span className="bg-layer bg-hearts" />
+            <span className="bg-layer bg-orb" />
+            <span className="bg-face">
+              <span className="bg-face-half" />
+              <span className="bg-face-closed" />
+            </span>
+            <span className="bg-screen" />
+            <span className="bg-steam">
+              <span />
+              <span />
+              <span />
+            </span>
+            <span className="bg-zzz">
+              <span>z</span>
+              <span>z</span>
+              <span>Z</span>
+            </span>
+          </div>
+        </div>
         <div className={chat_open && docked ? "chat-dock-main" : ""}>
         <Routes>
         <Route path="/" element={<Login />} />
@@ -55,6 +79,7 @@ function App() {
         <Route path="/attachments" element={<RequireAuth><Attachments /></RequireAuth>} />
         <Route path="/agents" element={<RequireAuth><AgentSettings /></RequireAuth>} />
         <Route path="/artifacts" element={<RequireAuth><Artifacts /></RequireAuth>} />
+        <Route path="/wallet" element={<RequireAuth><Wallet /></RequireAuth>} />
         <Route path="/files" element={<RequireAuth><Files /></RequireAuth>} />
 
         <Route path="/settings" element={<RequireAuth><Settings /></RequireAuth>} />

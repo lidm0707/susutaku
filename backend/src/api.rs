@@ -20,6 +20,8 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::ReceiverStream;
 use utoipa::OpenApi;
 
+mod wallet;
+
 use crate::app::task::TaskApp;
 use crate::app::{BoardService, ChatUseCase};
 use crate::domain::{
@@ -189,6 +191,7 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
 ) -> Router {
     let task_store_for_sched = task_store.clone();
     let chat_store = task_store.clone();
+    let login_store = task_store.clone();
     let core = Router::new()
         .route("/api/health", get(health))
         .route("/api/models/select", post(select_model))
@@ -215,6 +218,8 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         .route("/api/manager/agents/{agent}/logs", get(agent_logs))
         .route("/api/manager/agents/{agent}/finish", post(finish_agent))
         .route("/api/manager/agents/{agent}/reset", post(reset_agent_jail))
+        .route("/api/sandbox/image", get(sandbox_image_status))
+        .route("/api/sandbox/image/rebuild", post(sandbox_image_rebuild))
         .route(
             "/api/manager/agents/{agent}/token",
             post(issue_agent_run_token),
@@ -333,24 +338,27 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         Some(routine_web_tools()),
     ));
     let engine = use_case.inference();
-    core.merge(auth)
-        .merge(codex_chat)
-        .merge(claude)
-        .merge(settings)
-        .merge(local_settings_router)
-        .merge(quota)
-        .merge(task_router(task_state(
-            task_store,
-            sched,
-            engine,
-            Some(engines),
-            Some(std::sync::Arc::new(crate::app::card_run::WorkTree::new(
-                manager.clone(),
+    with_login(
+        core.merge(auth)
+            .merge(codex_chat)
+            .merge(claude)
+            .merge(settings)
+            .merge(local_settings_router)
+            .merge(quota)
+            .merge(task_router(task_state(
+                task_store,
+                sched,
+                engine,
+                Some(engines),
+                Some(std::sync::Arc::new(crate::app::card_run::WorkTree::new(
+                    manager.clone(),
+                ))),
             ))),
-        )))
-        .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(Extension(manager))
-        .layer(Extension(chat_store))
+        login_store,
+    )
+    .layer(tower_http::trace::TraceLayer::new_for_http())
+    .layer(Extension(manager))
+    .layer(Extension(chat_store))
 }
 
 fn task_router(state: TaskStore) -> Router {
@@ -492,6 +500,7 @@ fn task_router(state: TaskStore) -> Router {
             "/api/agents/{id}/skills/{skill_id}",
             delete(detach_agent_skill),
         )
+        .merge(wallet::routes())
         .with_state(state)
 }
 
@@ -504,6 +513,45 @@ const FORBIDDEN_MSG: &str = "forbidden";
 const PASSWORD_CHANGE_REQUIRED_MSG: &str = "password change required";
 const CHANGE_PASSWORD_PATH: &str = "/api/auth/change-password";
 const LOGOUT_PATH: &str = "/api/auth/logout";
+/// Every route under this prefix needs a logged-in user, except [`OPEN_ROUTES`].
+pub const API_PREFIX: &str = "/api/";
+/// Routes reachable without a user login. Each one has its own check or
+/// nothing to protect: login and bootstrap, the first-user signup
+/// (`create_user` decides), the events socket (token in its query), agent
+/// results (a run ticket) and the MCP OAuth callback (single-use `state`).
+pub const OPEN_ROUTES: &[&str] = &[
+    "/api/health",
+    "/api/auth/login",
+    "/api/auth/bootstrap",
+    "/api/auth/users",
+    "/api/events",
+    "/api/agent-results",
+    MCP_OAUTH_CALLBACK_ROUTE,
+];
+
+/// Wrap `router` so every `/api/` route outside [`OPEN_ROUTES`] needs a valid
+/// bearer token.
+pub fn with_login(router: Router, store: std::sync::Arc<crate::infra::postgres::Store>) -> Router {
+    router.layer(axum::middleware::from_fn_with_state(store, require_login))
+}
+
+/// Default-deny login check for the whole API: a handler that forgets its
+/// `AuthUser` is still never reachable anonymously. Role checks stay in the
+/// handlers.
+async fn require_login(
+    State(store): State<std::sync::Arc<crate::infra::postgres::Store>>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    if !path.starts_with(API_PREFIX) || OPEN_ROUTES.contains(&path) {
+        return next.run(req).await;
+    }
+    match bearer_user(req.headers(), path, &store).await {
+        Ok(_) => next.run(req).await,
+        Err(e) => e.into_response(),
+    }
+}
 const ATTACHMENTS_DIR: &str = "attachments";
 const ATTACHMENT_UPLOAD_PREFIX: &str = "upload-";
 const ATTACHMENT_FIELD: &str = "file";
@@ -3115,12 +3163,8 @@ async fn list_card_resources(
 
 /// The card's run slot, or 409 while its agent is working.
 fn claim_run(id: i64) -> Result<crate::app::card_run::RunClaim, ApiError> {
-    crate::app::card_run::RunClaim::take(id).ok_or_else(|| {
-        ApiError(
-            crate::app::card_run::CARD_ALREADY_RUNNING.to_owned(),
-            StatusCode::CONFLICT,
-        )
-    })
+    crate::app::card_run::RunClaim::take(id)
+        .ok_or_else(|| task_err(task_rs::StoreError::RunInProgress))
 }
 
 /// Run a card on its own task: the caller waits for the record, but closing
@@ -3131,21 +3175,16 @@ async fn run_detached(
     input: crate::app::card_run::RunInput,
 ) -> Result<crate::app::card_run::RunRecord, ApiError> {
     let claim = claim_run(id)?;
-    let state = state.clone();
-    tokio::spawn(async move {
-        crate::app::card_run::run_claimed(
-            &state.app,
-            state.engine.clone(),
-            state.engines.as_deref(),
-            claim,
-            task_rs::TRIGGER_MANUAL,
-            state.wt.as_deref(),
-            input,
-        )
-        .await
-    })
+    crate::app::card_run::run_claimed_detached(
+        state.app.store.clone(),
+        state.engine.clone(),
+        state.engines.clone(),
+        claim,
+        task_rs::TRIGGER_MANUAL,
+        state.wt.clone(),
+        input,
+    )
     .await
-    .map_err(|e| ApiError::internal(format!("card run stopped: {e}")))?
     .map_err(task_err)
 }
 
@@ -3637,18 +3676,20 @@ async fn answer_card_approval(
         .map_err(task_err)?;
     crate::app::events::publish(crate::app::events::EventKind::Card);
     // Resume in the background: the run picks up the prior attempt's events.
+    // Detached like a manual run, so a resume that dies mid-way is recorded
+    // as failed instead of leaving the card "running" with no run.
     tokio::spawn(async move {
         let mut context = crate::app::card_run::prior_context(&state.app, id)
             .await
             .unwrap_or_default();
         context.push_str(&approved);
-        if let Err(e) = crate::app::card_run::run_claimed(
-            &state.app,
+        if let Err(e) = crate::app::card_run::run_claimed_detached(
+            state.app.store.clone(),
             state.engine.clone(),
-            state.engines.as_deref(),
+            state.engines.clone(),
             claim,
             task_rs::TRIGGER_MANUAL,
-            state.wt.as_deref(),
+            state.wt.clone(),
             crate::app::card_run::RunInput {
                 context: Some(context),
                 message,
@@ -3683,7 +3724,8 @@ async fn send_card_message(
     Json(req): Json<FollowUpRequest>,
 ) -> Result<(StatusCode, &'static str), ApiError> {
     use crate::app::card_run::{
-        MESSAGE_MAX_CHARS, RUN_EVENT_ASK, RunInput, log_person, prior_context, run_claimed,
+        MESSAGE_MAX_CHARS, RUN_EVENT_ASK, RunInput, log_person, prior_context,
+        run_claimed_detached,
     };
     require_edit(&user)?;
     let text = req.text.trim().to_owned();
@@ -3710,13 +3752,13 @@ async fn send_card_message(
             context,
             message: Some(text),
         };
-        if let Err(e) = run_claimed(
-            &state.app,
+        if let Err(e) = run_claimed_detached(
+            state.app.store.clone(),
             state.engine.clone(),
-            state.engines.as_deref(),
+            state.engines.clone(),
             claim,
             task_rs::TRIGGER_MANUAL,
-            state.wt.as_deref(),
+            state.wt.clone(),
             input,
         )
         .await
@@ -5343,24 +5385,33 @@ async fn run_routine_now(
         }
         None => None,
     };
-    let (run, row) = crate::app::routine_run::run_routine_manual(
-        &state.app,
-        &state.store,
-        crate::app::routine_run::RoutineRunners {
-            engine: state.engine.as_ref(),
-            engines: state.engines.as_deref(),
-            wt: state.wt.as_deref(),
-            web: Some(&routine_web_tools()),
-        },
-        &routine,
-        reply.as_ref(),
-    )
+    // The run lives in its own task: a routine takes minutes, and a dropped
+    // request (page left, proxy or browser gave up) must not cancel it — the
+    // run is still stored, notified and posted; only this reply is lost.
+    let task = state.clone();
+    let (run, row) = tokio::spawn(async move {
+        let web = routine_web_tools();
+        crate::app::routine_run::run_routine_manual(
+            &task.app,
+            &task.store,
+            crate::app::routine_run::RoutineRunners {
+                engine: task.engine.as_ref(),
+                engines: task.engines.as_deref(),
+                wt: task.wt.as_deref(),
+                web: Some(&web),
+            },
+            &routine,
+            reply.as_ref(),
+        )
+        .await
+    })
     .await
+    .map_err(|e| ApiError::internal(format!("routine run task failed: {e}")))?
     .map_err(task_err)?;
     // A parked run has no run row yet; its request is in the approvals list.
     let dto = match row {
         Some(row) => RoutineRunDto::from(row),
-        None => RoutineRunDto::parked(routine.id, run.output),
+        None => RoutineRunDto::parked(id, run.output),
     };
     let code = match dto.parked {
         true => StatusCode::ACCEPTED,
@@ -5513,6 +5564,9 @@ fn cfg_err(e: task_rs::StoreError) -> ApiError {
         task_rs::StoreError::AgentTaken => ApiError::bad_request("agent name already taken"),
         task_rs::StoreError::SkillTaken => ApiError::bad_request("skill name already taken"),
         task_rs::StoreError::BadSpec(msg) => ApiError::bad_request(msg),
+        task_rs::StoreError::RunInProgress => {
+            ApiError(task_rs::StoreError::RunInProgress.to_string(), StatusCode::CONFLICT)
+        }
         other => ApiError::internal(other.to_string()),
     }
 }
@@ -6052,6 +6106,82 @@ async fn reset_agent_jail(
         finished,
         profile_removed,
     }))
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct AgentCacheView {
+    agent: String,
+    build: Option<String>,
+    /// Built on the current default image: the agent's next run uses it.
+    current: bool,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct SandboxImageReply {
+    image: String,
+    exists: bool,
+    created: Option<String>,
+    /// Build id label of the image.
+    build: Option<String>,
+    /// Build id of the sandbox build files the backend sees.
+    context_build: Option<String>,
+    /// The build files changed since the image was built.
+    outdated: bool,
+    caches: Vec<AgentCacheView>,
+    job: crate::infra::sandbox_image::BuildJob,
+}
+
+/// The default sandbox image: is it current with its build files, which
+/// agent caches will still be used, and the last rebuild.
+async fn sandbox_image_status(
+    State(state): State<ManagerState>,
+    headers: http::HeaderMap,
+) -> Result<Json<SandboxImageReply>, ApiError> {
+    bearer_user(&headers, "", &state.store).await?;
+    let report = tokio::task::spawn_blocking(core_agent::podman::image_build::report)
+        .await
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    Ok(Json(SandboxImageReply {
+        outdated: report.outdated(),
+        image: report.image,
+        exists: report.exists,
+        created: report.created,
+        build: report.build,
+        context_build: report.context_build,
+        caches: report
+            .caches
+            .into_iter()
+            .map(|c| AgentCacheView {
+                agent: c.agent,
+                build: c.build,
+                current: c.current,
+            })
+            .collect(),
+        job: crate::infra::sandbox_image::job(),
+    }))
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct SandboxRebuildRequest {
+    /// `--pull --no-cache`: new base images and fresh packages.
+    #[serde(default)]
+    fresh: bool,
+}
+
+/// Rebuilds the default sandbox image (owner only). Runs in the background;
+/// poll `GET /api/sandbox/image`. Running sandboxes keep their old image.
+async fn sandbox_image_rebuild(
+    State(state): State<ManagerState>,
+    headers: http::HeaderMap,
+    Json(req): Json<SandboxRebuildRequest>,
+) -> Result<Json<crate::infra::sandbox_image::BuildJob>, ApiError> {
+    let user = bearer_user(&headers, "", &state.store).await?;
+    require_owner(&user)?;
+    use crate::infra::sandbox_image::{StartError, start};
+    start(req.fresh).map(Json).map_err(|e| match e {
+        StartError::AlreadyRunning => ApiError(e.message().to_owned(), StatusCode::CONFLICT),
+        StartError::NoBuildFiles => ApiError::bad_request(e.message()),
+    })
 }
 
 #[derive(Serialize, utoipa::ToSchema)]

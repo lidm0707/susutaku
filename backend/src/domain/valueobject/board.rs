@@ -47,6 +47,9 @@ pub enum BoardOp {
 pub struct BoardRequest {
     pub token: Option<String>,
     pub op: BoardOp,
+    /// The chat thread asking: a card it creates or runs is linked to it, so
+    /// the card's sandbox starts with the files that chat wrote.
+    pub thread_id: Option<i64>,
 }
 
 /// Result of a board operation, formatted for the tool-result context.

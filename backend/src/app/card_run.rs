@@ -17,10 +17,12 @@ use manager_rs::manager::{Manager, TaskOutcome};
 use task_rs::store::{CardRow, RunRecordNew, StoreError};
 use task_rs::{AgentConfigRow, Decision, PermTool, Permissions, RepoUrl, SkillRow, TaskStatus};
 
+use crate::domain::valueobject::rate_limit::RATE_LIMIT_WAIT_BUDGET_SECS;
 use crate::domain::valueobject::tool_set::ToolKind;
-use crate::domain::valueobject::{MemName, MemScope};
+use crate::domain::valueobject::{MemName, MemScope, RateLimit};
 use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::infra::mem_notes::MemNotes;
+use crate::infra::workspace_seed;
 use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
 
@@ -29,7 +31,6 @@ use super::task::TaskApp;
 pub const RUN_KEY: &str = "run";
 pub const RUN_PROGRESS_KEY: &str = "progress";
 pub const MOVE_POSITION_TOP: i32 = 0;
-pub const CARD_ALREADY_RUNNING: &str = "this card's agent is already running";
 pub const NOTE_NO_AGENT: &str = "no agent assigned to the card";
 pub const NOTE_RUN_CANCELLED: &str = "run cancelled by user";
 pub const NOTE_NO_ENGINE: &str = "no inference engine configured";
@@ -259,6 +260,8 @@ pub const CONTEXT_HEADING: &str = "PREVIOUS ATTEMPT CONTEXT: a prior run of this
 pub const CONTEXT_LABEL: &str = "previous run";
 /// Transcript label for the archived context of this card's last session.
 pub const SESSION_CONTEXT_LABEL: &str = "previous session context";
+/// Transcript label of the note that the chat's files were copied in.
+pub const SEED_LABEL: &str = "files from the chat";
 /// Most of a previous session's context.md fed into a new run (chars,
 /// kept from the end — the latest steps matter most).
 pub const SESSION_CONTEXT_MAX_CHARS: usize = 8000;
@@ -372,7 +375,8 @@ impl WorkTree {
 }
 
 /// Manager slot identity of a sandbox run: slot key `agent#<card_id>`,
-/// task string `<card_id>`, and the sandbox image.
+/// task string `<card_id>`, and the card-pinned sandbox image (`None`: the
+/// agent's cached image, else the default sandbox image).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SandboxRun {
     pub slot: String,
@@ -391,26 +395,51 @@ pub enum RunMode {
     Work(SandboxRun),
 }
 
-/// Sandbox mode when a work tree is wired and the card pins an image, or its
-/// agent may use the shell — no image needs to be set for an agent to run
+/// Where a card's run happens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunPlace {
+    /// Model text only: no shell, git or network.
+    Text,
+    /// The agent's sandbox; `image` is the card's pin, `None` = the agent's
+    /// cached image, else the default sandbox image.
+    Sandbox { image: Option<String> },
+}
+
+/// A card with a pinned image runs in the sandbox, and so does a card whose
+/// agent has GitHub connected (`GH_TOKEN`): git and `gh` exist only there,
+/// so without it a connected agent could never push (nothing ever reached
+/// the agent's GitHub account while every card ran as text).
+pub fn run_place(card_image: Option<&str>, agent_env: &task_rs::AgentEnv) -> RunPlace {
+    let pinned = card_image.map(str::trim).filter(|i| !i.is_empty());
+    match pinned {
+        Some(image) => RunPlace::Sandbox {
+            image: Some(image.to_owned()),
+        },
+        None if agent_env.names().contains(&task_rs::GitEnv::Token.name()) => {
+            RunPlace::Sandbox { image: None }
+        }
+        None => RunPlace::Text,
+    }
+}
+
+/// Sandbox mode when a work tree is wired and [`run_place`] says so, or the
+/// agent may use the shell: no image needs to be set for an agent to run
 /// commands and git. Text inference is left for agents without a shell.
 pub fn select_mode(has_work_tree: bool, card: &CardRow, cfg: Option<&AgentConfigRow>) -> RunMode {
     let (true, Some(agent)) = (has_work_tree, card.agent_name.as_deref()) else {
         return RunMode::Text;
     };
-    let image = card
-        .image
-        .as_deref()
-        .map(str::trim)
-        .filter(|i| !i.is_empty());
-    if image.is_none() && !cfg.is_some_and(may_use_shell) {
-        return RunMode::Text;
-    }
+    let env = cfg.map(AgentConfigRow::env).unwrap_or_default();
+    let image = match run_place(card.image.as_deref(), &env) {
+        RunPlace::Sandbox { image } => image,
+        RunPlace::Text if cfg.is_some_and(may_use_shell) => None,
+        RunPlace::Text => return RunMode::Text,
+    };
     RunMode::Work(SandboxRun {
         slot: slot_key(agent, card.id),
         agent: agent.to_owned(),
         task: card.id.to_string(),
-        image: image.map(str::to_owned),
+        image,
         // decided from the agent's policy once it is loaded
         network: false,
     })
@@ -483,32 +512,33 @@ pub fn cancel_run(card_id: i64) -> bool {
     ok
 }
 
-/// The right to run one card: at most one exists per card, so a second click
-/// or a parallel start can never tear down the sandbox of a live run. Dropped
-/// (also on a panic) it frees the card.
+/// A card's claim on running: at most one run per card. A second run (a
+/// double-clicked approve, run pressed while a run is live) would spawn the
+/// same sandbox slot, tearing the live run's work tree down under it.
+/// Dropping the claim (run end, error, panic unwind) frees the card.
 pub struct RunClaim {
     card_id: i64,
     cancel: CancelFlag,
 }
 
 impl RunClaim {
-    /// `None` while another run of the card is in flight.
+    /// `None` when the card already has a run in flight.
     pub fn take(card_id: i64) -> Option<Self> {
         let registry = cancel_registry();
-        let mut live = registry.write().ok()?;
-        if live.contains_key(&card_id) {
+        let mut runs = registry.write().ok()?;
+        if runs.contains_key(&card_id) {
             return None;
         }
         let cancel = CancelFlag::new();
-        live.insert(card_id, cancel.clone());
+        runs.insert(card_id, cancel.clone());
         Some(Self { card_id, cancel })
     }
 }
 
 impl Drop for RunClaim {
     fn drop(&mut self) {
-        if let Ok(mut live) = cancel_registry().write() {
-            live.remove(&self.card_id);
+        if let Ok(mut runs) = cancel_registry().write() {
+            runs.remove(&self.card_id);
         }
     }
 }
@@ -529,6 +559,86 @@ struct RunCtx<'a> {
     context: Option<&'a str>,
 }
 
+/// Summary of the failed run recorded when a run's task dies mid-way.
+pub const NOTE_RUN_ABORTED: &str = "run stopped unexpectedly: ";
+
+/// [`run_card`] in a task of its own, for callers that may go away mid-run:
+/// an HTTP request the browser or proxy drops, or a chat turn that ends.
+/// Awaited inline, a dropped caller dropped the run with it, and the card
+/// stayed `running` with no run ever recorded (card 36 sat at "running ·
+/// boss" with no progress for an hour). The caller still gets the record
+/// when it is there to wait; a run whose task dies (panic) is recorded as
+/// failed so the card never sticks.
+pub async fn run_card_detached(
+    store: Arc<crate::infra::postgres::Store>,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Option<Arc<dyn ModelEngines>>,
+    card_id: i64,
+    trigger: &'static str,
+    wt: Option<Arc<WorkTree>>,
+    context: Option<String>,
+) -> Result<RunRecord, StoreError> {
+    let claim = RunClaim::take(card_id).ok_or(StoreError::RunInProgress)?;
+    let input = RunInput {
+        context,
+        message: None,
+    };
+    run_claimed_detached(store, engine, engines, claim, trigger, wt, input).await
+}
+
+/// [`run_card_detached`] for a caller that already holds the card's claim.
+pub async fn run_claimed_detached(
+    store: Arc<crate::infra::postgres::Store>,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Option<Arc<dyn ModelEngines>>,
+    claim: RunClaim,
+    trigger: &'static str,
+    wt: Option<Arc<WorkTree>>,
+    input: RunInput,
+) -> Result<RunRecord, StoreError> {
+    let card_id = claim.card_id;
+    let task_store = store.clone();
+    let joined = tokio::spawn(async move {
+        let app = super::task::build(task_store);
+        run_claimed(
+            &app,
+            engine,
+            engines.as_deref(),
+            claim,
+            trigger,
+            wt.as_deref(),
+            input,
+        )
+        .await
+    })
+    .await;
+    match joined {
+        Ok(result) => result,
+        Err(e) => {
+            // the run's claim was dropped with its task: the card is free
+            let summary = format!("{NOTE_RUN_ABORTED}{e}");
+            let agent = store
+                .get(card_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|c| c.last_agent)
+                .unwrap_or_default();
+            store
+                .record_run(RunRecordNew {
+                    card_id,
+                    trigger: trigger.to_owned(),
+                    agent,
+                    ok: false,
+                    summary: summary.clone(),
+                })
+                .await?;
+            crate::app::events::publish(crate::app::events::EventKind::Card);
+            Err(StoreError::RunAborted(summary))
+        }
+    }
+}
+
 /// Run the card's assigned agent once. A card without an agent still records
 /// a failed run so the card moves on instead of silently staying put.
 /// The agent's configured model is routed through `engines` first (cloud
@@ -543,7 +653,7 @@ pub async fn run_card(
     context: Option<&str>,
 ) -> Result<RunRecord, StoreError> {
     let claim = RunClaim::take(card_id)
-        .ok_or_else(|| StoreError::BadSpec(CARD_ALREADY_RUNNING.to_owned()))?;
+        .ok_or(StoreError::RunInProgress)?;
     let input = RunInput {
         context: context.map(str::to_owned),
         message: None,
@@ -572,6 +682,11 @@ pub async fn run_claimed(
     card.agent_name = crate::infra::settings::default_agent::or_default(card.agent_name.as_deref());
     let agent = card.agent_name.clone().unwrap_or_default();
     if app.cards.set_run_start(card_id, &agent).await.is_ok() {
+        // a new run starts with no progress: an earlier run's "retry 5/5"
+        // must not show under it (card 39 showed one from three days before)
+        if has_progress(&card) {
+            write_progress(app, card_id, serde_json::Value::Null).await;
+        }
         crate::app::events::publish(crate::app::events::EventKind::Card);
         log_event(app, card_id, RUN_EVENT_RUN, &agent).await;
     }
@@ -905,8 +1020,15 @@ pub const RETRY_LABEL: &str = "retry";
 pub const RETRY_NEXT_IN: &str = "next in";
 pub const RETRY_ATTEMPTS_NOTE: &str = "attempts";
 
+pub const NOTE_RATE_LIMITED: &str = "rate limit: ";
+/// How often a rate-limit wait checks the card's cancel flag.
+pub const RATE_LIMIT_CANCEL_POLL_MS: u64 = 1000;
+
 /// One inference turn with bounded retries. Every failed attempt is written
 /// to the card progress so the UI can show the retry count and next retry.
+/// A rate limit is not an ordinary failure: it waits for the provider
+/// (backoff, or until a near reset) within `RATE_LIMIT_WAIT_BUDGET_SECS`,
+/// and stops at once with the reset time when the quota is used up.
 async fn submit_retry(
     app: &TaskApp,
     card_id: i64,
@@ -916,21 +1038,91 @@ async fn submit_retry(
     prompt: String,
     max_tokens: usize,
 ) -> Result<String, String> {
-    for attempt in 1..=INFER_RETRY_MAX {
-        match submit(engine, engines, cfg, prompt.clone(), max_tokens).await {
+    let mut failures = 0usize;
+    let mut throttles = 0u32;
+    let mut waited = std::time::Duration::ZERO;
+    let budget = std::time::Duration::from_secs(RATE_LIMIT_WAIT_BUDGET_SECS);
+    loop {
+        let e = match submit(engine, engines, cfg, prompt.clone(), max_tokens).await {
             Ok(text) => {
                 log_event(app, card_id, RUN_EVENT_GEN, &text).await;
                 return Ok(text);
             }
-            Err(e) if attempt < INFER_RETRY_MAX => {
-                tracing::warn!(attempt, error = %e, "inference retry scheduled");
-                report_retry(app, card_id, attempt).await;
-                tokio::time::sleep(std::time::Duration::from_millis(INFER_RETRY_DELAY_MS)).await;
+            Err(e) => e,
+        };
+        if let Some(limit) = RateLimit::detect(&e) {
+            let left = budget.saturating_sub(waited);
+            let Some(wait) = limit.wait(throttles, unix_now(), left) else {
+                return Err(format!("{NOTE_RATE_LIMITED}{} — {e}", limit.describe()));
+            };
+            tracing::warn!(card_id, wait_s = wait.as_secs(), error = %e, "rate limited, waiting");
+            throttles += 1;
+            waited += wait;
+            report_rate_limit(app, card_id, &limit, wait).await;
+            if !wait_unless_cancelled(card_id, wait).await {
+                return Err(NOTE_RUN_CANCELLED.to_owned());
             }
-            Err(e) => return Err(format!("{e} after {INFER_RETRY_MAX} {RETRY_ATTEMPTS_NOTE}")),
+            continue;
         }
+        failures += 1;
+        if failures >= INFER_RETRY_MAX {
+            return Err(format!("{e} after {INFER_RETRY_MAX} {RETRY_ATTEMPTS_NOTE}"));
+        }
+        tracing::warn!(attempt = failures, error = %e, "inference retry scheduled");
+        report_retry(app, card_id, failures).await;
+        tokio::time::sleep(std::time::Duration::from_millis(INFER_RETRY_DELAY_MS)).await;
     }
-    unreachable!("retry loop always returns")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default()
+}
+
+/// Sleep `wait`, waking early when the card's run is cancelled.
+/// False = cancelled.
+async fn wait_unless_cancelled(card_id: i64, wait: std::time::Duration) -> bool {
+    let poll = std::time::Duration::from_millis(RATE_LIMIT_CANCEL_POLL_MS);
+    let until = tokio::time::Instant::now() + wait;
+    loop {
+        if run_cancelled(card_id) {
+            return false;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= until {
+            return true;
+        }
+        tokio::time::sleep(poll.min(until - now)).await;
+    }
+}
+
+fn run_cancelled(card_id: i64) -> bool {
+    cancel_registry()
+        .read()
+        .ok()
+        .and_then(|r| r.get(&card_id).map(CancelFlag::is_cancelled))
+        .unwrap_or(false)
+}
+
+/// Show the rate-limit wait on the card so a long pause never looks stuck.
+async fn report_rate_limit(
+    app: &TaskApp,
+    card_id: i64,
+    limit: &RateLimit,
+    wait: std::time::Duration,
+) {
+    let line = format!("{} — {RETRY_NEXT_IN} {}s", limit.describe(), wait.as_secs());
+    let progress = serde_json::json!({
+        "last_tool": PROGRESS_TOOL_INFER,
+        "last_output": line,
+        "retry": true,
+        "rate_limited": true,
+        "updated_at": now_iso(),
+    });
+    write_progress(app, card_id, progress).await;
+    log_event(app, card_id, RUN_EVENT_RETRY, &line).await;
 }
 
 async fn report_retry(app: &TaskApp, card_id: i64, failed_attempt: usize) {
@@ -1160,11 +1352,17 @@ async fn execute_work(
     if let Err(e) = wt.set_env(&run.slot, cfg.env().pairs()) {
         return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}"));
     }
+    // The chat's files first: a repository that chat already cloned stays,
+    // with its unpushed work.
+    let seeded = seed_from_chat(app, card.id, &agent, &work_tree).await;
     let repo = match card.project_id {
         Some(id) => app.projects.repo(id).await.ok().flatten(),
         None => None,
     };
-    if let Some(repo) = &repo {
+    if let Some(repo) = repo
+        .as_ref()
+        .filter(|r| !work_tree.join(r.dir()).join(GIT_DIR).exists())
+    {
         if let Err(note) = clone_repo(wt, &run, &work_tree, repo).await {
             let now = std::time::SystemTime::now();
             teardown(app, card, wt, &run.slot, &agent, (&work_tree, now)).await;
@@ -1174,7 +1372,7 @@ async fn execute_work(
         log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
     }
     // Files touched from here on are this run's outputs (artifact scan) —
-    // set after the clone, so the repository's own images are not.
+    // set after the copy and the clone, so those files are not.
     let started = std::time::SystemTime::now();
     let mut transcript = ToolPruner::with_counter(
         ToolPruner::new(TRANSCRIPT_BUDGET_TOKENS),
@@ -1191,6 +1389,9 @@ async fn execute_work(
     }
     if let Some(prev) = previous.as_deref() {
         append_tool(&mut transcript, SESSION_CONTEXT_LABEL, prev);
+    }
+    if let Some(note) = seeded.as_deref() {
+        append_tool(&mut transcript, SEED_LABEL, note);
     }
     for round in 0..CARD_ROUNDS_TOTAL {
         if ctx.cancel.is_cancelled() {
@@ -1349,6 +1550,54 @@ async fn execute_work(
     }
 }
 
+/// Copy the files of the chat this card came from into its workspace, so the
+/// agent sees the code that chat wrote. `Some(note)` for the transcript when
+/// anything was copied; a missing link, empty chat or copy error is `None`.
+async fn seed_from_chat(
+    app: &TaskApp,
+    card_id: i64,
+    agent: &str,
+    work_tree: &Path,
+) -> Option<String> {
+    let thread_id = match app.store.card_thread(card_id).await {
+        Ok(Some(t)) => t,
+        Ok(None) => return None,
+        Err(e) => {
+            tracing::warn!(card_id, error = %e, "card thread lookup failed");
+            return None;
+        }
+    };
+    let (agent, dst) = (agent.to_owned(), work_tree.to_path_buf());
+    let report = tokio::task::spawn_blocking(move || {
+        let sources = workspace_seed::chat_workspaces(thread_id, &agent);
+        workspace_seed::seed(&sources, &dst)
+    })
+    .await;
+    let report = match report {
+        Ok(Ok(r)) if r.files > 0 => r,
+        Ok(Ok(_)) => return None,
+        Ok(Err(e)) => {
+            tracing::warn!(card_id, thread_id, error = %e, "chat files not copied");
+            return None;
+        }
+        Err(_) => return None,
+    };
+    let mut note = format!(
+        "{SEED_NOTE_OPEN}{thread_id}{SEED_NOTE_MID}{} files{SEED_NOTE_CLOSE}",
+        report.files
+    );
+    if report.capped {
+        note.push_str(SEED_NOTE_CAPPED);
+    }
+    log_event(app, card_id, RUN_EVENT_NOTE, &note).await;
+    Some(note)
+}
+
+pub const SEED_NOTE_OPEN: &str = "this card came from chat thread ";
+pub const SEED_NOTE_MID: &str = ": ";
+pub const SEED_NOTE_CLOSE: &str = " that chat wrote are already in /workspace (your shell's working directory) — look with `ls -la` and `git status` before writing anything new; build target/ and node_modules/ were left out.";
+pub const SEED_NOTE_CAPPED: &str = " Some files were left out (size cap).";
+
 /// Snapshot run progress into the card state so the UI can show what the
 /// agent is doing mid-run (the board refreshes via the published event).
 async fn report_progress(
@@ -1369,6 +1618,14 @@ async fn report_progress(
 }
 
 /// Persist a progress snapshot into the card state and publish the event.
+/// The card's state still holds a run's progress.
+fn has_progress(card: &CardRow) -> bool {
+    card.agent_state
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .is_some_and(|v| v.get(RUN_PROGRESS_KEY).is_some_and(|p| !p.is_null()))
+}
+
 async fn write_progress(app: &TaskApp, card_id: i64, progress: serde_json::Value) {
     let Ok(Some(card)) = app.cards.get(card_id).await else {
         return;
@@ -1610,6 +1867,7 @@ async fn exec_tool(
     }
     ToolStep::Output(match call {
         ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd, run.network).await),
+        // `work_tree` is the workspace the shell sees (`/workspace`).
         ToolCall::Coding { path, code } => {
             let root = work_tree.to_path_buf();
             let written = tokio::task::spawn_blocking(move || {
@@ -1696,7 +1954,8 @@ pub fn approved_note(call: &PendingCall) -> String {
 }
 
 /// Approve the waiting call once: the next run may make exactly that call.
-/// The answered question leaves the card at once — nothing waits any more.
+/// The parked run record goes in the same write, so the card leaves the
+/// approval inbox at once and a second click cannot start a second run.
 pub async fn grant_pending(
     app: &TaskApp,
     card: &CardRow,

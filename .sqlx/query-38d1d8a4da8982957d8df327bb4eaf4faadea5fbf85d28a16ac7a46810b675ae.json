@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE wallet_grants SET revoked = TRUE, revoked_at = now() WHERE id = $1 AND NOT revoked",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "38d1d8a4da8982957d8df327bb4eaf4faadea5fbf85d28a16ac7a46810b675ae"
+}

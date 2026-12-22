@@ -25,6 +25,20 @@ enum FrameMode {
   Actual = "actual",
 }
 
+/// Markers of a slide deck: a page built for a fixed 16:9 canvas. Only
+/// those are fitted; any other page (report, list, app) is laid out at the
+/// frame's real width so its text stays readable and it scrolls.
+const DECK_MARKERS: RegExp[] = [
+  /class\s*=\s*["'][^"']*\b(slide|slides|deck|reveal)\b/i,
+  /aspect-ratio\s*:\s*16\s*\/\s*9/i,
+  /width\s*:\s*(1280|1920)px[\s\S]{0,200}height\s*:\s*(720|1080)px/i,
+];
+
+/// Fit for slide decks, real size for every other page.
+function initial_mode(html: string | null): FrameMode {
+  return html && DECK_MARKERS.some((re) => re.test(html)) ? FrameMode.Fit : FrameMode.Actual;
+}
+
 /// Width of an element, kept current as it resizes.
 function use_width<T extends HTMLElement>(): [React.RefObject<T>, number] {
   const ref = useRef<T>(null);
@@ -151,8 +165,13 @@ export default function ArtifactView({
 }) {
   const { loaded, error } = use_artifact(id, kind);
   const [expanded, set_expanded] = useState(false);
-  // the reading panel opens at real size so the page fills it and scrolls
-  const [mode, set_mode] = useState(fill ? FrameMode.Actual : FrameMode.Fit);
+  // the reading panel opens at real size so the page fills it and scrolls;
+  // inline, only slide decks are fitted (see `initial_mode`)
+  const [mode, set_mode] = useState(FrameMode.Actual);
+  const html = loaded?.html ?? null;
+  useEffect(() => {
+    if (!fill) set_mode(initial_mode(html));
+  }, [fill, html]);
   const fit = mode === FrameMode.Fit;
   return (
     <figure className={`artifact artifact-${kind}${fill ? " artifact-fill" : ""}`}>

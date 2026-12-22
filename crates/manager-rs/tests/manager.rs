@@ -187,3 +187,20 @@ fn idle_chat_slots_are_swept_and_other_slots_stay() {
     manager.finish("sweeper").expect("finish bare");
     manager.finish("sweeper#card-7").expect("finish card");
 }
+
+#[test]
+fn slot_work_tree_is_the_newest_generation_of_exactly_this_slot() {
+    use manager_rs::manager::slot_work_tree;
+    let root = std::path::Path::new(AGENTS_ROOT);
+    let key = "newest#chat-1";
+    assert_eq!(slot_work_tree(key), root.join("newest_chat-1"));
+    let made = ["newest_chat-1~2", "newest_chat-1~10", "newest_chat-11~99"].map(|n| root.join(n));
+    for dir in &made {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let found = slot_work_tree(key);
+    for dir in &made {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    assert_eq!(found, made[1]);
+}
