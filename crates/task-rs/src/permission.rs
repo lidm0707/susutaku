@@ -437,9 +437,30 @@ fn is_legacy_rule(text: &str) -> bool {
 const SHELL_SEPARATORS: [&str; 6] = ["&&", "||", ";", "|", "&", "\n"];
 const SUBSTITUTION_MARKERS: [&str; 3] = ["$(", "`", "<("];
 
+/// Stands in for the `&` of a file-descriptor copy while splitting.
+const FD_DUP_MASK: char = '\u{1}';
+
+/// The `&` in `2>&1` / `>&2` / `2>&-` copies a file descriptor, it does not
+/// chain a command: hide it so `git push 2>&1` stays one command. Anything
+/// else after `>&` is still split.
+fn mask_fd_dups(cmd: &str) -> String {
+    let chars: Vec<char> = cmd.chars().collect();
+    let is_dup = |i: usize| {
+        i > 0
+            && chars[i] == '&'
+            && chars[i - 1] == '>'
+            && chars
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_digit() || *c == '-')
+    };
+    (0..chars.len())
+        .map(|i| if is_dup(i) { FD_DUP_MASK } else { chars[i] })
+        .collect()
+}
+
 /// Split a command line into its chained commands (trimmed, non-empty).
 pub fn shell_segments(cmd: &str) -> Vec<String> {
-    let mut parts = vec![cmd.to_owned()];
+    let mut parts = vec![mask_fd_dups(cmd)];
     for sep in SHELL_SEPARATORS {
         parts = parts
             .iter()
@@ -448,7 +469,7 @@ pub fn shell_segments(cmd: &str) -> Vec<String> {
     }
     parts
         .into_iter()
-        .map(|p| p.trim().to_owned())
+        .map(|p| p.trim().replace(FD_DUP_MASK, "&"))
         .filter(|p| !p.is_empty())
         .collect()
 }

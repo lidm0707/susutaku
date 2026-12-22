@@ -285,10 +285,16 @@ fn own_memory_is_a_work_tree_edit_shared_memory_is_not() {
         Decision::Allow
     );
     // shared notes outlive the work tree: ask unless a rule allows them
-    assert_eq!(decide(&accept, PermTool::MemoryShare, "build"), Decision::Ask);
+    assert_eq!(
+        decide(&accept, PermTool::MemoryShare, "build"),
+        Decision::Ask
+    );
     let default = policy("default", &[], &[], &[]);
     assert_eq!(decide(&default, PermTool::Memory, "todo"), Decision::Ask);
-    assert_eq!(decide(&default, PermTool::MemoryShare, "build"), Decision::Ask);
+    assert_eq!(
+        decide(&default, PermTool::MemoryShare, "build"),
+        Decision::Ask
+    );
 }
 
 #[test]
@@ -300,11 +306,55 @@ fn plan_mode_denies_both_memory_scopes() {
 
 #[test]
 fn memory_share_rule_matches_note_names() {
-    let p = policy("default", &["MemoryShare(build-*)"], &[], &["MemoryShare(secret*)"]);
-    assert_eq!(Rule::parse("memoryshare(build-*)").unwrap().tool, PermTool::MemoryShare);
-    assert_eq!(decide(&p, PermTool::MemoryShare, "build-steps"), Decision::Allow);
-    assert_eq!(decide(&p, PermTool::MemoryShare, "secret-keys"), Decision::Deny);
+    let p = policy(
+        "default",
+        &["MemoryShare(build-*)"],
+        &[],
+        &["MemoryShare(secret*)"],
+    );
+    assert_eq!(
+        Rule::parse("memoryshare(build-*)").unwrap().tool,
+        PermTool::MemoryShare
+    );
+    assert_eq!(
+        decide(&p, PermTool::MemoryShare, "build-steps"),
+        Decision::Allow
+    );
+    assert_eq!(
+        decide(&p, PermTool::MemoryShare, "secret-keys"),
+        Decision::Deny
+    );
     assert_eq!(decide(&p, PermTool::MemoryShare, "notes"), Decision::Ask);
     // a share rule never covers own notes
     assert_eq!(decide(&p, PermTool::Memory, "build-steps"), Decision::Ask);
+}
+
+#[test]
+fn fd_copies_do_not_split_a_command() {
+    let p = policy(
+        "default",
+        &["Shell(git *)", "Shell(cd *)"],
+        &[],
+        &["Shell(git push*--force*)"],
+    );
+    for ok in [
+        "git push 2>&1",
+        "cd repo && git status 2>&1",
+        "git fetch 2>&- && git log >&2",
+    ] {
+        assert_eq!(decide(&p, PermTool::Shell, ok), Decision::Allow, "{ok}");
+    }
+    // still judged as separate commands
+    for ask in [
+        "git log 2>&1 & rm x",
+        "git log >& rm",
+        "git log 2>&1; rm x",
+        "git log&rm x",
+    ] {
+        assert_eq!(decide(&p, PermTool::Shell, ask), Decision::Ask, "{ask}");
+    }
+    assert_eq!(
+        decide(&p, PermTool::Shell, "git push --force 2>&1"),
+        Decision::Deny
+    );
 }

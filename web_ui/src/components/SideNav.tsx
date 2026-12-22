@@ -16,6 +16,7 @@ import {
   Gauge,
   Folder,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
 } from "lucide-react";
 import { use_workspaces } from "./WorkspaceContext.tsx";
@@ -44,6 +45,7 @@ import ApprovalsInbox, { use_inbox } from "./ApprovalsInbox.tsx";
 const ITEMS = [
   { to: "/task", title: "task", Icon: KanbanSquare },
   { to: "/routines", title: "routines", Icon: CalendarClock },
+  { to: "/approvals", title: "approvals", Icon: ShieldCheck },
   { to: "/agents", title: "agents", Icon: Bot },
   { to: "/artifacts", title: "artifacts", Icon: Sparkles },
   { to: "/files", title: "files", Icon: Folder },
@@ -271,6 +273,7 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
         open={inbox_open}
         on_close={() => set_inbox_open(false)}
         inbox={inbox}
+        navigate={(to) => nav(to)}
       />
     </nav>
   );

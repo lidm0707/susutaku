@@ -45,13 +45,17 @@ pub mod runner;
 pub mod sandbox;
 pub mod state;
 pub mod util;
+pub mod workspace_file;
 
 pub use codex::CodexEnv;
-pub use image::{AgentImage, cached_tag, ensure as ensure_image, resolve as resolve_image};
+pub use image::{
+    AgentImage, built_on, cached_tag, ensure as ensure_image, resolve as resolve_image,
+};
 pub use limits::{NetworkPolicy, NetworkPolicyChoice, SandboxConfig, SandboxLimits};
 pub use sandbox::{Role, Sandbox, run};
 pub use state::SANDBOX_PREFIX;
 pub use state::{SandboxDir, list_dirs, load_transcript, purge_dir, state_path};
+pub use workspace_file::write_inside;
 
 pub(crate) const WORKSPACE_MOUNT: &str = "workspace";
 

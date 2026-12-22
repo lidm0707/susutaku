@@ -48,6 +48,26 @@ impl Store {
         .await?;
         Ok(rows)
     }
+
+    /// The card's newest `limit` events, oldest first.
+    pub async fn latest_run_events(
+        &self,
+        card_id: i64,
+        limit: i64,
+    ) -> Result<Vec<RunEventRow>, StoreError> {
+        let mut rows = sqlx::query_as!(
+            RunEventRow,
+            r#"SELECT id, card_id, kind, text, created_at
+               FROM run_events WHERE card_id = $1
+               ORDER BY id DESC LIMIT $2"#,
+            card_id,
+            limit,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.reverse();
+        Ok(rows)
+    }
 }
 
 #[derive(Debug)]

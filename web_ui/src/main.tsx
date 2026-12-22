@@ -10,6 +10,7 @@ import Settings from "./pages/Settings.jsx";
 import Sandbox from "./pages/Sandbox.jsx";
 import Attachments from "./pages/Attachments.jsx";
 import Routines from "./pages/Routines.tsx";
+import Approvals from "./pages/Approvals.tsx";
 import Artifacts from "./pages/Artifacts.tsx";
 import Files from "./pages/Files.tsx";
 import { get_token, set_query_param } from "./lib.js";
@@ -50,6 +51,7 @@ function App() {
         <Route path="/task" element={<RequireAuth><Task /></RequireAuth>} />
         <Route path="/routine" element={<Navigate to="/routines" replace />} />
         <Route path="/routines" element={<RequireAuth><Routines /></RequireAuth>} />
+        <Route path="/approvals" element={<RequireAuth><Approvals /></RequireAuth>} />
         <Route path="/attachments" element={<RequireAuth><Attachments /></RequireAuth>} />
         <Route path="/agents" element={<RequireAuth><AgentSettings /></RequireAuth>} />
         <Route path="/artifacts" element={<RequireAuth><Artifacts /></RequireAuth>} />

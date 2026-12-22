@@ -14,6 +14,7 @@ const CODING_IMAGE: &str = "localhost/susutaku-sandbox:latest";
 const CODING_IMAGE_ENV: &str = "SUSUTAKU_SANDBOX_IMAGE";
 const CACHE_REPO: &str = "localhost/susutaku-agent-cache";
 const COMMIT_MSG: &str = "susutaku agent image cache";
+const LAYERS_FORMAT: &str = "{{range .RootFS.Layers}}{{.}} {{end}}";
 
 /// Image an agent sandbox runs from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,13 +78,40 @@ pub fn ensure(reference: &str) -> Result<(), String> {
 }
 
 /// The image a fresh sandbox for `agent` should run from: the cached image
-/// when present, otherwise the profile default.
+/// when it was built on the current default image, otherwise the default. A
+/// cache from an older default (or from a card-pinned image) would hide tools
+/// the default ships — an agent that first ran before `git` was added never
+/// got it.
 pub fn resolve(agent: &str) -> String {
     let cached = cached_tag(agent);
-    if exists(&cached) {
-        return cached;
+    let base = AgentImage::Coding.reference();
+    if !exists(&cached) {
+        return base;
     }
-    AgentImage::Coding.reference()
+    match (layers(&base), layers(&cached)) {
+        (Some(b), Some(c)) if !built_on(&c, &b) => base,
+        _ => cached,
+    }
+}
+
+/// Whether an image with layers `image` was built on one with layers `base`.
+pub fn built_on(image: &[String], base: &[String]) -> bool {
+    image.starts_with(base)
+}
+
+/// Layer digests of a local image, oldest first; `None` when unreadable.
+fn layers(reference: &str) -> Option<Vec<String>> {
+    let out = Command::new(PODMAN_BIN)
+        .args(["image", "inspect", "--format", LAYERS_FORMAT, reference])
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let found: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    (!found.is_empty()).then_some(found)
 }
 
 /// Commit container `name` into `tag`, then remove it. Best-effort removal:

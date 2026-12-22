@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE approval_requests SET status = $2, answered_at = now()\n               WHERE id = $1 AND status = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f200b949fa650a55a6c6104b32cfc00489cbdc83de33c3167d252d49c8a3249b"
+}

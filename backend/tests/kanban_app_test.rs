@@ -121,6 +121,10 @@ async fn comment_service_add_missing_card_rolls_back() {
     assert!(matches!(err, Err(StoreError::NoSuchCard)));
 }
 
+/// Each run test takes its own card id from here: only one run per card may
+/// be live, and tests run in parallel.
+const RUN_CARD_ID_BASE: i64 = 990_070;
+
 /// A run from `todo` moves the card: todo → doing at start, → `target` at end.
 fn expect_run_moves_todo_to(cards: &mut MockCardRepo, target: &str) {
     cards.expect_set_run_start().returning(|_, _| Ok(()));
@@ -205,6 +209,7 @@ impl backend::port::outbound::Inference for FixedEngine {
 
 #[tokio::test]
 async fn run_card_records_ok_and_persists_state() {
+    const CARD_ID: i64 = RUN_CARD_ID_BASE;
     let mut cards = MockCardRepo::new();
     cards
         .expect_get()
@@ -244,8 +249,44 @@ async fn run_card_records_ok_and_persists_state() {
     assert_eq!(record.agent, AGENT_NAME);
 }
 
+/// Re-running a done card ends in done again, not stuck in in-progress.
+#[tokio::test]
+async fn rerun_of_a_done_card_returns_to_done() {
+    const CARD_ID: i64 = RUN_CARD_ID_BASE + 1;
+    let mut cards = MockCardRepo::new();
+    cards.expect_get().returning(|id| {
+        let mut row = card_row(id, Some(AGENT_NAME));
+        row.column_id = COLUMN_DONE.to_owned();
+        Ok(Some(row))
+    });
+    cards.expect_set_run_start().returning(|_, _| Ok(()));
+    for column in [task_rs::COLUMN_DOING, COLUMN_DONE] {
+        cards
+            .expect_move_card()
+            .withf(move |mv: &backend::domain::CardMove| mv.column_id == column)
+            .times(1)
+            .returning(|_| Ok(()));
+    }
+    cards.expect_set_agent_state().returning(|_, _| Ok(()));
+    cards.expect_record_run().returning(|_| Ok(1));
+
+    let record = card_run::run_card(
+        &runner_app(cards).await,
+        Some(Arc::new(FixedEngine)),
+        None,
+        CARD_ID,
+        task_rs::TRIGGER_MANUAL,
+        None,
+        None,
+    )
+    .await
+    .expect("ran");
+    assert_eq!(record.status, card_run::RunStatus::Ok);
+}
+
 #[tokio::test]
 async fn run_card_without_engine_fails_run_with_note() {
+    const CARD_ID: i64 = RUN_CARD_ID_BASE + 2;
     let mut cards = MockCardRepo::new();
     cards
         .expect_get()
@@ -286,6 +327,7 @@ async fn run_card_without_engine_fails_run_with_note() {
 
 #[tokio::test]
 async fn run_card_without_agent_persists_failed_run() {
+    const CARD_ID: i64 = RUN_CARD_ID_BASE + 3;
     let mut cards = MockCardRepo::new();
     cards
         .expect_get()
@@ -339,6 +381,7 @@ impl backend::port::outbound::ModelEngines for RoutedEngine {
 /// the router takes precedence over the shared engine when it knows the model.
 #[tokio::test]
 async fn run_card_routes_through_agent_model() {
+    const CARD_ID: i64 = RUN_CARD_ID_BASE + 4;
     const CLOUD_MODEL: &str = "glm-test";
     let mut cards = MockCardRepo::new();
     cards

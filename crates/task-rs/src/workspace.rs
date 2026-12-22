@@ -16,4 +16,6 @@ pub struct ProjectRow {
     pub id: i64,
     pub workspace_id: i64,
     pub name: String,
+    /// Bound git repository (see `RepoUrl`); card runs start with it cloned.
+    pub repo_url: Option<String>,
 }

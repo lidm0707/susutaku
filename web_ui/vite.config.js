@@ -9,7 +9,8 @@ export default defineConfig({
     host: true,
     port: 5173,
     proxy: {
-      "/api": `http://localhost:${BACKEND_PORT}`,
+      // ws: live board updates come over a websocket (/api/events)
+      "/api": { target: `http://localhost:${BACKEND_PORT}`, ws: true },
     },
   },
 });

@@ -10,10 +10,10 @@ susutaku/
 ├── backend/                   ← HTTP backend (axum): agent API, sandbox adapter,
 │    │                            auth, settings, quota board
 │    └── src/{api.rs, app/, domain/, port/, infra/}
-│        infra/postgres/       ← ALL task SQL (sqlx query_as!): one file per table
+│   infra/postgres/       ← ALL task SQL (sqlx query_as!): one file per table
 │                                   (mod=Store+migrations, card, run, comment, activity,
 │                                    user, workspace, agent, skill, chat, agent_token,
-│                                    routine, attachment)
+│                                    routine, attachment, approval)
 ├── crates/
 │   ├── core-agent/            ← agent state, podman sandbox (podman/{sandbox,runner,image}.rs),
 │   │                            sandbox contract (sandbox_abstract_layer.rs), toolcalls, web search
@@ -139,7 +139,7 @@ susutaku/
 
 - Specs live in `playwright/tests/` (auth, task board, card detail/run,
   chat mock/real/modal/dock, review, settings, graph, worker, walkthrough,
-  ux-snapshots). The old pipeline-editor spec is gone — cards run their
+  approvals, ux-snapshots). The old pipeline-editor spec is gone — cards run their
   assigned agent directly (`backend/src/app/card_run.rs`), no pipeline nodes.
 - Fully-containerized stack: `docker/compose/playwright-backend.yml`
   (postgres + mock-model + backend + web + playwright, no published ports);
@@ -152,6 +152,10 @@ susutaku/
   not a separate e2e-admin user.
 - Compose relative paths resolve against the compose file's dir
   (`docker/compose/`), not the CWD — repo-root mounts need `../../playwright/...`.
+- One spec on the isolated stack: `make e2e-pipe SPEC=approvals` (builds, runs,
+  tears down). Specs that call `loginToken()` without `seedUser()` (e.g.
+  `card-run`) need a user an earlier spec made — run them after one that
+  seeds: `make e2e-pipe SPEC="approvals card-run"`.
 - Waiting on backend readiness: gate dependent services with a healthcheck
   (`depends_on: condition: service_healthy`); a plain `depends_on` starts the
   playwright runner while nginx still 502s.
@@ -168,7 +172,8 @@ susutaku/
   `backend/src/infra/postgres/mod.rs` + a per-table file there; task-rs keeps
   only the row/DTO types.
 - API: `/api/workspaces` (GET/POST), `/api/workspaces/{id}` (DELETE),
-  `/api/workspaces/{id}/projects` (GET/POST), `/api/projects/{id}` (DELETE).
+  `/api/workspaces/{id}/projects` (GET/POST), `/api/projects/{id}` (DELETE),
+  `/api/projects/{id}/repo` (PUT).
 - Tasks: `/api/tasks?project_id=` (GET) and `POST /api/tasks` (create; status
   defaults todo) are the canonical surface; `/api/task/cards*` remain as
   backward-compatible aliases (`/api/task/cards/{id}` DELETE/PUT,
@@ -203,9 +208,10 @@ susutaku/
   `script_agent`): the prompt opens with a routine context block (unattended run, where the output
   goes, current time); the agent may call `TOOL: SEARCH` / `TOOL: FETCH` /
   `TOOL: MCP` (max `ROUTINE_TOOL_ROUNDS`) through the `PermissionGate`,
-  unattended — an `ask` is not run, so `Fetch` and every `Mcp(server:tool)`
-  need an allow rule. No shell or browser exists there, and the context
-  block says so (`CONTEXT_TOOLS`).
+  unattended. A call the policy only **asks** about parks the run instead of
+  being skipped (see "Approval rounds"), so `Fetch` and every
+  `Mcp(server:tool)` still need an allow rule to run unattended. No shell or
+  browser exists there, and the context block says so (`CONTEXT_TOOLS`).
   Between runs a routine keeps state three ways: the last
   `EARLIER_RUNS_MAX` run outputs open the next prompt; it has ONE kept
   folder `work/routines/<id>` (removed with the routine) where the agent
@@ -231,9 +237,32 @@ susutaku/
   `agent#<card_id>` resolves the card); finishing the slot tears its work
   tree down.
 - Card runs: `backend/src/app/card_run.rs` — run the card's assigned agent.
-  Text mode (model inference) by default; sandbox mode (SHELL/AGENT_RUN/
-  coding toolcalls in a manager task slot) when the card has a pinned
-  sandbox `image`. There is no git integration: no repo binding, push or PR.
+  Sandbox mode (SHELL/AGENT_RUN/coding toolcalls in a manager task slot)
+  when the card pins a sandbox `image` OR its agent may use the shell (tool
+  list + policy, `select_mode`); no image set = the agent's own image. Text
+  mode (model inference) only for agents without a shell. The work prompt
+  says what git can do in this run (`GitAccess`: local / read / full, from
+  the `Network` rule and `GH_TOKEN`). A project can bind a git repository
+  (`projects.repo_url`, `task_rs::RepoUrl`: https only, never a credential;
+  `PUT /api/projects/{id}/repo`): every sandbox card run then starts with it
+  cloned (`clone_repo`, with the agent's network and GitHub account) and
+  fails with the reason when it cannot be. Chat and routines do not clone it.
+  Commit, push and pull requests stay the agent's own `git` / `gh` commands.
+  A run started over HTTP is its own task: closing the page does not stop
+  it. One run per card at a time (`RunClaim`; a second start or a second
+  approval answer gets 409). Allowing a parked call clears the question from
+  the card at once, then resumes.
+  Follow-ups: `POST /api/tasks/{id}/message` `{text}` (editor+, 202 once
+  started, 409 while a run is live) starts a new run whose task is that
+  message, with the card's newest `RETRY_CONTEXT_EVENTS` events as context;
+  a question the last run waited on is dropped. The message is kept on the
+  run record (`RunRecord.message`), so an approved or retried run goes on with
+  it. The work tree is fresh each time: unpushed files do not carry over.
+  Run events (`run_events.kind`): a run ends on `done` / `failed` / `waiting`
+  (`end_event`; old rows say `final`), and `ask` / `allowed` record what a
+  person did to start the next run. UI: `web_ui/src/features/cards/`
+  (`history.ts` splits the events into rounds, `CardHistory.tsx` shows them
+  with the approval box and the message box).
   A sandbox run keeps going by itself until the agent gives its final
   summary: legs of `CARD_TOOL_ROUNDS` rounds, up to `CARD_LEGS_MAX` legs;
   between legs the agent writes a progress checkpoint (`CHECKPOINT_PROMPT`)
@@ -253,7 +282,9 @@ susutaku/
   (read-only only), `bypassPermissions` (owner-only; never for unattended runs —
   card runs and routines fall back to `default`).
 - UI presets (`PERMISSION_PRESETS` in `web_ui/src/features/agents/AgentSettings.tsx`):
-  `read-only`, `researcher`, `coder`, `github`, `yolo`. `github` = git + gh +
+  `read-only`, `researcher`, `coder`, `github`, `yolo`. The card's git access
+  panel (`GitAccessPanel.tsx`) adds the same rules (`git_access.ts`) in one
+  click. `github` = git + gh +
   browser on the agent's own GitHub account, online, no asks; deny rules for
   force-push, repo delete and printing the token (`docs/github-agent.md`). `yolo` = `acceptEdits` + every
   tool in allow (incl. `Network`) + deny rules for system commands (`sudo`,
@@ -283,6 +314,18 @@ susutaku/
   once (`agent_state.approved_calls`) and resumes the run with its prior
   context; deny fails the card. "Always" saves the suggested rule on the agent
   and is refused unless that rule covers the approved call.
+- Approval rounds (`approval_requests` table, SQL in
+  `backend/src/infra/postgres/approval.rs`): every call a card or routine run
+  parked on is stored — waiting ones and the history of answered ones. A
+  routine run that hits an `ask` stops (`RoutineRunStatus::NeedsApproval`),
+  writes no run row yet, and is not run again until answered; allow resumes
+  it from the saved transcript with that exact call granted once (trigger
+  `resume`), deny fails the run, and nobody answering for
+  `APPROVAL_TTL_HOURS` closes it as timed out. "Always" is refused there.
+  API: `GET /api/approvals/requests?status=&source=&limit=&offset=` (any
+  role; live chat calls are listed with the waiting ones but have no history
+  row), `POST /api/approvals/requests/{id}` (editor+). UI: `/approvals`
+  (waiting + history); the dock inbox lists parked routines too.
 - Agents created before the policy existed were backfilled with allow rules
   matching their old access; new agents default to `default` mode.
 
@@ -307,7 +350,14 @@ susutaku/
   `work/thread-envs/<thread_id>`, a turn without a thread gets a one-turn
   work tree deleted at the end of the turn. No silent fallback to the shared
   sandbox (`backend/src/app/chat.rs` `TurnEnv`). Card runs in sandbox mode
-  use `work/agents/<agent>#<card>`, torn down after the run.
+  use `work/agents/<agent>_<card>`, torn down after the run; a later slot of
+  the same key in one process gets `…~1`, `~2`, … (`next_work_tree`: a podman
+  machine keeps serving a deleted folder of the same name). Files are written
+  from the host through `core_agent::podman::write_inside`, which refuses
+  symlinks.
+- Live board updates are a websocket (`/api/events`): every proxy in front of
+  the backend must forward the upgrade (`docker/web/nginx.conf`,
+  `web_ui/vite.config.js`), or the UI only changes on a reload.
 - Chat continuity: model calls are one-shot, so the chat routes put the
   thread's earlier turns in the prompt (`task_rs::history_block`, newest
   kept within `HISTORY_MAX_CHARS`; `ChatCmd.history`) and save every turn

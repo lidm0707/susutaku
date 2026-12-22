@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO projects (workspace_id, name) VALUES ($1, $2)\n               RETURNING id, workspace_id, name",
+  "query": "INSERT INTO projects (workspace_id, name) VALUES ($1, $2)\n               RETURNING id, workspace_id, name, repo_url",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,11 @@
         "ordinal": 2,
         "name": "name",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "repo_url",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -28,8 +33,9 @@
     "nullable": [
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "9e40eb937b9c31592a90804c3ad8f093892f92ea156f52706eec8c42cb9b6126"
+  "hash": "0aceeb4975a1e5994ec1439633f17c771767b9b8d82888892fd1953eddde68e1"
 }

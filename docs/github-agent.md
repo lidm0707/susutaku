@@ -1,7 +1,8 @@
 # An agent with its own GitHub account
 
-susutaku has no built-in git integration (no repo binding, push or PR
-button). An agent works on GitHub the way a person does in a terminal: `git`,
+A project can bind one repository (task page → **connect a repository**):
+every card run then starts with it cloned. Beyond that susutaku has no git
+buttons (no push or PR button). An agent works on GitHub the way a person does in a terminal: `git`,
 `gh` and a headless browser inside its sandbox, signed in with a token that
 belongs to the agent's own GitHub account.
 
@@ -73,8 +74,9 @@ Then still press the **github** permission preset (step 3 below).
    `cargo *`, `npm *` and `Network` without asking — also in unattended card
    runs — and denies forced pushes, `gh repo delete`, and any command that
    would print the token.
-4. **Card runs** only get a shell when the card has a sandbox image pinned;
-   a card without one runs in text mode.
+4. **Card runs** get a shell whenever the agent may use one — no sandbox
+   image has to be set on the card. The card shows **git access** (git rule,
+   internet, GitHub account) with one button for what step 3 sets.
 
 Check from chat: `gh auth status`, then `gh repo list`.
 
@@ -100,9 +102,9 @@ put it on a card and run it.
   After pulling this change: `podman rmi localhost/susutaku-sandbox:latest`
   inside the backend container (or `make sandbox-image` on a host install),
   then restart.
-- An agent that already ran keeps its own cached image
-  (`localhost/susutaku-agent-cache:<agent>`) and starts from it — remove that
-  tag too, or the agent will not see `gh` / `browser`.
+- An agent's own cached image (`localhost/susutaku-agent-cache:<agent>`) is
+  used only while it is built on the current default image; after a rebuild
+  the agent starts from the new default by itself.
 - The image grows by about 400 MB (Chromium + fonts).
 
 ## Staying in control
@@ -127,6 +129,6 @@ put it on a card and run it.
 - The browser runs inside the sandbox, so it follows the agent's `Network`
   rule and is not covered by the fetch tool's internal-host guard: with
   `Network` on it can reach whatever the sandbox network can reach.
-- Each shell command has a time limit (`DEFAULT_TIMEOUT_SECS`, 30 s, in
+- Each shell command has a time limit (`DEFAULT_TIMEOUT_SECS`, 120 s, in
   `crates/core-agent/src/podman/limits.rs`) — keep browser scripts short.
 - Script routines have no agent, so no env vars: no `GH_TOKEN` there.

@@ -1,7 +1,10 @@
 //! Pure-helper tests for the card-run sandbox mode: the path-escape guard,
 //! the slot key and the prompt build.
 
-use backend::app::card_run::{WorkStep, resolve_in_tree, slot_key, work_prompt, work_step};
+use backend::app::card_run::{
+    GIT_FULL_HINT, GIT_LOCAL_HINT, GIT_READ_HINT, GITHUB_TOKEN_VAR, RunMode, WorkStep,
+    resolve_in_tree, select_mode, slot_key, work_prompt, work_step,
+};
 use std::path::Path;
 use task_rs::{AgentConfigRow, CardRow};
 
@@ -68,7 +71,15 @@ fn work_prompt_carries_task_and_hint() {
         estimate: None,
         image: None,
     };
-    let prompt = work_prompt(&cfg, &card, "Tool results:\n- SHELL ls\n", &[], false, "");
+    let prompt = work_prompt(
+        &cfg,
+        &card,
+        "Tool results:\n- SHELL ls\n",
+        &[],
+        false,
+        "",
+        None,
+    );
     assert!(prompt.contains("persona: tester"));
     assert!(prompt.contains("task:"));
     assert!(prompt.contains("fix the bug"));
@@ -106,7 +117,7 @@ fn work_prompt_embeds_attached_skills() {
         name: "susutaku-project".into(),
         body: "cargo check && cargo clippy".into(),
     }];
-    let prompt = work_prompt(&cfg, &card, "", &skills, true, "");
+    let prompt = work_prompt(&cfg, &card, "", &skills, true, "", None);
     assert!(prompt.contains("project skills:"));
     assert!(prompt.contains("## susutaku-project"));
     assert!(prompt.contains(backend::app::card_run::NETWORK_ON));
@@ -131,4 +142,93 @@ fn work_step_retries_malformed_tool_offer() {
         work_step("all done, tests pass".to_string()),
         WorkStep::Final(_)
     ));
+}
+
+fn plain_card(image: Option<&str>) -> CardRow {
+    CardRow {
+        id: 7,
+        column_id: "todo".into(),
+        project_id: Some(1),
+        title: "fix the bug".into(),
+        description: String::new(),
+        priority: "normal".into(),
+        position: 0,
+        agent_name: Some("dev".into()),
+        agent_state: None,
+        run_status: String::new(),
+        last_agent: None,
+        last_run_id: None,
+        assignee: None,
+        cron: None,
+        deadline: None,
+        labels: None,
+        checklist: None,
+        estimate: None,
+        image: image.map(str::to_owned),
+    }
+}
+
+fn mode_image(mode: RunMode) -> Option<Option<String>> {
+    match mode {
+        RunMode::Text => None,
+        RunMode::Work(run) => Some(run.image),
+    }
+}
+
+#[test]
+fn agent_with_a_shell_gets_a_sandbox_without_a_pinned_image() {
+    let cfg = work_cfg();
+    let auto = select_mode(true, &plain_card(None), Some(&cfg));
+    assert_eq!(mode_image(auto), Some(None), "default sandbox image");
+    let blank = select_mode(true, &plain_card(Some("  ")), Some(&cfg));
+    assert_eq!(mode_image(blank), Some(None));
+    let pinned = select_mode(true, &plain_card(Some("img:1")), Some(&cfg));
+    assert_eq!(mode_image(pinned), Some(Some("img:1".to_owned())));
+}
+
+#[test]
+fn agent_without_a_shell_stays_in_text_mode() {
+    let mut no_tool = work_cfg();
+    no_tool.allowed_tools = vec!["search".into()];
+    let mut denied = work_cfg();
+    denied.permissions = Some(r#"{"mode":"default","deny":["Shell"]}"#.into());
+    let mut plan = work_cfg();
+    plan.permissions = Some(r#"{"mode":"plan"}"#.into());
+    for cfg in [&no_tool, &denied, &plan] {
+        assert_eq!(
+            select_mode(true, &plain_card(None), Some(cfg)),
+            RunMode::Text
+        );
+    }
+    assert_eq!(
+        select_mode(false, &plain_card(None), Some(&work_cfg())),
+        RunMode::Text
+    );
+    assert_eq!(select_mode(true, &plain_card(None), None), RunMode::Text);
+}
+
+#[test]
+fn work_prompt_tells_the_agent_what_git_can_do() {
+    let card = plain_card(None);
+    let cfg = work_cfg();
+    let mut signed_in = work_cfg();
+    signed_in.env =
+        format!(r#"[{{"name":"{GITHUB_TOKEN_VAR}","value":"t0ken-value","secret":true}}]"#);
+    assert!(work_prompt(&signed_in, &card, "", &[], false, "", None).contains(GIT_LOCAL_HINT));
+    assert!(work_prompt(&cfg, &card, "", &[], true, "", None).contains(GIT_READ_HINT));
+    let full = work_prompt(&signed_in, &card, "", &[], true, "", None);
+    assert!(full.contains(GIT_FULL_HINT));
+    assert!(
+        !full.contains("t0ken-value"),
+        "the token never reaches the prompt"
+    );
+}
+
+#[test]
+fn work_prompt_names_the_cloned_project_repository() {
+    let repo = task_rs::RepoUrl::parse("octocat/Hello-World").expect("repo");
+    let card = plain_card(None);
+    let prompt = work_prompt(&work_cfg(), &card, "", &[], true, "", Some(&repo));
+    assert!(prompt.contains("https://github.com/octocat/Hello-World"));
+    assert!(prompt.contains("ALREADY cloned in `Hello-World/`"));
 }

@@ -2,6 +2,10 @@ import { test, expect } from "./fixtures";
 import { request as pwRequest, type APIRequestContext, type Page } from "@playwright/test";
 import { API, mockChatReply, pickScope } from "./helpers";
 
+const RUN_TIMEOUT_MS = 20_000;
+/// Every way a run can end: the mock model may also make a call that asks.
+const RUN_ENDED = /passed|failed|waiting for you/;
+
 test.describe("task card detail", () => {
   let token: string;
   let project_id: number;
@@ -175,11 +179,32 @@ test.describe("task card detail", () => {
     // Deterministic either way: without an agent the run fails fast; with
     // the agent an earlier test assigned it runs on the mock model.
     await open_detail(page);
-    await page.click(".task-run-inline");
+    await page.getByRole("button", { name: "run now" }).click();
     await page.locator('[role="tab"]', { hasText: "history" }).click();
     // the history tab holds the run log and the agent stream; check the log
     const log = page.getByRole("region", { name: "run log" });
     await expect(log).toBeVisible();
-    await expect(log).toContainText(/passed|failed/);
+    await expect(log).toContainText(RUN_ENDED, { timeout: RUN_TIMEOUT_MS });
+  });
+
+  test("a message under the history starts a new round", async ({ page, login }) => {
+    await open_detail(page);
+    await page.locator('[role="tab"]', { hasText: "history" }).click();
+    const box = page.getByRole("textbox", { name: "message to the agent" });
+    const log = page.getByRole("region", { name: "run log" });
+    for (const text of ["first follow-up", "second follow-up"]) {
+      await box.fill(text);
+      await box.press("Enter");
+      await expect(log).toContainText(text);
+      await expect(box).toHaveValue("");
+      await expect(log).toContainText(RUN_ENDED, { timeout: RUN_TIMEOUT_MS });
+    }
+    // the round before the newest is folded above it
+    await expect(page.locator(".card-round", { hasText: "first follow-up" })).toBeVisible();
+
+    // a card an agent worked on opens on its history
+    await close_detail(page);
+    await open_detail(page);
+    await expect(log).toContainText("second follow-up");
   });
 });

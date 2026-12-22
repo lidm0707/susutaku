@@ -7107,3 +7107,270 @@ section:first-child > .inbox-h {
 .files-page .files-crumbs {
   margin-top: 0.6rem;
 }
+
+/* approvals page: every approval round, waiting first then history */
+.approvals-page header {
+  justify-content: flex-start;
+}
+.approval-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.approval-row {
+  border: 1px solid #2a2a33;
+  border-radius: 8px;
+  padding: 0.6rem 0.75rem;
+  background: rgba(22, 22, 27, 0.85);
+}
+.approval-row.pending {
+  border-color: #4a6a8a;
+}
+.approval-row-source {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0 0 0.4rem;
+  color: #a8a8b3;
+  font-size: 0.75rem;
+}
+.approval-row-source time {
+  margin-left: auto;
+  color: #6f6f7a;
+  font-family: monospace;
+}
+.approval-status {
+  margin-left: auto;
+  font-size: 0.65rem;
+  text-transform: uppercase;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  padding: 0 0.4rem;
+}
+.approval-status.allowed {
+  color: #8fc7a0;
+}
+.approval-status.denied,
+.approval-status.timed_out {
+  color: #f2b8b8;
+}
+.approval-row-history .approval-head,
+.approval-row:not(.pending) .approval-head {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #c8c8d0;
+}
+.approval-answered {
+  margin: 0.35rem 0 0;
+  color: #6f6f7a;
+  font-size: 0.7rem;
+}
+
+/* ask an agent (task page): one line from words to a running card */
+.ask-agent {
+  flex: 1;
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.ask-agent textarea {
+  flex: 1;
+  min-width: 0;
+  padding: 0.4rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid #444;
+  background: #1c1c22;
+  color: inherit;
+  font: inherit;
+  font-size: 0.85rem;
+  resize: vertical;
+  field-sizing: content;
+  max-height: 12rem;
+}
+
+.ask-agent select {
+  max-width: 10rem;
+}
+
+@media (max-width: 640px) {
+  .task-add,
+  .ask-agent {
+    flex-wrap: wrap;
+  }
+
+  .ask-agent textarea {
+    flex-basis: 100%;
+  }
+}
+
+.git-access {
+  font-size: 0.8rem;
+}
+
+.git-access summary {
+  cursor: pointer;
+  color: #bbb;
+}
+
+.git-access summary svg,
+.git-access li svg {
+  vertical-align: -2px;
+}
+
+.git-access ul {
+  list-style: none;
+  margin: 0.4rem 0;
+  padding: 0;
+}
+
+.git-access li.ok svg {
+  color: #7bd88f;
+}
+
+.git-access li.missing svg {
+  color: #ff7b7b;
+}
+
+.project-repo {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid #444;
+  border-radius: 6px;
+  background: transparent;
+  color: #bbb;
+  font-size: 0.75rem;
+  max-width: 22rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-repo:hover {
+  border-color: #888;
+  color: #e6e6ea;
+}
+
+/* card history: the conversation with the agent */
+.card-history {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.card-history-log {
+  overflow-y: auto;
+  min-height: 12rem;
+  max-height: max(18rem, calc(100vh - 27rem));
+  padding-right: 0.3rem;
+}
+
+.card-history .run-timeline h3 {
+  margin-top: 0.4rem;
+}
+
+.card-round {
+  border-bottom: 1px solid #2a2a32;
+  padding: 0.15rem 0;
+}
+
+.card-round > summary {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.3rem 0;
+  font-size: 0.78rem;
+  cursor: pointer;
+  list-style: none;
+}
+
+.card-round > summary::-webkit-details-marker {
+  display: none;
+}
+
+.card-round > summary:hover .card-round-title {
+  color: #e6e6ec;
+}
+
+.card-round[open] {
+  padding-bottom: 0.6rem;
+}
+
+.card-round-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #a0a0aa;
+}
+
+.card-round-meta {
+  color: #8a8a94;
+  font-weight: normal;
+  white-space: nowrap;
+}
+
+.card-history summary svg,
+.card-history h3 svg {
+  flex: none;
+}
+
+.card-history .round-ok svg,
+.card-history .round-ok .card-round-state,
+.card-history .run-ev-icon.round-ok {
+  color: #6fcf7c;
+}
+
+.card-history .round-failed svg,
+.card-history .round-failed .card-round-state,
+.card-history .run-ev-icon.round-failed {
+  color: #e07a7a;
+}
+
+.card-history .round-waiting svg,
+.card-history .round-waiting .card-round-state,
+.card-history .run-ev-icon.round-waiting,
+.task-waiting {
+  color: #e3b341;
+}
+
+.run-ev-ask .run-output {
+  font: inherit;
+  font-size: 0.82rem;
+  background: #1b2230;
+  border-color: #2f405f;
+}
+
+.card-live-step {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  margin: 0.6rem 0;
+  font-size: 0.75rem;
+  color: #8a8a94;
+  overflow-wrap: anywhere;
+}
+
+.card-message button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  white-space: nowrap;
+}
+
+.card-message button[type="button"] {
+  padding: 0.4rem 0.7rem;
+  border: 1px solid #7a3a3a;
+  border-radius: 6px;
+  background: none;
+  color: #f2b8b8;
+  font-size: 0.8rem;
+  cursor: pointer;
+}

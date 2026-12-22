@@ -1,3 +1,4 @@
+import { GIT_ALLOW, GIT_DENY } from "./git_access.js";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -151,24 +152,9 @@ const PERMISSION_PRESETS: {
     name: "github",
     hint: "full git + gh + browser on the agent's own GitHub account, online, no asks; force-push, repo delete and printing the token are denied",
     mode: "acceptEdits",
-    allow: ["Search", "Board", "Fetch", "Shell(git *)", "Shell(gh *)", "Shell(browser *)", "Shell(node *)", "Shell(cargo *)", "Shell(npm *)", "Network"],
+    allow: GIT_ALLOW,
     ask: [],
-    deny: [
-      "Shell(git push*--force*)",
-      "Shell(git push* -f*)",
-      "Shell(git push* +*)",
-      "Shell(gh repo delete*)",
-      "Shell(gh auth token*)",
-      "Shell(gh auth status*--show-token*)",
-      "Shell(gh auth status* -t*)",
-      "Shell(*GH_TOKEN*)",
-      "Shell(*GITHUB_TOKEN*)",
-      "Shell(printenv*)",
-      "Shell(env)",
-      "Shell(rm -rf /*)",
-      "Shell(rm -rf ~*)",
-      "Coding(*.env)",
-    ],
+    deny: GIT_DENY,
   },
   {
     // Bypass mode never applies to unattended card runs, so "run without

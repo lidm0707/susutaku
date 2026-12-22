@@ -5,7 +5,7 @@
 //! `agent_token` = agent_run_tokens, `routine` = routines+routine_runs,
 //! `attachment` = card_attachments,
 //! `notification` = notifications, `artifact` = artifacts,
-//! `agent_session` = agent_sessions.
+//! `agent_session` = agent_sessions, `approval` = approval_requests.
 
 pub mod activity;
 pub mod agent;
@@ -13,6 +13,7 @@ pub mod agent_session;
 pub mod agent_token;
 pub mod artifact;
 pub mod attachment;
+pub mod approval;
 pub mod card;
 pub mod chat;
 pub mod comment;
@@ -461,6 +462,32 @@ CREATE INDEX IF NOT EXISTS agent_sessions_id_idx ON agent_sessions (id DESC);
     // Per-agent sandbox environment variables (JSON, see task_rs::agent_env).
     r#"
 ALTER TABLE agent_settings ADD COLUMN IF NOT EXISTS env TEXT NOT NULL DEFAULT '[]';
+"#,
+    // Approval requests: every call that asked a human, waiting and answered.
+    r#"
+CREATE TABLE IF NOT EXISTS approval_requests (
+    id            BIGSERIAL PRIMARY KEY,
+    source        TEXT NOT NULL,
+    card_id       BIGINT REFERENCES task_cards(id) ON DELETE CASCADE,
+    routine_id    BIGINT REFERENCES routines(id) ON DELETE CASCADE,
+    agent         TEXT,
+    tool          TEXT NOT NULL,
+    subject       TEXT NOT NULL,
+    why           TEXT NOT NULL DEFAULT '',
+    reason        TEXT NOT NULL DEFAULT '',
+    suggested_rule TEXT,
+    status        TEXT NOT NULL DEFAULT 'pending',
+    resume        TEXT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    answered_at   TIMESTAMPTZ
+);
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS approval_requests_status_idx ON approval_requests (status, id DESC);
+"#,
+    // Git repository a project works on; card runs start with it cloned.
+    r#"
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS repo_url TEXT;
 "#,
 ];
 

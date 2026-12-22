@@ -8,6 +8,7 @@
 #
 # Fully-containerized stacks:
 #   make e2e         # postgres + mock-model + backend + web + playwright
+#   make e2e-pipe SPEC=approvals  # isolated stack, one spec (see the target)
 #   make update      # git pull --ff-only, then make deploy
 #
 # Everything: make down
@@ -17,6 +18,7 @@ MAIN    := -f docker/compose/base.yml
 DEMO    := -f docker/compose/demo.yml
 DEPLOY  := -f docker/compose/deploy.yml
 E2E     := -f docker/compose/playwright-backend.yml
+PIPE    := -f docker/compose/playwright-pipe.yml
 
 WEB_PORT     := 3334
 BACKEND_PORT := 8991
@@ -28,7 +30,7 @@ MOCK_IMAGE := susutaku-mock-model
 GIT_REMOTE := origin
 GIT_BRANCH := main
 
-.PHONY: help run up down web db logs backend mock-model e2e e2e-down clean cover cover-html deploy undeploy update
+.PHONY: help run up down web db logs backend mock-model e2e e2e-pipe e2e-down clean cover cover-html deploy undeploy update
 
 help:
 	@grep -E '^# |^[a-z-]+:' Makefile
@@ -116,12 +118,23 @@ e2e:
 	$(COMPOSE) $(E2E) up --build -d
 	$(COMPOSE) $(E2E) logs -f playwright
 
+## e2e-pipe: isolated stack (own db, nothing published); SPEC = playwright filter
+##   make e2e-pipe                 # the stack's default spec (card-run)
+##   make e2e-pipe SPEC=approvals  # the approval-rounds spec
+##   make e2e-pipe SPEC="approvals card-run"
+e2e-pipe:
+	$(COMPOSE) $(PIPE) down -v --remove-orphans
+	$(COMPOSE) $(PIPE) build backend web mock-model playwright
+	$(COMPOSE) $(PIPE) run --rm playwright $(if $(SPEC),$(SPEC),card-run)
+	$(COMPOSE) $(PIPE) down -v
+
 ## down: stop all stacks (keeps volumes)
 down:
 	$(COMPOSE) $(DEPLOY) down || true
 	$(COMPOSE) $(DEMO) down || true
 	$(COMPOSE) $(MAIN) down || true
 	$(COMPOSE) $(E2E) down || true
+	$(COMPOSE) $(PIPE) down -v || true
 	$(COMPOSE) $(MAIN) --profile adminer down || true
 	-docker rm -f susutaku-mock-model
 

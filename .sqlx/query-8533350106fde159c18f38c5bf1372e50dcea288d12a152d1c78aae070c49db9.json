@@ -1,0 +1,100 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, source, card_id, routine_id, agent, tool, subject, why, reason,\n                      suggested_rule, status, resume,\n                      to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS \"created_at!\",\n                      to_char(answered_at, 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') AS answered_at\n               FROM approval_requests WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "source",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "card_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "routine_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "agent",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "tool",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "subject",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "why",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "suggested_rule",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 11,
+        "name": "resume",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 12,
+        "name": "created_at!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 13,
+        "name": "answered_at",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "8533350106fde159c18f38c5bf1372e50dcea288d12a152d1c78aae070c49db9"
+}

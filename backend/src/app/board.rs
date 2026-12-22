@@ -476,6 +476,14 @@ impl BoardService {
             routine.name
         ))
         .await;
+        // A parked run has no run row yet: the owner's answer is its next step.
+        let Some(row) = row else {
+            return Ok(format!(
+                "routine {routine_id} `{}` stopped on a call that needs the owner's approval — it is in the approvals list and continues once they allow it ({}).",
+                routine.name,
+                routine_delivery(&routine)
+            ));
+        };
         Ok(format!(
             "routine {routine_id} `{}` ran (run {}): {}\noutput went to: {}\noutput: {}",
             routine.name,

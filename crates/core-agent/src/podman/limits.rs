@@ -11,7 +11,8 @@ use std::sync::RwLock;
 use std::time::Duration;
 
 pub(crate) const MAX_OUTPUT_BYTES: usize = 1 << 20;
-const DEFAULT_TIMEOUT_SECS: u64 = 30;
+/// Long enough for a `git clone` or an incremental build; 30 s killed both.
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// `ulimit -u` counts every thread of the sandbox uid, and media tools
 /// (ffmpeg, python, node) start dozens each — 64 failed with `fork: Resource
 /// temporarily unavailable`. Matches the codex sandbox cap.

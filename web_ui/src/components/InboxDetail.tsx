@@ -187,7 +187,12 @@ function RoutineRunDetail({ note, on_leave }: { note: FinishNote; on_leave: () =
     set_running(true);
     try {
       const r = await run_routine(routine_id);
-      toast(`${note.title}: ${r.ok ? "finished" : "failed"}`, r.ok ? "success" : "error");
+      toast(
+        r.parked
+          ? `${note.title}: waiting for your approval (approvals page)`
+          : `${note.title}: ${r.ok ? "finished" : "failed"}`,
+        r.parked ? "info" : r.ok ? "success" : "error",
+      );
       await load();
     } catch {
       /* api() already toasted (owner only) */

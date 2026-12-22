@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, FileText, Flag, Hash, Image, Info, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, ShieldAlert, Sparkles, Tag, Terminal, Trash2, User, X, XCircle, Zap } from "lucide-react";
+import { ArrowLeft, ArrowRight, Bot, CalendarClock, CheckCircle2, Eye, EyeOff, Flag, Hash, Image, LayoutGrid, List, ListChecks, Loader2, Play, Plus, RotateCcw, Save, ShieldAlert, Tag, Trash2, User, X, XCircle, Zap } from "lucide-react";
 import {
   clear_token,
   connect_events,
@@ -27,8 +27,9 @@ import {
   run_card,
   retry_card_with_context,
   answer_card_approval,
+  send_card_message,
+  type ApprovalDecision,
   run_of,
-  progress_of,
   fetch_active_runs,
   finish_manager_agent,
   set_task_status,
@@ -47,7 +48,10 @@ import {
 import ArtifactView from "../components/ArtifactView.js";
 import { Modal, SlideOver } from "../ui/Overlay.js";
 import ZedPane from "../components/ZedPane.js";
-import ApprovalPrompt from "../components/ApprovalPrompt.js";
+import { AskAgent, type AgentRequest } from "../features/agents/AskAgent.js";
+import { GitAccessPanel } from "../features/agents/GitAccessPanel.js";
+import { ProjectRepo } from "../components/ProjectRepo.js";
+import { CardHistory } from "../features/cards/CardHistory.js";
 import { toast } from "../ui/Toast.js";
 import { use_projects } from "../components/ProjectContext.tsx";
 import { emit_card_created } from "../features/card_bus.js";
@@ -131,7 +135,8 @@ function fmt_date(deadline: string): string {
 
 export default function Task() {
   const nav = useNavigate();
-  const { project_id, pick_project } = use_projects();
+  const { projects, project_id, pick_project, reload_projects } = use_projects();
+  const project = projects.find((p) => p.id === project_id);
   const { workspaces, pick: pick_ws } = use_workspaces();
   const [cards, setCards] = useState<Card[]>([]);
   const [, setError] = useState("");
@@ -168,7 +173,7 @@ export default function Task() {
   const [view, setView] = useState<ViewMode>(VIEW_LIST);
   const [showDone, setShowDone] = useState(false);
   const [draggingId, setDraggingId] = useState<number | null>(null);
-  const [runningId, setRunningId] = useState<number | null>(null);
+  const [startedIds, setStartedIds] = useState<number[]>([]);
   const [finishingId, setFinishingId] = useState<number | null>(null);
   const [activeRuns, setActiveRuns] = useState<ActiveRun[]>([]);
   const [addOpen, setAddOpen] = useState(false);
@@ -193,12 +198,21 @@ export default function Task() {
 
   useEffect(() => {
     if (project_id == null) return;
-    return connect_events((e) => {
-      if (e.kind !== "card") return;
+    const reload = () => {
       if (document.visibilityState !== "visible") return;
       refresh();
       fetch_active_runs().then(setActiveRuns).catch(() => {});
-    });
+    };
+    // Events are skipped while the tab is hidden and lost while the socket is
+    // down: catch up on both, or a finished run would show "running" forever.
+    document.addEventListener("visibilitychange", reload);
+    const off = connect_events((e) => {
+      if (e.kind === "card") reload();
+    }, reload);
+    return () => {
+      document.removeEventListener("visibilitychange", reload);
+      off();
+    };
   }, [project_id]);
 
   // Deep link ?project=<id>&card=<id>: switch to the card's project, then
@@ -359,7 +373,8 @@ export default function Task() {
     setDImage(card.image || "");
     setDComments([]);
     setDCommentBody("");
-    setDTab("comments");
+    // a card an agent worked on opens on that conversation
+    setDTab(card.run_status && card.run_status !== "idle" ? "history" : "comments");
     setDThinking(false);
     fetch_agents().then(setSavedAgents).catch(() => setSavedAgents([]));
     fetch_usernames().then(setUsers).catch(() => setUsers([]));
@@ -732,8 +747,37 @@ export default function Task() {
     }
   }
 
+  /// This card's agent is working: started here, or seen running elsewhere.
+  function is_running(card: Card): boolean {
+    return startedIds.includes(card.id) || activeRuns.some((r) => r.card.id === card.id);
+  }
+
+  /// One step from words to work: create the card, assign the agent, open
+  /// it on the live run and start. False keeps the typed text.
+  async function ask({ title, description, agent }: AgentRequest): Promise<boolean> {
+    if (project_id == null) return false;
+    try {
+      const res = await create_task(project_id, title, description, PRIORITIES[1]);
+      const { id } = (await res.json()) as { id: number };
+      emit_card_created({ id, title, project_id });
+      const state = { model: agent.model, persona: agent.persona, prompt: agent.prompt, output: agent.output };
+      await set_agent(id, agent.name, state);
+      const card = (await fetch_tasks(project_id)).find((c) => c.id === id);
+      await refresh();
+      if (card) {
+        await open_detail(card);
+        setDTab("history");
+        void run(card);
+      }
+      return true;
+    } catch (err) {
+      handle(err);
+      return false;
+    }
+  }
+
   async function run(card: Card) {
-    setRunningId(card.id);
+    setStartedIds((ids) => [...ids, card.id]);
     setError("");
     try {
       await run_card(card.id);
@@ -741,12 +785,12 @@ export default function Task() {
     } catch (err) {
       handle(err);
     } finally {
-      setRunningId(null);
+      setStartedIds((ids) => ids.filter((id) => id !== card.id));
     }
   }
 
   async function retry_with_context(card: Card) {
-    setRunningId(card.id);
+    setStartedIds((ids) => [...ids, card.id]);
     setError("");
     try {
       await retry_card_with_context(card.id);
@@ -754,7 +798,7 @@ export default function Task() {
     } catch (err) {
       handle(err);
     } finally {
-      setRunningId(null);
+      setStartedIds((ids) => ids.filter((id) => id !== card.id));
     }
   }
 
@@ -766,7 +810,7 @@ export default function Task() {
     try {
       const slot = `${card.agent_name}${SLOT_SEP}${card.id}`;
       await finish_manager_agent(slot);
-      toast(`card ${card.id} finished — output on card`);
+      toast(`card ${card.id} finished — output on card`, "success");
       await refresh();
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
@@ -794,6 +838,31 @@ export default function Task() {
     }
   }
 
+  /// The open card as last loaded (the `detail` copy is from when it opened).
+  const detail_now = detail ? (cards.find((c) => c.id === detail.id) ?? detail) : null;
+  const detail_pending = detail_now ? pending_of(detail_now) : null;
+
+  async function answer_detail(decision: ApprovalDecision, rule?: string) {
+    if (!detail) return;
+    await answer_card_approval(detail.id, decision, rule);
+    if (decision === "deny") toast(`task ${detail.id}: call denied`, "info");
+    await refresh();
+  }
+
+  async function message_detail(text: string): Promise<boolean> {
+    if (!detail) return false;
+    try {
+      await send_card_message(detail.id, text);
+      await refresh();
+      return true;
+    } catch (err) {
+      handle(err);
+      return false;
+    }
+  }
+
+  const detail_agent = savedAgents.find((a) => a.name === detail?.agent_name);
+
   const byColumn = Object.fromEntries(
     COLUMNS.map((c) => [c.id, cards.filter((k) => k.column_id === c.id)])
   ) as Record<ColumnId, Card[]>;
@@ -814,6 +883,7 @@ export default function Task() {
           {cards.length} task{cards.length === 1 ? "" : "s"}
           {!showDone && byColumn.done.length > 0 && ` · ${byColumn.done.length} done hidden`}
         </span>
+        {project && <ProjectRepo project={project} on_saved={reload_projects} />}
         <span className="task-view-toggle">
           <button
             onClick={() => setView(VIEW_BOARD)}
@@ -853,6 +923,7 @@ export default function Task() {
         }}
       />
       <div className="task-add">
+        <AskAgent disabled={project_id == null} has_repo={Boolean(project?.repo_url)} on_ask={ask} />
         <button
           onClick={() => setAddOpen(true)}
           disabled={project_id == null}
@@ -900,9 +971,9 @@ export default function Task() {
                     <button
                       onClick={() => run(card)}
                       title="run agent"
-                      disabled={runningId != null}
+                      disabled={is_running(card)}
                     >
-                      {runningId === card.id ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+                      {is_running(card) ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
                     </button>
                     {card.agent_name && (
                       <button
@@ -915,7 +986,7 @@ export default function Task() {
                     )}
                     <button
                       onClick={() => open_img_modal(card)}
-                      title="set image"
+                      title="set sandbox image"
                       className={card.image != null ? "agent-set" : ""}
                     >
                       <Image size={13} />
@@ -995,9 +1066,9 @@ export default function Task() {
                   <button
                     onClick={() => run(card)}
                     title="run agent"
-                    disabled={runningId != null}
+                    disabled={is_running(card)}
                   >
-                    {runningId === card.id ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
+                    {is_running(card) ? <Loader2 size={13} className="spin" /> : <Play size={13} />}
                   </button>
                   {card.agent_name && (
                     <button
@@ -1010,7 +1081,7 @@ export default function Task() {
                   )}
                   <button
                     onClick={() => open_img_modal(card)}
-                    title="set image"
+                    title="set sandbox image"
                     className={card.image != null ? "agent-set" : ""}
                   >
                     <Image size={13} />
@@ -1084,7 +1155,7 @@ export default function Task() {
       </Modal>
       <Modal
         open={imgFor != null}
-        title={<><Image size={14} /> image on card #{imgFor?.id}</>}
+        title={<><Image size={14} /> sandbox image on card #{imgFor?.id}</>}
         on_close={() => setImgFor(null)}
       >
         <form className="modal-form" onSubmit={save_image}>
@@ -1092,7 +1163,7 @@ export default function Task() {
               className="task-select"
               value={imgPick}
               onChange={(e) => setImgPick(e.target.value)}
-              placeholder="image name… (empty clears)"
+              placeholder="blank = default (git, gh, cargo, browser)"
             />
             <button type="submit">save</button>
         </form>
@@ -1226,10 +1297,20 @@ export default function Task() {
             ) : dTab === "artifacts" ? (
               <CardArtifacts card_id={detail?.id ?? null} />
             ) : (
-              <RunLive
-                card={detail ? cards.find((c) => c.id === detail.id) ?? detail : null}
-                run={detail ? run_of(cards.find((c) => c.id === detail.id) || detail) : null}
-              />
+              detail_now && (
+                <CardHistory
+                  key={detail_now.id}
+                  card={detail_now}
+                  run={run_of(detail_now)}
+                  pending={detail_pending}
+                  on_answer={answer_detail}
+                  on_send={message_detail}
+                  on_stop={async () => {
+                    await cancel_card_run(detail_now.id).catch(() => {});
+                    await refresh();
+                  }}
+                />
+              )
             )}
           </section>
           <section className="task-detail-right">
@@ -1261,8 +1342,9 @@ export default function Task() {
                 ))}
               </select>
             </div>
+            {detail_agent && <GitAccessPanel agent={detail_agent} on_saved={() => fetch_agents().then(setSavedAgents).catch(handle)} />}
             <div className="task-detail-auto">
-              <label htmlFor="task-detail-image"><Image size={13} /> image</label>
+              <label htmlFor="task-detail-image"><Image size={13} /> sandbox image</label>
               <input
                 id="task-detail-image"
                 className="task-select"
@@ -1271,17 +1353,12 @@ export default function Task() {
                 onBlur={(e) => {
                   if (e.target.value !== (detail?.image || "")) pick_detail_image(e.target.value);
                 }}
-                placeholder="image name… (empty clears)"
+                placeholder="blank = default (git, gh, cargo, browser)"
               />
-              {detail && pending_of(cards.find((k) => k.id === detail.id) || detail) && (
-                <ApprovalPrompt
-                  call={pending_of(cards.find((k) => k.id === detail.id) || detail)!}
-                  on_answer={async (decision, rule) => {
-                    await answer_card_approval(detail.id, decision, rule);
-                    toast(decision === "deny" ? `task ${detail.id}: call denied` : `task ${detail.id}: approved — run resumed`);
-                    await refresh();
-                  }}
-                />
+              {detail_pending && dTab !== "history" && (
+                <button type="button" className="task-run-inline task-waiting" onClick={() => setDTab("history")}>
+                  <ShieldAlert size={13} /> waiting for your answer
+                </button>
               )}
               {detail && (
                 <>
@@ -1289,19 +1366,19 @@ export default function Task() {
                     type="button"
                     className="task-run-inline"
                     onClick={() => run(detail)}
-                    disabled={runningId != null}
+                    disabled={is_running(detail)}
                   >
-                    {runningId === detail.id ? <Loader2 size={13} className="spin" /> : <Play size={13} />} run now
+                    {is_running(detail) ? <Loader2 size={13} className="spin" /> : <Play size={13} />} run now
                   </button>
                   {detail.run_status === "failed" && (
                     <button
                       type="button"
                       className="task-run-inline"
                       onClick={() => retry_with_context(detail)}
-                      disabled={runningId != null}
+                      disabled={is_running(detail)}
                       title="re-run the agent with the prior run's full event stream as context"
                     >
-                      {runningId === detail.id ? (
+                      {is_running(detail) ? (
                         <Loader2 size={13} className="spin" />
                       ) : (
                         <RotateCcw size={13} />
@@ -1492,11 +1569,6 @@ export default function Task() {
   );
 }
 
-const STAGE_LABEL: Record<string, string> = {
-  ok: "passed",
-  failed: "failed",
-};
-
 function RunBadge({
   run,
   card,
@@ -1571,103 +1643,9 @@ function CardMeta({ card }: { card: Card }) {
   );
 }
 
-// Live run view inside the card: the agent stream (generation, tool calls,
-// command output) is persisted in the DB per card, so this replays it via
-// fetch + incremental `after` polling and nothing is lost on reconnect; once
-// a record exists the finished run timeline rides above the stream.
 const RUN_EVENT_POLL_MS = 1500;
-const RUN_EVENT_LABEL: Record<string, string> = {
-  run: "run",
-  gen: "agent",
-  tool: "tool",
-  out: "output",
-  retry: "retry",
-  note: "note",
-  final: "result",
-};
-
-/// Icon per run-event kind so the history reads as a feed of agent actions.
-const RUN_EVENT_ICON: Record<string, JSX.Element> = {
-  run: <Play size={12} />,
-  gen: <Sparkles size={12} />,
-  tool: <Terminal size={12} />,
-  out: <FileText size={12} />,
-  retry: <RotateCcw size={12} />,
-  note: <Info size={12} />,
-  final: <CheckCircle2 size={12} />,
-};
-
-function RunEventIcon({ kind }: { kind: string }) {
-  return <span className="run-ev-icon">{RUN_EVENT_ICON[kind] ?? <Info size={12} />}</span>;
-}
-
-function RunLive({ card, run }: { card: Card | null; run: CardRun | null }) {
-  const live = card?.run_status === "running";
-  const card_id = card?.id ?? null;
-  const [events, setEvents] = useState<RunEvent[]>([]);
-  useEffect(() => {
-    if (card_id == null) {
-      setEvents([]);
-      return;
-    }
-    let alive = true;
-    let after = 0;
-    setEvents([]);
-    const load = async () => {
-      try {
-        const rows = await fetch_card_events(card_id, after);
-        if (!alive || rows.length === 0) return;
-        after = rows[rows.length - 1].id;
-        setEvents((prev) => [...prev, ...rows]);
-      } catch {
-        // backend unreachable: keep what we already have
-      }
-    };
-    load();
-    if (!live) return () => { alive = false; };
-    const timer = setInterval(load, RUN_EVENT_POLL_MS);
-    return () => { alive = false; clearInterval(timer); };
-  }, [card_id, live]);
-  if (!run && !live && events.length === 0) return null;
-  const stream = (
-    <ol>
-      {events.map((e) => (
-        <li key={e.id} className={`run-stage run-ok run-ev run-ev-${e.kind}`}>
-          <span className="run-stage-icon"><RunEventIcon kind={e.kind} /></span>
-          <span className="run-stage-body">
-            <strong>{RUN_EVENT_LABEL[e.kind] ?? e.kind}</strong>
-            <pre className="run-output">{e.text}</pre>
-          </span>
-        </li>
-      ))}
-    </ol>
-  );
-  if (live) {
-    const p = card ? progress_of(card) : null;
-    return (
-      <section className="run-timeline" aria-label="run log">
-        <h3>
-          <Loader2 size={13} className="spin" /> run
-          <span className="run-ok-text">running{card?.last_agent ? ` · ${card.last_agent}` : ""}</span>
-        </h3>
-        {p && (
-          <p className="run-stage-stage">
-            {p.retry ? "retry" : "step"} {p.round}/{p.rounds} · {p.last_tool}
-          </p>
-        )}
-        {stream}
-      </section>
-    );
-  }
-  return (
-    <>
-      <RunTimeline run={run} />
-      {events.length > 0 && (
-        <section className="run-timeline" aria-label="agent stream">{stream}</section>
-      )}
-    </>
-  );
-}
+/// Event kinds that hold the agent's own words.
+const AGENT_TEXT_KINDS = ["gen", "final", "done"];
 
 /// Zed-like read-only editor pane for the agent's text: tab strip with a
 /// file label, line-number gutter, monospace body. Shows the live stream
@@ -1688,7 +1666,7 @@ function AgentTextPane({ card, live_text }: { card: Card | null; live_text: stri
     let alive = true;
     const gen_text = (rows: RunEvent[]) =>
       rows
-        .filter((e) => e.kind === "gen" || e.kind === "final")
+        .filter((e) => AGENT_TEXT_KINDS.includes(e.kind))
         .map((e) => e.text)
         .join("\n\n");
     (async () => {
@@ -1728,33 +1706,6 @@ function AgentTextPane({ card, live_text }: { card: Card | null; live_text: stri
   );
 }
 
-function RunTimeline({ run }: { run: CardRun | null }) {
-  if (!run) return null;
-  return (
-    <section className="run-timeline" aria-label="run log">
-      <h3>
-        <Play size={13} /> run{" "}
-        <span className={run.status === "ok" ? "run-ok-text" : "run-failed-text"}>{STAGE_LABEL[run.status]}</span>
-      </h3>
-      <ol>
-        {(run.stages ?? []).map((s, i) => (
-          <li key={`${s.node}-${i}`} className={`run-stage run-${s.status}`}>
-            <span className="run-stage-icon">
-              {s.status === "ok" ? <CheckCircle2 size={13} /> : <XCircle size={13} />}
-            </span>
-            <span className="run-stage-body">
-              <strong>{s.node}</strong>
-              <span className="run-stage-stage">{s.stage}</span>
-              <span className="run-stage-note">{s.note}</span>
-            </span>
-          </li>
-        ))}
-      </ol>
-      {run.output && <pre className="run-output">{run.output}</pre>}
-    </section>
-  );
-}
-
 /// Board-level strip of all in-flight runs across projects; empty → nothing.
 function ActiveStrip({ runs, on_open }: { runs: ActiveRun[]; on_open: (card: Card) => void }) {
   if (runs.length === 0) return null;
@@ -1787,6 +1738,8 @@ function ActiveStrip({ runs, on_open }: { runs: ActiveRun[]; on_open: (card: Car
 /// The tool call this card's last run stopped on, if it is waiting.
 function pending_of(card: Card) {
   const run = run_of(card);
+  // while a newer run works, the old question is void
+  if (card.run_status === "running") return null;
   return run?.status === "needs_approval" ? (run.pending_approval ?? null) : null;
 }
 

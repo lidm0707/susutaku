@@ -321,6 +321,8 @@ fn local<'a>(policy: &'a Permissions, folder: Option<&'a Path>) -> RunTools<'a> 
         policy,
         folder,
         store: None,
+        park: None,
+        approved: None,
     }
 }
 
