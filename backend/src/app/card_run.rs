@@ -22,7 +22,7 @@ use crate::domain::valueobject::tool_set::ToolKind;
 use crate::domain::valueobject::{MemName, MemScope, RateLimit};
 use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::infra::mem_notes::MemNotes;
-use crate::infra::workspace_seed;
+use crate::infra::{card_workspace, workspace_seed};
 use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
 use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
 
@@ -52,6 +52,10 @@ pub const CARD_TOOL_ROUNDS: usize = 24;
 /// stop besides "done", a cancel, an approval wait and the repeat guard.
 pub const CARD_LEGS_MAX: usize = 8;
 pub const CARD_ROUNDS_TOTAL: usize = CARD_TOOL_ROUNDS * CARD_LEGS_MAX;
+/// Ends the work prompt once this run did something: without it the last thing
+/// the model reads is raw tool output, and a finished task was checked again and
+/// again. Not before: a new question must not be answered from old outputs.
+pub const NEXT_STEP: &str = "\n\nNOW: if the outputs above show that the task is done, reply with your final summary (no tool line). Do not check again what they already show. Otherwise reply with the ONE next tool call.\n";
 /// Asked at the end of each leg. The answer stays at the top of the
 /// transcript for the rest of the run, so pruned tool outputs cost nothing.
 pub const CHECKPOINT_PROMPT: &str = "\n\nCHECKPOINT: you have worked for a while and older steps are about to leave your context. Reply with NO tool line — only a short progress note for yourself: (1) what is DONE (file paths, branch names, URLs, ids), (2) what is LEFT, (3) the exact NEXT step. Include everything from the earlier checkpoint that still matters; it is replaced by this one. The full log stays in /context.md.";
@@ -181,7 +185,7 @@ pub fn repo_hint(repo: &RepoUrl) -> String {
 pub const GITHUB_TOKEN_VAR: &str = "GH_TOKEN";
 pub const GIT_LOCAL_HINT: &str = "GIT: `git` works on files in the work tree, but clone/fetch/push cannot work without internet. If the task needs a remote repository, say in your summary that this agent needs the `Network` permission (card → git access).\n";
 pub const GIT_READ_HINT: &str = "GIT: `git` and `gh` are installed. When the task is about a repository, clone it FIRST (`git clone https://github.com/<owner>/<repo>.git`) and work inside it — never write from memory what the repository should contain. No GitHub account is connected, so only public repositories can be read and nothing can be pushed; say so in your summary when the task needs a push. Every command starts in the work tree root: use `cd <repo> && <cmd>`.\n";
-pub const GIT_FULL_HINT: &str = "GIT: `git` and `gh` are installed and signed in to GitHub. When the task is about a repository: (1) clone it FIRST (`git clone https://github.com/<owner>/<repo>.git`; `gh repo list` finds it when the task gives only a name), (2) read its AGENTS.md / README and create a branch, (3) edit, build and test, (4) commit, `git push -u origin <branch>` and open a pull request with `gh pr create`. The work tree is DELETED when the run ends: work that is not pushed is lost. Never push to the default branch and never force-push unless the task says so. Every command starts in the work tree root: use `cd <repo> && <cmd>`. Keep commit messages on one line without `;`, `|` or `&`; for longer text write a file and use `git commit -F <file>` / `gh pr create --body-file <file>`. Name the branch and the pull request URL in your summary.\n";
+pub const GIT_FULL_HINT: &str = "GIT: `git` and `gh` are installed and signed in to GitHub. When the task is about a repository: (1) clone it FIRST (`git clone https://github.com/<owner>/<repo>.git`; `gh repo list` finds it when the task gives only a name), (2) read its AGENTS.md / README and create a branch, (3) edit, build and test, (4) commit, `git push -u origin <branch>` and open a pull request with `gh pr create`. The work tree stays on this card only: nobody sees work that is not pushed. Never push to the default branch and never force-push unless the task says so. Every command starts in the work tree root: use `cd <repo> && <cmd>`. Keep commit messages on one line without `;`, `|` or `&`; for longer text write a file and use `git commit -F <file>` / `gh pr create --body-file <file>`. Name the branch and the pull request URL in your summary.\n";
 
 /// What an agent can do with git in this run, from its network rule and its
 /// env vars.
@@ -222,7 +226,7 @@ pub const NETWORK_ON: &str =
 /// Where finished media goes: the work tree is scanned after the run and
 /// image/video/HTML files are kept (see `app::artifact`); people view them
 /// on the card and the Artifacts page. Nothing else leaves the sandbox.
-pub const OUTPUT_FILES_HINT: &str = "OUTPUT FILES: save every result file people should see (png/jpg/gif/webp/svg images, mp4/webm videos up to 64 MB, html pages) inside the work tree. After the run they are kept and shown on this card and on the Artifacts page; everything else is deleted with the sandbox. In your final summary name each output file by its path. Never claim a file is in the cloud or behind a link you did not create.\n";
+pub const OUTPUT_FILES_HINT: &str = "OUTPUT FILES: save every result file people should see (png/jpg/gif/webp/svg images, mp4/webm videos up to 64 MB, html pages) inside the work tree. After the run they are kept and shown on this card and on the Artifacts page; everything else stays private to this card. In your final summary name each output file by its path. Never claim a file is in the cloud or behind a link you did not create.\n";
 pub const NOTE_EVIDENCE: &str = "\n\nlast reply:\n";
 pub const NOTE_TRANSCRIPT: &str = "\n\nlast steps:\n";
 pub const TRANSCRIPT_TAIL_MAX: usize = 2000;
@@ -253,7 +257,7 @@ pub const RUN_EVENT_ASK: &str = "ask";
 pub const RUN_EVENT_ALLOWED: &str = "allowed";
 /// Longest follow-up message (chars).
 pub const MESSAGE_MAX_CHARS: usize = 8000;
-pub const FOLLOW_UP_HEADING: &str = "NEW MESSAGE from the person — do this now; the request above is what the card was about before. Your work tree is fresh: files of earlier runs that were not pushed or saved elsewhere are gone, so redo them if this needs them.\n";
+pub const FOLLOW_UP_HEADING: &str = "NEW MESSAGE from the person — do ONLY this now. The request above is what the card was about before: it is already handled, do not redo it and do not undo later changes to match it. The files and commits of the earlier runs are still in your work tree.\n";
 
 /// Retry-with-context: a fresh run primed with the prior run's event stream.
 pub const CONTEXT_HEADING: &str = "PREVIOUS ATTEMPT CONTEXT: a prior run of this card produced the events below (its final failure included). Use them as context and continue or complete the task.\n";
@@ -301,11 +305,13 @@ pub const MALFORMED_LABEL: &str = "malformed";
 /// reply. Small models often need a second nudge before they emit a tool
 /// line, and each extra nudge is cheaper than a wasted failed run.
 pub const REMINDERS_MAX: usize = 2;
+/// Endings of a reply that announces the next step instead of finishing.
+const ANNOUNCES: [&str; 3] = [":", "...", "…"];
 pub const WORK_REMINDER: &str = "Your reply contained no tool call and no code, so nothing was done. You MUST reply with a line starting exactly `TOOL: ` (e.g. `TOOL: SHELL <cmd>`), or a coding block, to act on the work tree. Plain explanations are NOT accepted before the work is done. Only when the task is finished, or needs nothing but a written answer, repeat your full final answer.";
 pub const PATH_ESCAPE: &str = "path escape rejected: ";
 /// MEMORY in a card run: share keeps the note for the project, own keeps it
-/// in this card's work tree, which is deleted when the run ends.
-pub const CARD_MEMORY_HINT: &str = "- memory block: <invoke name=\"memory\"><parameter name=\"scope\">share or own</parameter><parameter name=\"name\">short-name</parameter><parameter name=\"text\">markdown</parameter></invoke> — share = keep for the whole project (mem_share; never secrets), own = this work tree only, deleted when the run ends\n";
+/// in this card's work tree.
+pub const CARD_MEMORY_HINT: &str = "- memory block: <invoke name=\"memory\"><parameter name=\"scope\">share or own</parameter><parameter name=\"name\">short-name</parameter><parameter name=\"text\">markdown</parameter></invoke> — share = keep for the whole project (mem_share; never secrets), own = this card only\n";
 
 /// Optional work-tree dependency: wraps the manager so card runs execute in
 /// a real sandboxed work tree instead of pure text inference.
@@ -1341,6 +1347,8 @@ async fn execute_work(
         Some(_) => None,
         None => previous_session_context(app, &run.slot).await,
     };
+    // A run cut off by a restart left its files in the slot's old folder.
+    rescue_files(card.id, &run.slot).await;
     let work_tree = match wt
         .spawn_task(&run.agent, &run.slot, &run.task, run.image.clone())
         .await
@@ -1352,9 +1360,20 @@ async fn execute_work(
     if let Err(e) = wt.set_env(&run.slot, cfg.env().pairs()) {
         return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}"));
     }
-    // The chat's files first: a repository that chat already cloned stays,
-    // with its unpushed work.
-    let seeded = seed_from_chat(app, card.id, &agent, &work_tree).await;
+    // The card's own files first, then (first run only) the chat's: a
+    // repository that is already there stays, with its unpushed work.
+    let kept = match restore_files(card.id, &work_tree).await {
+        Ok(kept) => kept,
+        Err(e) => {
+            // they stay kept for the next try
+            let _ = wt.finish(&run.slot).await;
+            return fail(&agent, &format!("{NOTE_RESTORE_ERR}{e}"));
+        }
+    };
+    let seeded = match kept {
+        true => None,
+        false => seed_from_chat(app, card.id, &agent, &work_tree).await,
+    };
     let repo = match card.project_id {
         Some(id) => app.projects.repo(id).await.ok().flatten(),
         None => None,
@@ -1380,6 +1399,7 @@ async fn execute_work(
     );
     let mut final_text = String::new();
     let mut no_tool_replies = 0usize;
+    let mut acted = false;
     let mut ran_out = true;
     let mut stuck = false;
     let mut checkpoint = String::new();
@@ -1390,8 +1410,41 @@ async fn execute_work(
     if let Some(prev) = previous.as_deref() {
         append_tool(&mut transcript, SESSION_CONTEXT_LABEL, prev);
     }
+    if kept {
+        append_tool(&mut transcript, KEPT_LABEL, KEPT_NOTE);
+    }
     if let Some(note) = seeded.as_deref() {
         append_tool(&mut transcript, SEED_LABEL, note);
+    }
+    // An approved command is run here, as approved: a model asked to repeat
+    // it words it a little differently and stops for approval again.
+    let (approved, grants): (Vec<_>, Vec<_>) = grants.into_iter().partition(is_shell);
+    if !approved.is_empty() {
+        // used up before it runs: a crash must not run it a second time
+        if let Err(e) = drop_approved(app, card.id).await {
+            teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
+            return fail(&agent, &format!("{NOTE_APPROVED_ERR}{e}"));
+        }
+        for call in &approved {
+            let shell = ToolCall::Shell(call.subject.clone());
+            let label = call_label(&shell);
+            let step = exec_tool(
+                wt,
+                &run,
+                &work_tree,
+                card.project_id,
+                &policy,
+                std::slice::from_ref(call),
+                shell,
+            )
+            .await;
+            if let ToolStep::Output(out) = step {
+                acted = true;
+                append_tool(&mut transcript, &label, &out);
+                log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
+                log_event(app, card.id, RUN_EVENT_OUT, &out).await;
+            }
+        }
     }
     for round in 0..CARD_ROUNDS_TOTAL {
         if ctx.cancel.is_cancelled() {
@@ -1432,7 +1485,7 @@ async fn execute_work(
             }
         }
         let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
-        let prompt = work_prompt(
+        let mut prompt = work_prompt(
             &cfg,
             card,
             &seen,
@@ -1441,19 +1494,25 @@ async fn execute_work(
             &memory,
             repo.as_ref(),
         );
+        if acted {
+            prompt.push_str(NEXT_STEP);
+        }
         let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
             .await
         {
             Ok(text) => text,
-            Err(e) => return fail(&agent, &format!("{NOTE_INFER_ERR}{e}")),
+            Err(e) => {
+                teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
+                return fail(&agent, &format!("{NOTE_INFER_ERR}{e}"));
+            }
         };
         let step = match ToolCall::parse(&reply).or_else(|| lenient_tool(&reply)) {
             Some(call) => WorkStep::Tool(call),
-            // A malformed tool offer gets one corrective turn; a plain
-            // prose reply gets a strict reminder (REMINDERS_MAX times);
-            // then the reply becomes the final text and the run ends.
+            // A malformed tool offer gets one corrective turn. Prose after
+            // work was done is the answer and ends the run; prose instead of
+            // work gets a strict reminder, REMINDERS_MAX times at most.
             None if ToolCall::offers(&reply) => WorkStep::Retry,
-            None if no_tool_replies < REMINDERS_MAX => {
+            None if !is_final_answer(&reply, acted) && no_tool_replies < REMINDERS_MAX => {
                 no_tool_replies += 1;
                 append_tool(&mut transcript, REMINDER_LABEL, &reply);
                 append_tool(&mut transcript, REMINDER_LABEL, WORK_REMINDER);
@@ -1499,6 +1558,7 @@ async fn execute_work(
                         };
                     }
                 };
+                acted = true;
                 append_tool(&mut transcript, &label, &out);
                 log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
                 log_event(app, card.id, RUN_EVENT_OUT, &out).await;
@@ -1547,6 +1607,51 @@ async fn execute_work(
         finished_at: now_iso(),
         pending_approval: None,
         message: None,
+    }
+}
+
+/// Whether a reply without a tool call ends the run: the agent did something
+/// before and is not announcing its next step ("Now I will add the file:").
+pub fn is_final_answer(reply: &str, acted: bool) -> bool {
+    let text = reply.trim();
+    acted && !text.is_empty() && !ANNOUNCES.iter().any(|end| text.ends_with(end))
+}
+
+pub const NOTE_RESTORE_ERR: &str = "the files of this card's earlier run could not be restored: ";
+/// Transcript label and note when the card's earlier files are back.
+pub const KEPT_LABEL: &str = "files of this card";
+pub const KEPT_NOTE: &str = "the files and commits of this card's earlier runs are still in /workspace. Look with `ls -la`, `git status` and `git branch` and go on from there; do not clone the repository again. `git fetch` shows newer commits.";
+
+async fn restore_files(card_id: i64, work_tree: &Path) -> Result<bool, String> {
+    let workspace = work_tree.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        card_workspace::restore(Path::new(card_workspace::CARDS_ROOT), card_id, &workspace)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| NOTE_JOIN.to_owned())?
+}
+
+/// Move the run's files aside for the card's next run (best effort).
+async fn keep_files(card_id: i64, work_tree: &Path) {
+    let workspace = work_tree.to_path_buf();
+    let kept = tokio::task::spawn_blocking(move || {
+        let root = Path::new(card_workspace::CARDS_ROOT);
+        card_workspace::sweep(root, card_workspace::keep_for());
+        card_workspace::keep(root, card_id, &workspace)
+    })
+    .await;
+    if let Ok(Err(e)) = kept {
+        tracing::warn!(card_id, error = %e, "card files not kept for the next run");
+    }
+}
+
+/// Keep what a run that never reached its teardown left in its slot folder.
+async fn rescue_files(card_id: i64, slot: &str) {
+    let left = core_agent::podman::workspace_in(&manager_rs::manager::slot_work_tree(slot));
+    let has_files = std::fs::read_dir(&left).is_ok_and(|mut d| d.next().is_some());
+    if has_files && !card_workspace::has(Path::new(card_workspace::CARDS_ROOT), card_id) {
+        keep_files(card_id, &left).await;
     }
 }
 
@@ -1646,7 +1751,8 @@ async fn write_progress(app: &TaskApp, card_id: i64, progress: serde_json::Value
 }
 
 /// Posts the run's terminal output (result + transcript tail) to the card as
-/// a comment, then tears the slot down. Runs on every sandbox exit path.
+/// a comment, keeps the files for the card's next run, then tears the slot
+/// down. Runs on every sandbox exit path.
 async fn teardown(
     app: &TaskApp,
     card: &CardRow,
@@ -1657,6 +1763,7 @@ async fn teardown(
 ) {
     let card_id = card.id;
     keep_artifacts(app, card, agent, work_tree, started).await;
+    keep_files(card_id, work_tree).await;
     match wt.finish(slot).await {
         Ok(out) => {
             let transcript = transcript_of(&out);
@@ -1708,7 +1815,7 @@ async fn card_memory(project: Option<i64>, work_tree: &Path) -> String {
 }
 
 /// MEMORY in a card run: share → `mem_share/<project>`, own → this card's
-/// work tree (gone at teardown).
+/// work tree.
 async fn save_card_memory(
     project: Option<i64>,
     work_tree: &Path,
@@ -1944,13 +2051,37 @@ pub fn pending_approval(card: &CardRow) -> Option<PendingCall> {
         .flatten()
 }
 
-/// Told to the resumed run, so it makes the approved call instead of a
-/// variation that would ask again.
+/// Told to the resumed run. A shell command is run for it (`execute_work`);
+/// any other call it has to make itself, without varying it.
 pub fn approved_note(call: &PendingCall) -> String {
+    let next = match is_shell(call) {
+        true => APPROVED_WAS_RUN,
+        false => APPROVED_MAKE_IT,
+    };
     format!(
-        "\n[note] a person ALLOWED this exact call once: {} {} — make it now, unchanged.\n",
+        "\n[note] a person ALLOWED this exact call once: {} {} — {next}\n",
         call.tool, call.subject
     )
+}
+
+const APPROVED_WAS_RUN: &str =
+    "it was run for you, its output is the last tool output. Do not repeat it; go on with the task.";
+const APPROVED_MAKE_IT: &str = "make it now, unchanged.";
+pub const NOTE_APPROVED_ERR: &str = "the approved command was not run: ";
+
+fn is_shell(call: &PendingCall) -> bool {
+    call.tool == PermTool::Shell.as_str()
+}
+
+/// Take the one-time approvals off the card.
+async fn drop_approved(app: &TaskApp, card_id: i64) -> Result<(), StoreError> {
+    let Some(card) = app.cards.get(card_id).await? else {
+        return Ok(());
+    };
+    let mut state = card_state(&card);
+    state.remove(APPROVED_CALLS_KEY);
+    let state = serde_json::Value::Object(state).to_string();
+    app.cards.set_agent_state(card_id, &state).await
 }
 
 /// Approve the waiting call once: the next run may make exactly that call.

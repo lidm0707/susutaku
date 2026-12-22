@@ -50,7 +50,7 @@ pub mod workspace_file;
 
 pub use codex::CodexEnv;
 pub use image::{
-    AgentImage, BUILD_LABEL, cache_is_current, cached_tag, ensure as ensure_image,
+    AgentImage, BUILD_LABEL, cache_is_current, changes_image, cached_tag, ensure as ensure_image,
     resolve as resolve_image,
 };
 pub use limits::{NetworkPolicy, NetworkPolicyChoice, SandboxConfig, SandboxLimits};

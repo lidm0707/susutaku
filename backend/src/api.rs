@@ -3012,6 +3012,10 @@ async fn remove_card(
 ) -> Result<&'static str, ApiError> {
     require_edit(&user)?;
     state.app.cards.remove(id).await.map_err(task_err)?;
+    let root = std::path::Path::new(crate::infra::card_workspace::CARDS_ROOT);
+    if let Err(e) = crate::infra::card_workspace::forget(root, id) {
+        tracing::warn!(card = id, error = %e, "files of a deleted card not removed");
+    }
     crate::app::events::publish(crate::app::events::EventKind::Card);
     Ok("ok")
 }
@@ -5564,9 +5568,6 @@ fn cfg_err(e: task_rs::StoreError) -> ApiError {
         task_rs::StoreError::AgentTaken => ApiError::bad_request("agent name already taken"),
         task_rs::StoreError::SkillTaken => ApiError::bad_request("skill name already taken"),
         task_rs::StoreError::BadSpec(msg) => ApiError::bad_request(msg),
-        task_rs::StoreError::RunInProgress => {
-            ApiError(task_rs::StoreError::RunInProgress.to_string(), StatusCode::CONFLICT)
-        }
         other => ApiError::internal(other.to_string()),
     }
 }
@@ -5577,6 +5578,9 @@ fn task_err(e: task_rs::StoreError) -> ApiError {
             ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND)
         }
         task_rs::StoreError::BadSpec(msg) => ApiError::bad_request(msg),
+        task_rs::StoreError::RunInProgress => {
+            ApiError(task_rs::StoreError::RunInProgress.to_string(), StatusCode::CONFLICT)
+        }
         other => ApiError::internal(other.to_string()),
     }
 }

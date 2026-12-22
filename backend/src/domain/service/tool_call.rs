@@ -630,6 +630,13 @@ fn bare_tag_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     // stay inside this call: a reply may hold a second <invoke> block
     let scope = rest.split_once(INVOKE_CLOSE).map_or(rest, |(v, _)| v);
     let close = format!("</{key}>");
-    let value = scope.rfind(close.as_str()).map_or(scope, |end| &scope[..end]);
+    // closed with the other form's tag: `<code>…</parameter>`
+    let unclosed = || {
+        let text = scope.trim_end();
+        text.strip_suffix(PARAM_CLOSE).unwrap_or(text)
+    };
+    let value = scope
+        .rfind(close.as_str())
+        .map_or_else(unclosed, |end| &scope[..end]);
     Some(value.trim())
 }
