@@ -1,7 +1,7 @@
 //! Postgres adapter for the `workspaces` + `projects` tables.
 
 use async_trait::async_trait;
-use task_rs::{ProjectRow, StoreError, WorkspaceRow};
+use task_rs::{ProjectRow, RepoUrl, StoreError, WorkspaceRow};
 
 use super::{PgTask, Store};
 use crate::domain::{NewProject, NewWorkspace};
@@ -64,7 +64,7 @@ impl Store {
         let row = sqlx::query_as!(
             ProjectRow,
             r#"INSERT INTO projects (workspace_id, name) VALUES ($1, $2)
-               RETURNING id, workspace_id, name"#,
+               RETURNING id, workspace_id, name, repo_url"#,
             workspace_id,
             name,
         )
@@ -80,13 +80,38 @@ impl Store {
     pub async fn list_projects(&self, workspace_id: i64) -> Result<Vec<ProjectRow>, StoreError> {
         let rows = sqlx::query_as!(
             ProjectRow,
-            r#"SELECT id, workspace_id, name FROM projects
+            r#"SELECT id, workspace_id, name, repo_url FROM projects
                WHERE workspace_id = $1 ORDER BY id"#,
             workspace_id
         )
         .fetch_all(&self.pool)
         .await?;
         Ok(rows)
+    }
+
+    /// Bind (or with `None` unbind) the project's git repository.
+    pub async fn set_project_repo(
+        &self,
+        id: i64,
+        repo_url: Option<&str>,
+    ) -> Result<ProjectRow, StoreError> {
+        sqlx::query_as!(
+            ProjectRow,
+            r#"UPDATE projects SET repo_url = $2 WHERE id = $1
+               RETURNING id, workspace_id, name, repo_url"#,
+            id,
+            repo_url,
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NoSuchProject)
+    }
+
+    pub async fn project_repo(&self, id: i64) -> Result<Option<String>, StoreError> {
+        let repo = sqlx::query_scalar!(r#"SELECT repo_url FROM projects WHERE id = $1"#, id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(repo.flatten())
     }
 
     pub async fn delete_project(&self, id: i64) -> Result<(), StoreError> {
@@ -123,6 +148,21 @@ impl ProjectRepo for PgTask {
 
     async fn create(&self, p: NewProject) -> Result<ProjectRow, StoreError> {
         self.store().create_project(p.workspace_id, &p.name).await
+    }
+
+    async fn set_repo(&self, id: i64, repo: Option<RepoUrl>) -> Result<ProjectRow, StoreError> {
+        self.store()
+            .set_project_repo(id, repo.as_ref().map(RepoUrl::as_str))
+            .await
+    }
+
+    async fn repo(&self, id: i64) -> Result<Option<RepoUrl>, StoreError> {
+        // only validated URLs are stored; anything else counts as unbound
+        Ok(self
+            .store()
+            .project_repo(id)
+            .await?
+            .and_then(|u| RepoUrl::parse(&u).ok()))
     }
 
     async fn remove(&self, id: i64) -> Result<(), StoreError> {

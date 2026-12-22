@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ShieldAlert } from "lucide-react";
 import type { ApprovalDecision, PendingCall } from "../lib.js";
 
@@ -13,16 +13,29 @@ export default function ApprovalPrompt({
   on_answer: (decision: ApprovalDecision, rule?: string) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
+  // `busy` only disables the buttons on the next render; this stops a second
+  // click that arrives before it
+  const sent = useRef(false);
   const [error, setError] = useState("");
   const always = call.suggested_rule && call.agent ? call.suggested_rule : null;
 
+  // the run may stop again on another call: its buttons must work
+  useEffect(() => {
+    sent.current = false;
+    setBusy(false);
+    setError("");
+  }, [call.tool, call.subject]);
+
   async function answer(decision: ApprovalDecision, rule?: string) {
+    if (sent.current) return;
+    sent.current = true;
     setBusy(true);
     setError("");
     try {
       await on_answer(decision, rule);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      sent.current = false;
       setBusy(false);
     }
   }

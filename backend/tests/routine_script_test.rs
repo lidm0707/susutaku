@@ -62,7 +62,13 @@ async fn script_routine_is_stored_and_fails_without_a_sandbox() {
 
     // Script kind with no sandbox manager wired: a failed run is recorded.
     store
-        .update_routine(id, &RoutineDraft { kind: RoutineKind::Script, ..changed })
+        .update_routine(
+            id,
+            &RoutineDraft {
+                kind: RoutineKind::Script,
+                ..changed
+            },
+        )
         .await
         .expect("back to script");
     let row = store.get_routine(id).await.expect("get").expect("row");
@@ -73,6 +79,7 @@ async fn script_routine_is_stored_and_fails_without_a_sandbox() {
             .expect("run");
     assert_eq!(run.status, RoutineRunStatus::Failed);
     assert_eq!(run.output, NOTE_NO_SANDBOX);
+    let stored = stored.expect("a finished run is recorded");
     assert!(!stored.ok);
     assert_eq!(stored.output, NOTE_NO_SANDBOX);
 
@@ -91,7 +98,10 @@ async fn scripts_run_in_the_podman_sandbox() {
     let store = Arc::new(Store::connect(Store::default_url()).await.expect("connect"));
     let app = app(Arc::clone(&store));
     let wt = backend::app::card_run::WorkTree::new(manager_rs::manager::Manager::new());
-    let runners = RoutineRunners { wt: Some(&wt), ..Default::default() };
+    let runners = RoutineRunners {
+        wt: Some(&wt),
+        ..Default::default()
+    };
     let cases = [
         (ScriptLang::Rust, SCRIPT, true, RUST_STDOUT),
         (ScriptLang::Rust, FAILING_SCRIPT, false, "before exit"),
@@ -113,6 +123,7 @@ async fn scripts_run_in_the_podman_sandbox() {
         let (run, stored) = routine_run::run_routine_manual(&app, &store, runners, &row, None)
             .await
             .expect("run");
+        let stored = stored.expect("a finished run is recorded");
         store.remove_routine(id).await.expect("cleanup");
         assert_eq!(stored.ok, ok, "{script}: {}", run.output);
         assert!(run.output.contains(expect), "{script}: {}", run.output);

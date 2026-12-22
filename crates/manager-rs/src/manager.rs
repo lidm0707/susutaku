@@ -5,9 +5,9 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use core_agent::podman::{
     NetworkPolicyChoice, Sandbox, SandboxLimits, cached_tag, ensure_image, resolve_image,
@@ -187,8 +187,7 @@ impl Manager {
         }
         // Heavy setup (sandbox create, image pull) runs WITHOUT the agents
         // write lock held; a snapshot() must never wait on it.
-        let work_tree = PathBuf::from(AGENTS_ROOT).join(sanitize(&key));
-        reclaim_stale(&work_tree);
+        let work_tree = next_work_tree(&key);
         // An explicit image (card pin) wins; otherwise the agent's cached
         // image when one exists (installs from a previous task), else the
         // default image. Every run commits back into the cache tag.
@@ -271,6 +270,12 @@ impl Manager {
             *last = Some(output.clone());
         }
         Ok(output)
+    }
+
+    /// Host path of the folder the slot's commands run in (`/workspace`).
+    /// The slot's `work_tree` also holds sandbox bookkeeping around it.
+    pub fn workspace(&self, agent: &str) -> Result<PathBuf, String> {
+        Ok(self.slot(agent)?.sandbox.root())
     }
 
     /// Replaces the env vars handed to every later command of the slot.
@@ -400,9 +405,23 @@ fn chat_task(chat: &str) -> String {
     format!("{CHAT_TASK_PREFIX}{}", sanitize(chat))
 }
 
-/// Host work tree of the slot with this key (`work/agents/<key>`).
+/// Host work tree of the newest slot with this key: `work/agents/<key>`, or
+/// its latest `<key>~N` still on disk (see [`next_work_tree`]).
 pub fn slot_work_tree(key: &str) -> PathBuf {
-    PathBuf::from(AGENTS_ROOT).join(sanitize(key))
+    let root = Path::new(AGENTS_ROOT);
+    let name = sanitize(key);
+    let prefix = format!("{name}{GENERATION_SEP}");
+    fs::read_dir(root)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let generation: u64 = file.to_str()?.strip_prefix(&prefix)?.parse().ok()?;
+            Some((generation, entry.path()))
+        })
+        .max_by_key(|(generation, _)| *generation)
+        .map_or_else(|| root.join(name), |(_, path)| path)
 }
 
 /// Key of the slot `agent` uses in `chat` (see [`Manager::spawn_chat`]).
@@ -433,6 +452,44 @@ fn is_empty_dir(path: &Path) -> bool {
     fs::read_dir(path)
         .map(|mut entries| entries.next().is_none())
         .unwrap_or(true)
+}
+
+/// Separates a slot's folder name from its generation; `sanitize` never
+/// yields it, so it cannot clash with another agent's folder.
+const GENERATION_SEP: char = '~';
+
+/// Folder for a new slot of `key`: `<key>`, then `<key>~1`, `<key>~2`, … for
+/// every later slot of the same key in this process. A podman machine keeps
+/// serving a folder that was just deleted when one with the same name comes
+/// back, so a run started right after another (an approved call resuming)
+/// would work in a dead folder. The first slot clears what an earlier
+/// process left.
+fn next_work_tree(key: &str) -> PathBuf {
+    static USED: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    let name = sanitize(key);
+    let generation = USED
+        .get_or_init(Mutex::default)
+        .lock()
+        .map(|mut used| {
+            let next = used.entry(name.clone()).or_insert(0);
+            let current = *next;
+            *next += 1;
+            current
+        })
+        .unwrap_or_default();
+    let root = Path::new(AGENTS_ROOT);
+    if generation > 0 {
+        return root.join(format!("{name}{GENERATION_SEP}{generation}"));
+    }
+    let prefix = format!("{name}{GENERATION_SEP}");
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            reclaim_stale(&entry.path());
+        }
+    }
+    let work_tree = root.join(name);
+    reclaim_stale(&work_tree);
+    work_tree
 }
 
 /// Removes a leftover work tree from a crashed run or backend restart.

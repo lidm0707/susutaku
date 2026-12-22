@@ -17,12 +17,6 @@ pub struct AgentSandbox {
 }
 
 impl AgentSandbox {
-    /// Normalize + join a workspace-relative path, rejecting escapes.
-    fn work_tree_path(&self, path: &str) -> Result<PathBuf, String> {
-        let rel = workspace_rel_path(path)?;
-        Ok(self.inner.root().join(rel))
-    }
-
     /// Restore a saved sandbox, or create a fresh one on first boot (a new
     /// instance never has saved state — e.g. a freshly started container).
     pub fn restore() -> Result<Self, String> {
@@ -134,11 +128,9 @@ impl Runner for AgentSandbox {
     }
 
     fn write_file(&self, path: &str, content: &str) -> Result<(), String> {
-        let target = self.work_tree_path(path)?;
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(&target, content).map_err(|e| e.to_string())
+        let rel = workspace_rel_path(path)?;
+        core_agent::podman::write_inside(&self.inner.root(), &rel, content)
+            .map_err(|e| e.to_string())
     }
 
     fn workspace_root(&self) -> std::path::PathBuf {

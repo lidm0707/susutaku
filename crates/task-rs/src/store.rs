@@ -36,6 +36,12 @@ pub enum StoreError {
     NoSuchAgentOutput,
     #[error("no such routine")]
     NoSuchRoutine,
+    #[error("no such approval request")]
+    NoSuchApproval,
+    #[error("this approval request is no longer waiting")]
+    ApprovalNotPending,
+    #[error("the routine is waiting for an approval")]
+    RoutineWaitingApproval,
     #[error("no such chat thread")]
     NoSuchChatThread,
     #[error("bad spec: {0}")]

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE approval_requests SET status = $2, answered_at = now()\n               WHERE source = $1 AND status = $3\n                 AND created_at < now() - make_interval(hours => $4)\n               RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1c9635dca0ac051336225d345dd38995a23ea12475921ee23a481663cd5a1318"
+}

@@ -356,3 +356,42 @@ fn card_parks_the_pending_call_in_its_run_record() {
     assert!(pending_approval(&done).is_none());
     assert!(approved_calls(&done).is_empty());
 }
+
+#[test]
+fn a_card_has_one_run_at_a_time() {
+    use backend::app::card_run::{RunClaim, cancel_run};
+    const CLAIMED: i64 = -4201;
+    let claim = RunClaim::take(CLAIMED).expect("free card");
+    assert!(RunClaim::take(CLAIMED).is_none(), "second start refused");
+    assert!(cancel_run(CLAIMED), "a claimed run can be stopped");
+    drop(claim);
+    assert!(
+        RunClaim::take(CLAIMED).is_some(),
+        "free again after the run"
+    );
+}
+
+#[test]
+fn a_run_ends_on_an_event_that_says_how() {
+    use backend::app::card_run::{RunStatus, end_event};
+    assert_eq!(end_event(&RunStatus::Ok), "done");
+    assert_eq!(end_event(&RunStatus::Failed), "failed");
+    assert_eq!(end_event(&RunStatus::NeedsApproval), "waiting");
+}
+
+#[test]
+fn a_parked_follow_up_keeps_its_message_for_the_resume() {
+    use backend::app::card_run::{FOLLOW_UP_HEADING, last_message, with_message};
+    let parked = card_with_state(
+        r#"{"run":{"agent":"dev","status":"needs_approval","output":"w","finished_at":"x","message":"add tests"}}"#,
+    );
+    let message = last_message(&parked).unwrap();
+    let task = with_message("build it", &message);
+    assert_eq!(task, format!("build it\n\n{FOLLOW_UP_HEADING}add tests"));
+    assert!(with_message("", "hi").starts_with(FOLLOW_UP_HEADING));
+
+    // records written before follow-ups existed have no message
+    let old =
+        card_with_state(r#"{"run":{"agent":"dev","status":"ok","output":"x","finished_at":"x"}}"#);
+    assert!(last_message(&old).is_none());
+}

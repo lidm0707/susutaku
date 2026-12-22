@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, workspace_id, name FROM projects\n               WHERE workspace_id = $1 ORDER BY id",
+  "query": "UPDATE projects SET repo_url = $2 WHERE id = $1\n               RETURNING id, workspace_id, name, repo_url",
   "describe": {
     "columns": [
       {
@@ -17,18 +17,25 @@
         "ordinal": 2,
         "name": "name",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "repo_url",
+        "type_info": "Text"
       }
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "ce595d2dedeb7f7bd57a7fe54104c6eb371af18088bcd10c6fecb98e54861567"
+  "hash": "a0770238024825bb455dd3095aeedebae51ef3a2d98c6e234f4a710b3726fc01"
 }

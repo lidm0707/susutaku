@@ -3,16 +3,18 @@
 
 pub mod agent_cfg;
 pub mod agent_env;
-pub mod github;
 pub mod agent_session;
 pub mod agent_token;
+pub mod approval;
 pub mod artifact;
 pub mod attachment;
 pub mod board;
 pub mod card;
 pub mod chat;
+pub mod github;
 pub mod notification;
 pub mod permission;
+pub mod repo_url;
 pub mod resource;
 pub mod routine;
 pub mod skill;
@@ -21,21 +23,27 @@ pub mod user;
 pub mod wallet;
 pub mod workspace;
 
-pub use agent_session::{
-    AgentSessionFilter, AgentSessionNew, AgentSessionRow, SessionCounts, SessionStatus,
-    last_cmd_summary,
-};
 pub use agent_cfg::{AgentConfigRow, AgentConfigUpdate, CtxPolicy, ThinkLevel};
 pub use agent_env::{
     AgentEnv, AgentEnvError, AgentEnvInput, AgentEnvVar, ENV_EMPTY_JSON, ENV_MAX_VARS,
     ENV_SECRET_MASK, validate_env_name,
 };
-pub use github::{
-    DEVICE_GRANT_TYPE, DevicePoll, GITHUB_SCOPES, GitEnv, GithubIdentity, SLOW_DOWN_STEP_SECS,
+pub use agent_session::{
+    AgentSessionFilter, AgentSessionNew, AgentSessionRow, SessionCounts, SessionStatus,
+    last_cmd_summary,
 };
 pub use agent_token::{
     ActiveAgentRun, AgentRunTokenRow, IssuedAgentToken, NewAgentRunToken, TOKEN_BYTES,
     TOKEN_PREFIX, TOKEN_TTL_SECS,
+};
+pub use approval::{
+    APPROVAL_LIST_DEFAULT, APPROVAL_LIST_MAX, APPROVAL_TTL_HOURS, ApprovalCall, ApprovalNew,
+    ApprovalRow, ApprovalSource, ApprovalStatus,
+};
+pub use artifact::{
+    ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN,
+    ARTIFACT_VIDEO_MAX_BYTES, ArtifactDisplay, ArtifactFilter, ArtifactMedia, ArtifactNew,
+    ArtifactRow, ArtifactSource,
 };
 pub use attachment::AttachmentLinkRow;
 pub use board::{Board, BoardError, Column};
@@ -50,6 +58,9 @@ pub use chat::{
     ChatMessageRow, ChatThreadRow, HISTORY_CUT_MARK, HISTORY_HEADER, HISTORY_MAX_CHARS,
     HISTORY_MSG_MAX_CHARS, ROLE_ASSISTANT, ROLE_USER, history_block,
 };
+pub use github::{
+    DEVICE_GRANT_TYPE, DevicePoll, GITHUB_SCOPES, GitEnv, GithubIdentity, SLOW_DOWN_STEP_SECS,
+};
 pub use notification::{
     NOTIFICATION_LIST_DEFAULT, NOTIFICATION_LIST_MAX, NOTIFICATION_SUMMARY_MAX_CHARS,
     NotificationKind, NotificationNew, NotificationRow, NotificationStatus,
@@ -58,17 +69,15 @@ pub use permission::{
     Decision, PermTool, PermissionMode, Permissions, PermissionsDoc, Request as PermRequest, Rule,
     Verdict,
 };
-pub use artifact::{
-    ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN, ARTIFACT_VIDEO_MAX_BYTES,
-    ArtifactDisplay, ArtifactFilter, ArtifactMedia, ArtifactNew, ArtifactRow, ArtifactSource,
-};
+pub use repo_url::RepoUrl;
 pub use resource::{ResourceRow, UpsertResource};
 pub use routine::{
-    DISCORD_CONTENT_MAX_CHARS, DISCORD_MENTION_MAX_CHARS, DiscordMention, ROUTINE_TRIGGER_CRON, ROUTINE_TRIGGER_REPLY,
-    ROUTINE_SCRIPT_MAX_BYTES, ROUTINE_SUMMARY_CHARS, ROUTINE_TRIGGER_MANUAL, RoutineDraft, RoutineId, RoutineKind,
-    RoutineRow, RoutineRunRow, SCRIPT_HEREDOC_END, SCRIPT_RUST_BIN, SCRIPT_RUST_EDITION, ScriptLang, validate_routine_script,
-    extract_html, parse_discord_mentions, routine_finish_message, routine_summary,
-    text_without_html,
+    DISCORD_CONTENT_MAX_CHARS, DISCORD_MENTION_MAX_CHARS, DiscordMention, ROUTINE_SCRIPT_MAX_BYTES,
+    ROUTINE_SUMMARY_CHARS, ROUTINE_TRIGGER_CRON, ROUTINE_TRIGGER_MANUAL, ROUTINE_TRIGGER_REPLY,
+    ROUTINE_TRIGGER_RESUME, RoutineDraft, RoutineId, RoutineKind, RoutineRow, RoutineRunRow,
+    SCRIPT_HEREDOC_END, SCRIPT_RUST_BIN, SCRIPT_RUST_EDITION, ScriptLang, extract_html,
+    parse_discord_mentions, routine_finish_message, routine_summary, text_without_html,
+    validate_routine_script,
 };
 pub use skill::{NewSkill, SkillRow};
 pub use store::{

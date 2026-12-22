@@ -146,7 +146,12 @@ export default function Routines() {
     setRunningId(r.id);
     try {
       const res = await run_routine(r.id);
-      toast(`routine ${r.name}: ${res.ok ? "ran" : "failed"} — ${res.summary.slice(0, 80)}`, res.ok ? "success" : "error");
+      toast(
+        res.parked
+          ? `routine ${r.name}: waiting for your approval — it continues once you allow it (approvals page)`
+          : `routine ${r.name}: ${res.ok ? "ran" : "failed"} — ${res.summary.slice(0, 80)}`,
+        res.parked ? "info" : res.ok ? "success" : "error",
+      );
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err));
     } finally {

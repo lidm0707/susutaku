@@ -31,6 +31,14 @@ const TASK_TRIGGER = "do task:";
 const TASK_AGENT_PARAM = "default";
 const TASK_OK_PREFIX = "TASK-OK:";
 
+// Approval flow: a routine whose instruction says "park-me:" asks for a
+// FETCH (the default policy only asks about it), so the run parks on an
+// approval. Once the owner allows it the prompt carries the tool result.
+const PARK_TRIGGER = "park-me:";
+const PARK_REPLY = "TOOL: FETCH https://example.com/park";
+const PARK_OK_PREFIX = "PARKED-OK:";
+const PARK_ALLOWED_MARKER = "the owner ALLOWED";
+
 function lastMatch(re, s) {
   const m = [...s.matchAll(new RegExp(re, "g"))].pop();
   return m || null;
@@ -79,6 +87,13 @@ const MCP_OK_PREFIX = "MCP-OK:";
 const HTTP_OK = 200;
 
 function replyFor(prompt) {
+  // Approval flow first: its replies must win over the generic tool reply.
+  if (prompt.toLowerCase().includes(PARK_TRIGGER)) {
+    if (prompt.includes(PARK_ALLOWED_MARKER) && prompt.includes(TOOL_RESULT_MARKER)) {
+      return `${PARK_OK_PREFIX} the allowed fetch ran after approval.`;
+    }
+    return PARK_REPLY;
+  }
   if (prompt.includes(MCP_OFFER_MARKER) && prompt.toLowerCase().includes(MCP_TRIGGER)) {
     if (!prompt.includes(TOOL_RESULT_MARKER)) return MCP_REPLY;
     const after = prompt.split(TOOL_RESULT_MARKER).pop() || "";

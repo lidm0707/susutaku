@@ -6,6 +6,7 @@ import InboxDetail from "./InboxDetail.js";
 import {
   answer_approval,
   answer_card_approval,
+  answer_request,
   connect_events,
   fetch_inbox,
   fetch_notifications,
@@ -132,10 +133,12 @@ export default function ApprovalsInbox({
   open,
   on_close,
   inbox,
+  navigate,
 }: {
   open: boolean;
   on_close: () => void;
   inbox: Inbox;
+  navigate: (to: string) => void;
 }) {
   const { items, notes, unread, refresh } = inbox;
   const [selected_id, set_selected_id] = useState<number | null>(null);
@@ -165,17 +168,23 @@ export default function ApprovalsInbox({
         ) : (
           <ul className="inbox-list">
             {items.map((it) => (
-              <li key={it.kind === "chat" ? it.id : `card-${it.card_id}`} className="inbox-item">
+              <li key={`${it.kind}-${it.id || it.card_id || it.request_id}`} className="inbox-item">
                 <p className="inbox-source">
-                  {it.kind === "chat" ? <MessageSquareText size={13} /> : <KanbanSquare size={13} />}
-                  {it.kind === "chat" ? it.title : `task #${it.card_id} · ${it.title}`}
+                  {it.kind === "chat" ? <MessageSquareText size={13} /> : it.kind === "routine" ? <CalendarClock size={13} /> : <KanbanSquare size={13} />}
+                  {it.kind === "chat"
+                    ? it.title
+                    : it.kind === "routine"
+                      ? `routine · ${it.title}`
+                      : `task #${it.card_id} · ${it.title}`}
                 </p>
                 <ApprovalPrompt
                   call={it.call}
                   on_answer={async (decision, rule) => {
                     if (it.kind === "chat") await answer_approval(it.id, decision, rule);
+                    else if (it.kind === "routine" && it.request_id != null) await answer_request(it.request_id, decision, rule);
                     else if (it.card_id != null) await answer_card_approval(it.card_id, decision, rule);
-                    if (it.kind === "card" && decision !== "deny") toast(`task #${it.card_id}: approved — run resumed`, "success");
+                    if (it.kind === "card" && decision !== "deny") toast(`task #${it.card_id}: approved — the agent continues`, "success");
+                    if (it.kind === "routine" && decision !== "deny") toast(`routine ${it.title}: approved — the run continues`, "success");
                     await refresh();
                   }}
                 />
@@ -183,6 +192,9 @@ export default function ApprovalsInbox({
             ))}
           </ul>
         )}
+        <button type="button" className="inbox-read-all" onClick={() => { on_close(); navigate("/approvals"); }}>
+          all rounds →
+        </button>
       </section>
       <section aria-labelledby="inbox-finished-h">
         <header className="inbox-h-row">

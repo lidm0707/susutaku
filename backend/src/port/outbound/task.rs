@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use mockall::automock;
 use task_rs::resource::UpsertResource;
 use task_rs::{
-    AgentConfigRow, AgentState, CardRow, CommentRow, ProjectRow, ResourceRow, RunRecordNew,
-    RunRecordRow, SkillRow, StoreError, WorkspaceRow,
+    AgentConfigRow, AgentState, CardRow, CommentRow, ProjectRow, RepoUrl, ResourceRow,
+    RunRecordNew, RunRecordRow, SkillRow, StoreError, WorkspaceRow,
 };
 
 use crate::domain::{AgentConfigDraft, CardMove, CardPatch, NewCard, NewProject, NewWorkspace};
@@ -24,6 +24,8 @@ pub trait WorkspaceRepo: Send + Sync {
 pub trait ProjectRepo: Send + Sync {
     async fn list(&self, workspace_id: i64) -> Result<Vec<ProjectRow>, StoreError>;
     async fn create(&self, p: NewProject) -> Result<ProjectRow, StoreError>;
+    async fn set_repo(&self, id: i64, repo: Option<RepoUrl>) -> Result<ProjectRow, StoreError>;
+    async fn repo(&self, id: i64) -> Result<Option<RepoUrl>, StoreError>;
     async fn remove(&self, id: i64) -> Result<(), StoreError>;
 }
 

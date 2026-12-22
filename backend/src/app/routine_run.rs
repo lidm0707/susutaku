@@ -7,17 +7,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use task_rs::{
-    ROUTINE_TRIGGER_MANUAL, ROUTINE_TRIGGER_REPLY, RoutineKind, RoutineRow, RoutineRunRow,
-    StoreError,
+    APPROVAL_TTL_HOURS, ROUTINE_TRIGGER_MANUAL, ROUTINE_TRIGGER_REPLY, ROUTINE_TRIGGER_RESUME,
+    RoutineKind, RoutineRow, RoutineRunRow, StoreError,
 };
 
-use task_rs::{Decision, Permissions};
+use task_rs::{ApprovalCall, ApprovalNew, ApprovalRow, Decision, Permissions};
 
 use crate::domain::valueobject::{MemName, MemScope};
 use crate::domain::{
-    PermissionGate, Prompt, TOOL_RESULT_HEADER, TOOL_WEB_INSTRUCTION, ToolCall, ToolKind, ToolSet,
+    PendingCall, PermissionGate, Prompt, TOOL_RESULT_HEADER, TOOL_WEB_INSTRUCTION, ToolCall,
+    ToolKind, ToolSet,
 };
 use crate::infra::mem_notes::{MemNotes, OWN_MEM_DIR};
 use crate::infra::postgres::Store;
@@ -117,7 +119,30 @@ const SCRIPT_FAILED_HEAD: &str = "\n\n--- this routine's script FAILED; its outp
 pub enum RoutineRunStatus {
     Ok,
     Failed,
+    /// The run stopped on a call only the owner can allow; it continues once
+    /// the request is answered.
+    NeedsApproval,
 }
+
+/// A run parked on an approval request.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+pub struct Parked {
+    pub request_id: i64,
+    #[schema(value_type = Object)]
+    pub call: PendingCall,
+}
+
+/// What opens the transcript of a resumed run.
+const RESUME_NOTE: &str = "the owner ALLOWED this exact call — make it again now, unchanged, and it will run. Any other call that needs approval stops the run again.";
+/// Failure note of a parked run whose request was denied.
+pub const NOTE_PARKED_DENIED: &str =
+    "approval denied: the owner denied the call this run waited on";
+/// Failure note of a parked run nobody answered in time.
+pub const NOTE_PARKED_TIMEOUT: &str =
+    "approval timed out: nobody allowed the call this run waited on";
+/// Failure note of a parked run that cannot continue (routine or resume text gone).
+pub const NOTE_PARKED_LOST: &str =
+    "approval lost: the run this request belonged to cannot be continued";
 
 /// A reply sent from a run's HTML page: the routine runs again with its
 /// previous output and what the user submitted.
@@ -135,6 +160,9 @@ const REPLY_TAIL: &str = "\n\nContinue from the reply.";
 pub struct RoutineRun {
     pub status: RoutineRunStatus,
     pub output: String,
+    /// Set when the run is parked on an approval request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<Parked>,
 }
 
 /// Web tools a routine run may call (search + fetch).
@@ -258,6 +286,37 @@ pub fn earlier_runs_block(runs: &[RoutineRunRow]) -> String {
     out
 }
 
+/// The call a resumed run may make once without asking.
+#[derive(Debug)]
+pub struct ApprovedCall {
+    pub call: PendingCall,
+    used: AtomicBool,
+}
+
+impl ApprovedCall {
+    pub fn new(call: PendingCall) -> Self {
+        Self {
+            call,
+            used: AtomicBool::new(false),
+        }
+    }
+
+    /// Take the grant for `call` if it is still unused and matches.
+    fn take(&self, call: &ToolCall) -> bool {
+        let (tool, subject) = PermissionGate::request(call);
+        self.call.tool == tool.as_str()
+            && self.call.subject == subject
+            && !self.used.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// Where a parked run is recorded: the routine it belongs to.
+#[derive(Debug, Clone, Copy)]
+pub struct Park<'a> {
+    pub routine_id: i64,
+    pub agent: &'a str,
+}
+
 /// What the tool loop of one run works with.
 #[derive(Clone, Copy)]
 pub struct RunTools<'a> {
@@ -268,6 +327,11 @@ pub struct RunTools<'a> {
     pub folder: Option<&'a Path>,
     /// Board reads (`BOARD_LIST`, `ROUTINE_SHOW`).
     pub store: Option<&'a Store>,
+    /// Set for a real routine run: a call that asks parks the run instead of
+    /// being skipped. None (tests, text-only loops) keeps the old behaviour.
+    pub park: Option<Park<'a>>,
+    /// The one call a resumed run may make without asking.
+    pub approved: Option<&'a ApprovedCall>,
 }
 
 /// The routine context block that opens every routine prompt.
@@ -290,6 +354,8 @@ pub fn routine_context(facts: &RunFacts<'_>) -> String {
 
 /// Execute one routine run and store its record. Owner-driven: the API gate
 /// keeps this behind the owner role; the scheduler passes the same path.
+/// A run that parks on an approval stores no run record yet (it has not
+/// ended) and makes the scheduler leave the routine alone until answered.
 pub async fn run_routine(
     app: &TaskApp,
     store: &crate::infra::postgres::Store,
@@ -298,9 +364,27 @@ pub async fn run_routine(
     trigger: &'static str,
     reply: Option<&RoutineReply>,
 ) -> Result<RoutineRun, StoreError> {
+    if store.routine_waiting_approval(routine.id).await?.is_some() {
+        return Err(StoreError::RoutineWaitingApproval);
+    }
     let outcome = execute(app, runners, routine, trigger, reply).await;
+    if outcome.status == RoutineRunStatus::NeedsApproval {
+        crate::app::events::publish(crate::app::events::EventKind::Notification);
+        return Ok(outcome);
+    }
+    finish_run(store, routine, trigger, &outcome).await?;
+    Ok(outcome)
+}
+
+/// Record a run that really ended: run row, inbox alert, Discord.
+async fn finish_run(
+    store: &crate::infra::postgres::Store,
+    routine: &RoutineRow,
+    trigger: &str,
+    outcome: &RoutineRun,
+) -> Result<(), StoreError> {
     let ok = outcome.status == RoutineRunStatus::Ok;
-    let summary = summarize(&outcome);
+    let summary = summarize(outcome);
     store
         .record_routine_run(routine.id, trigger, ok, &outcome.output)
         .await?;
@@ -314,7 +398,7 @@ pub async fn run_routine(
     }
     discord_alert(routine, ok, trigger, &outcome.output);
     crate::app::events::publish(crate::app::events::EventKind::Notification);
-    Ok(outcome)
+    Ok(())
 }
 
 /// The Discord webhook this routine posts to, when it opted in and one is set.
@@ -352,18 +436,95 @@ pub async fn run_routine_manual(
     runners: RoutineRunners<'_>,
     routine: &RoutineRow,
     reply: Option<&RoutineReply>,
-) -> Result<(RoutineRun, RoutineRunRow), StoreError> {
+) -> Result<(RoutineRun, Option<RoutineRunRow>), StoreError> {
     let trigger = if reply.is_some() {
         ROUTINE_TRIGGER_REPLY
     } else {
         ROUTINE_TRIGGER_MANUAL
     };
     let run = run_routine(app, store, runners, routine, trigger, reply).await?;
+    if run.status == RoutineRunStatus::NeedsApproval {
+        return Ok((run, None));
+    }
     let row = store
         .latest_routine_run(routine.id)
         .await?
         .ok_or(StoreError::NoSuchRoutine)?;
-    Ok((run, row))
+    Ok((run, Some(row)))
+}
+
+/// Continue the routine run parked on `request`: the allowed call runs once,
+/// the model continues from the saved transcript. The run record is written
+/// when the continued run ends (or parks again on a new request).
+pub async fn resume_routine(
+    app: &TaskApp,
+    store: &crate::infra::postgres::Store,
+    runners: RoutineRunners<'_>,
+    request: &ApprovalRow,
+) -> Result<RoutineRun, StoreError> {
+    let Some(routine_id) = request.routine_id else {
+        return Err(StoreError::NoSuchApproval);
+    };
+    let Some(routine) = store.get_routine(routine_id).await? else {
+        return Err(StoreError::NoSuchRoutine);
+    };
+    let Some(base) = request.resume.as_deref() else {
+        return close_parked(store, request, NOTE_PARKED_LOST)
+            .await
+            .map(|()| fail(NOTE_PARKED_LOST));
+    };
+    let outcome = match continue_run(app, runners, &routine, request, base).await {
+        Some(run) => run,
+        // The approval stands; only the engine to continue with is missing.
+        None => fail(NOTE_NO_ENGINE),
+    };
+    if outcome.status == RoutineRunStatus::NeedsApproval {
+        crate::app::events::publish(crate::app::events::EventKind::Notification);
+        return Ok(outcome);
+    }
+    finish_run(store, &routine, ROUTINE_TRIGGER_RESUME, &outcome).await?;
+    Ok(outcome)
+}
+
+/// Close a parked run whose request ended without an allow.
+async fn close_parked(
+    store: &crate::infra::postgres::Store,
+    request: &ApprovalRow,
+    note: &str,
+) -> Result<(), StoreError> {
+    let routine = match request.routine_id {
+        Some(id) => store.get_routine(id).await?,
+        None => None,
+    };
+    let Some(routine) = routine else {
+        return Ok(());
+    };
+    finish_run(store, &routine, ROUTINE_TRIGGER_RESUME, &fail(note)).await
+}
+
+/// Deny the call a routine run waits on: the run is recorded as failed.
+pub async fn deny_routine_approval(
+    store: &crate::infra::postgres::Store,
+    request: &ApprovalRow,
+) -> Result<(), StoreError> {
+    close_parked(store, request, NOTE_PARKED_DENIED).await
+}
+
+/// Close every routine request nobody answered within
+/// [`APPROVAL_TTL_HOURS`]; each parked run is recorded as failed.
+pub async fn expire_routine_approvals(store: &crate::infra::postgres::Store) -> usize {
+    let Ok(ids) = store.expire_approvals(APPROVAL_TTL_HOURS).await else {
+        return 0;
+    };
+    for id in &ids {
+        let request = store.approval(*id).await.ok().flatten();
+        if let Some(request) = request
+            && let Err(e) = close_parked(store, &request, NOTE_PARKED_TIMEOUT).await
+        {
+            tracing::warn!("approval {id}: expired run not recorded: {e}");
+        }
+    }
+    ids.len()
 }
 
 async fn execute(
@@ -418,9 +579,68 @@ async fn run_script(wt: Option<&WorkTree>, routine: &RoutineRow) -> RoutineRun {
         Ok(output) => RoutineRun {
             status: RoutineRunStatus::Ok,
             output,
+            parked: None,
         },
         Err(e) => fail(&e),
     }
+}
+
+/// Everything a run needs before the first model call: the engine, the
+/// policy, the folder and the offered tools, plus the agent's config.
+struct Prepared {
+    target: Arc<dyn Inference>,
+    tools: ToolSet,
+    policy: Permissions,
+    folder: PathBuf,
+    has_folder: bool,
+    offered: WebOffer,
+    cfg: Option<task_rs::AgentConfigRow>,
+}
+
+/// Resolve the agent behind `routine` and what it may use in this run.
+async fn prepare(
+    app: &TaskApp,
+    runners: RoutineRunners<'_>,
+    routine: &RoutineRow,
+) -> Option<Prepared> {
+    let engine = runners.engine?;
+    // A named agent contributes its persona/prompt/output-format, its tool
+    // list and its permission policy; the routine's instruction is the task
+    // text. The agent's configured model
+    // routes through `engines` first (cloud models), else the shared engine.
+    // No agent on the routine → the saved default agent, if any.
+    let cfg = match crate::infra::settings::default_agent::or_default(Some(&routine.agent)) {
+        None => None,
+        Some(name) => app.agents.by_name(&name).await.ok().flatten(),
+    };
+    // Same fallbacks as chat: a stale tool list must not mute the agent, and
+    // an agentless run gets the default policy (read-only tools run).
+    let (tools, policy) = match &cfg {
+        Some(cfg) => (
+            ToolSet::from_names(&cfg.allowed_tools).unwrap_or_else(|_| ToolSet::all()),
+            cfg.permissions(),
+        ),
+        None => (ToolSet::all(), Permissions::default()),
+    };
+    let folder = routine_folder(routine.id);
+    let has_folder = std::fs::create_dir_all(&folder).is_ok();
+    let offered =
+        offered_web(runners.web, &tools, &policy).with_local(has_folder, true, &tools, &policy);
+    let model = cfg.as_ref().map(|c| c.model.trim()).unwrap_or("");
+    let target = runners
+        .engines
+        .and_then(|e| e.engine_for(model))
+        .filter(|_| !model.is_empty())
+        .unwrap_or_else(|| Arc::clone(engine));
+    Some(Prepared {
+        target,
+        tools,
+        policy,
+        folder,
+        has_folder,
+        offered,
+        cfg,
+    })
 }
 
 /// One question to the agent: which routine, why it runs, a page reply.
@@ -445,31 +665,18 @@ async fn ask_agent(
         trigger,
         reply,
     } = ask;
-    let Some(engine) = runners.engine else {
+    let Some(p) = prepare(app, runners, routine).await else {
         return fail(NOTE_NO_ENGINE);
     };
-    // A named agent contributes its persona/prompt/output-format, its tool
-    // list and its permission policy; the routine's instruction is the task
-    // text. The agent's configured model
-    // routes through `engines` first (cloud models), else the shared engine.
-    // No agent on the routine → the saved default agent, if any.
-    let cfg = match crate::infra::settings::default_agent::or_default(Some(&routine.agent)) {
-        None => None,
-        Some(name) => app.agents.by_name(&name).await.ok().flatten(),
-    };
-    // Same fallbacks as chat: a stale tool list must not mute the agent, and
-    // an agentless run gets the default policy (read-only tools run).
-    let (tools, policy) = match &cfg {
-        Some(cfg) => (
-            ToolSet::from_names(&cfg.allowed_tools).unwrap_or_else(|_| ToolSet::all()),
-            cfg.permissions(),
-        ),
-        None => (ToolSet::all(), Permissions::default()),
-    };
-    let folder = routine_folder(routine.id);
-    let has_folder = std::fs::create_dir_all(&folder).is_ok();
-    let offered =
-        offered_web(runners.web, &tools, &policy).with_local(has_folder, true, &tools, &policy);
+    let Prepared {
+        ref target,
+        tools,
+        policy: _,
+        ref folder,
+        has_folder,
+        offered,
+        ref cfg,
+    } = p;
     let now = super::card_run::now_iso();
     let mut prompt = routine_context(&RunFacts {
         name: &routine.name,
@@ -497,13 +704,13 @@ async fn ask_agent(
         .unwrap_or_default();
     prompt.push_str(&earlier_runs_block(&earlier));
     if has_folder {
-        prompt.push_str(&folder_block(&folder_files(&folder)));
+        prompt.push_str(&folder_block(&folder_files(folder)));
     }
     prompt.push_str(&routine.instruction);
     if let Some(s) = script {
         prompt.push_str(match s.status {
             RoutineRunStatus::Ok => SCRIPT_OUTPUT_HEAD,
-            RoutineRunStatus::Failed => SCRIPT_FAILED_HEAD,
+            _ => SCRIPT_FAILED_HEAD,
         });
         prompt.push_str(&s.output);
     }
@@ -514,20 +721,69 @@ async fn ask_agent(
         prompt.push_str(&r.text);
         prompt.push_str(REPLY_TAIL);
     }
-    let model = cfg.as_ref().map(|c| c.model.trim()).unwrap_or("");
-    let routed = runners
-        .engines
-        .and_then(|e| e.engine_for(model))
-        .filter(|_| !model.is_empty());
-    let target = routed.as_ref().unwrap_or(engine);
-    let tools = RunTools {
-        web: runners.web,
-        offer: offered,
-        policy: &policy,
-        folder: has_folder.then_some(folder.as_path()),
-        store: Some(app.store.as_ref()),
+    let park = Park {
+        routine_id: routine.id,
+        agent: agent_name(cfg, routine),
     };
-    run_loop(target, &tools, prompt).await
+    let run_tools = run_tools(app, runners, &p, Some(park), None);
+    run_loop(target, &run_tools, prompt).await
+}
+
+/// The agent a run is attributed to: the named one, else the routine's own
+/// (possibly empty) agent field.
+fn agent_name<'a>(cfg: &'a Option<task_rs::AgentConfigRow>, routine: &'a RoutineRow) -> &'a str {
+    cfg.as_ref()
+        .map_or(routine.agent.as_str(), |c| c.name.as_str())
+}
+
+/// The tools of one run over a prepared setup.
+fn run_tools<'a>(
+    app: &'a TaskApp,
+    runners: RoutineRunners<'a>,
+    p: &'a Prepared,
+    park: Option<Park<'a>>,
+    approved: Option<&'a ApprovedCall>,
+) -> RunTools<'a> {
+    RunTools {
+        web: runners.web,
+        offer: p.offered,
+        policy: &p.policy,
+        folder: p.has_folder.then_some(p.folder.as_path()),
+        store: Some(app.store.as_ref()),
+        park,
+        approved,
+    }
+}
+
+/// Continue a parked run from `base`: the allowed call may run once, then
+/// the loop goes on as usual. None when the run cannot be set up (no engine).
+async fn continue_run(
+    app: &TaskApp,
+    runners: RoutineRunners<'_>,
+    routine: &RoutineRow,
+    request: &ApprovalRow,
+    base: &str,
+) -> Option<RoutineRun> {
+    let p = prepare(app, runners, routine).await?;
+    let approved = ApprovedCall::new(pending_call(request));
+    let park = Park {
+        routine_id: routine.id,
+        agent: agent_name(&p.cfg, routine),
+    };
+    let tools = run_tools(app, runners, &p, Some(park), Some(&approved));
+    Some(run_loop(&p.target, &tools, base.to_owned()).await)
+}
+
+/// The saved call of a request, as the model is told about it.
+pub fn pending_call(request: &ApprovalRow) -> PendingCall {
+    PendingCall {
+        tool: request.tool.clone(),
+        subject: request.subject.clone(),
+        reason: request.reason.clone(),
+        why: request.why.clone(),
+        suggested_rule: request.suggested_rule.clone(),
+        agent: request.agent.clone(),
+    }
 }
 
 /// The tools one run may call: the agent's tool list minus what its policy
@@ -672,6 +928,8 @@ pub async fn run_with_tools(
         policy,
         folder: None,
         store: None,
+        park: None,
+        approved: None,
     };
     run_loop(engine, &tools, prompt).await
 }
@@ -709,9 +967,17 @@ pub async fn run_loop(
             Step::Malformed => NOTE_TOOL_MALFORMED.to_owned(),
             Step::CutCall => NOTE_CALL_CUT.to_owned(),
             Step::Call(call) => {
+                // A parked run stores what came before the call, so the next
+                // run opens on the transcript the model already saw.
+                let before = format!("{prompt}{transcript}");
                 transcript.push_str(CALLED_HEAD);
                 transcript.push_str(&call_line(&call));
-                run_call(tools, call, &mut written).await
+                match run_call(tools, call.clone(), &mut written).await {
+                    Outcome::Note(note) => note,
+                    Outcome::Ask(verdict) => {
+                        return park(tools, &before, &call, &verdict).await;
+                    }
+                }
             }
         };
         transcript.push_str(TOOL_RESULT_HEADER);
@@ -800,15 +1066,81 @@ fn call_line(call: &ToolCall) -> String {
     format!("{} {subject}", tool.as_str())
 }
 
+/// How one call ended for the model.
+enum Outcome {
+    /// The text the model reads back (result, error, or why it was not run).
+    Note(String),
+    /// The policy asked and a human can be asked: park the run.
+    Ask(task_rs::Verdict),
+}
+
+/// Park the run on `call`: store the request with the transcript so far, and
+/// tell the model-visible transcript how it will continue.
+async fn park(
+    tools: &RunTools<'_>,
+    before: &str,
+    call: &ToolCall,
+    verdict: &task_rs::Verdict,
+) -> RoutineRun {
+    let (Some(park), Some(store)) = (tools.park, tools.store) else {
+        return fail(&PermissionGate::note(verdict));
+    };
+    let pending = PermissionGate::pending(call, verdict, Some(park.agent));
+    let borrowed = ApprovalCall {
+        tool: &pending.tool,
+        subject: &pending.subject,
+        why: &pending.why,
+        reason: &pending.reason,
+        suggested_rule: pending.suggested_rule.as_deref(),
+    };
+    // The resumed run opens on the same transcript plus the allowance.
+    let resume = format!(
+        "{before}{CALLED_HEAD}{}{TOOL_RESULT_HEADER}{RESUME_NOTE}\n",
+        call_line(call)
+    );
+    let new = ApprovalNew::routine(park.routine_id, Some(park.agent), &borrowed);
+    let request_id = match store.add_approval(&new, Some(&resume)).await {
+        Ok(id) => id,
+        Err(e) => {
+            tracing::warn!(
+                "routine {}: approval request not stored: {e}",
+                park.routine_id
+            );
+            return fail(&PermissionGate::note(verdict));
+        }
+    };
+    RoutineRun {
+        status: RoutineRunStatus::NeedsApproval,
+        output: format!("waiting for approval: {} {}", pending.tool, pending.subject),
+        parked: Some(Parked {
+            request_id,
+            call: pending,
+        }),
+    }
+}
+
 /// Run one offered call through the gate; the returned text is what the
 /// model reads back (result, tool error, or why it was not run). A file
 /// that was written is added to `written`.
-async fn run_call(tools: &RunTools<'_>, call: ToolCall, written: &mut Vec<String>) -> String {
-    // Unattended: nobody can answer an "ask", so only an allow runs.
-    let verdict = PermissionGate::check(tools.policy, &call, true);
-    if verdict.decision != Decision::Allow {
-        return PermissionGate::note(&verdict);
+async fn run_call(tools: &RunTools<'_>, call: ToolCall, written: &mut Vec<String>) -> Outcome {
+    // The one call the owner allowed on a resumed run runs unasked.
+    let granted = tools.approved.is_some_and(|a| a.take(&call));
+    // Unattended: nobody can answer an "ask", so only an allow runs —
+    // unless a park is configured, then the run stops for the owner.
+    if !granted {
+        let verdict = PermissionGate::check(tools.policy, &call, true);
+        if verdict.decision == Decision::Ask && tools.park.is_some() && tools.store.is_some() {
+            return Outcome::Ask(verdict);
+        }
+        if verdict.decision != Decision::Allow {
+            return Outcome::Note(PermissionGate::note(&verdict));
+        }
     }
+    Outcome::Note(run_allowed(tools, call, written).await)
+}
+
+/// The call itself, already allowed.
+async fn run_allowed(tools: &RunTools<'_>, call: ToolCall, written: &mut Vec<String>) -> String {
     let result = match (call, tools.web) {
         (ToolCall::Mcp { server, tool, args }, _) => {
             super::chat::mcp_call_blocking(server, tool, args).await
@@ -923,6 +1255,7 @@ fn done(output: String) -> RoutineRun {
     RoutineRun {
         status: RoutineRunStatus::Ok,
         output,
+        parked: None,
     }
 }
 
@@ -930,6 +1263,7 @@ fn fail(note: &str) -> RoutineRun {
     RoutineRun {
         status: RoutineRunStatus::Failed,
         output: note.to_owned(),
+        parked: None,
     }
 }
 

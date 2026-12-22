@@ -31,5 +31,11 @@ async fn leftover_slot_is_replaced_by_a_fresh_one() {
         "fresh slot must not carry the old run's files: {listing:?}"
     );
 
+    // The returned folder is the one commands run in: a file written there
+    // from the host is visible to the agent's shell.
+    std::fs::write(tree.join("from-host.txt"), "x").unwrap();
+    let listing = wt.run(&slot, "ls", false).await.unwrap();
+    assert!(listing.contains("from-host.txt"), "{listing:?}");
+
     wt.finish(&slot).await.unwrap();
 }

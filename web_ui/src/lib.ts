@@ -110,6 +110,8 @@ export interface Workspace {
 export interface Project {
   id: number;
   name: string;
+  /// Bound git repository; card runs start with it cloned.
+  repo_url?: string | null;
 }
 
 export interface Card {
@@ -330,9 +332,14 @@ export interface BoardEvent {
 const WS_RECONNECT_MS = 5000;
 
 /// Subscribe to backend board events over websocket. Returns an unsubscribe
-/// function; reconnects automatically until unsubscribed.
-export function connect_events(on_event: (e: BoardEvent) => void): () => void {
+/// function; reconnects automatically until unsubscribed. `on_reconnect` runs
+/// when a dropped connection is back: events in between were lost.
+export function connect_events(
+  on_event: (e: BoardEvent) => void,
+  on_reconnect?: () => void,
+): () => void {
   let ws: WebSocket | null = null;
+  let dropped = false;
   let closed = false;
   let retry: number | null = null;
   const connect = () => {
@@ -348,7 +355,12 @@ export function connect_events(on_event: (e: BoardEvent) => void): () => void {
         // ignore malformed frames
       }
     };
+    ws.onopen = () => {
+      if (dropped) on_reconnect?.();
+      dropped = false;
+    };
     ws.onclose = () => {
+      dropped = true;
       if (!closed) retry = window.setTimeout(connect, WS_RECONNECT_MS);
     };
   };
@@ -763,12 +775,16 @@ export async function list_approvals(): Promise<{ id: string; call: PendingCall 
   return rows.map(({ id, ...call }) => ({ id, call }));
 }
 
-/// One thing waiting on the user: a live chat call or a parked card run.
+/// One thing waiting on the user: a live chat call, a parked card run or a
+/// parked routine run.
 export interface InboxItem {
-  kind: "chat" | "card";
-  /// chat approval id ("" for cards)
+  kind: "chat" | "card" | "routine";
+  /// chat approval id ("" for cards and routines)
   id: string;
   card_id: number | null;
+  routine_id: number | null;
+  /// The stored request a routine item answers (`kind === "routine"`).
+  request_id: number | null;
   title: string;
   call: PendingCall;
 }
@@ -776,6 +792,66 @@ export interface InboxItem {
 /// Everything waiting on the user (editor+). Silent: polled by the dock.
 export async function fetch_inbox(): Promise<InboxItem[]> {
   return (await api("/api/approvals/inbox", {}, true)).json();
+}
+
+export type ApprovalStatus = "pending" | "allowed" | "denied" | "timed_out";
+export type ApprovalSource = "chat" | "card" | "routine";
+
+/// One approval round as the Approvals page lists it.
+export interface ApprovalRequest {
+  /// Stored request id (0 for a live chat call).
+  id: number;
+  /// The live chat approval id; null for cards and routines.
+  chat_id: string | null;
+  source: ApprovalSource;
+  card_id: number | null;
+  routine_id: number | null;
+  /// Card title or routine name.
+  title: string;
+  call: PendingCall;
+  status: ApprovalStatus;
+  created_at: string;
+  answered_at: string | null;
+}
+
+export interface ApprovalRequestsQuery {
+  status?: ApprovalStatus;
+  source?: ApprovalSource;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ApprovalRequestsPage {
+  requests: ApprovalRequest[];
+  total: number;
+  /// Waiting right now, every source.
+  waiting: number;
+  limit: number;
+  offset: number;
+}
+
+/// Approval rounds, newest first.
+export async function fetch_approval_requests(
+  q: ApprovalRequestsQuery = {},
+): Promise<ApprovalRequestsPage> {
+  const qs = new URLSearchParams();
+  if (q.status) qs.set("status", q.status);
+  if (q.source) qs.set("source", q.source);
+  if (q.limit != null) qs.set("limit", String(q.limit));
+  if (q.offset) qs.set("offset", String(q.offset));
+  const suffix = qs.toString() ? `?${qs}` : "";
+  const res = await api(`/api/approvals/requests${suffix}`, {}, true);
+  if (!res.ok) return { requests: [], total: 0, waiting: 0, limit: 0, offset: 0 };
+  return res.json();
+}
+
+/// Answer a stored approval round (a card or routine run).
+export async function answer_request(
+  id: number,
+  decision: ApprovalDecision,
+  rule?: string,
+): Promise<void> {
+  await post_approval(`/api/approvals/requests/${id}`, decision, rule);
 }
 
 /// A finished card run or routine run, kept in the inbox until read.
@@ -836,6 +912,16 @@ export async function check_permissions(
 /// Answer a live chat approval (the waiting turn resumes).
 export function answer_approval(id: string, decision: ApprovalDecision, rule?: string): Promise<void> {
   return post_approval(`/api/approvals/${encodeURIComponent(id)}`, decision, rule);
+}
+
+/// Start a new run of the card with a message as its task; answers as soon
+/// as the run started. A question the last run waited on is dropped.
+export async function send_card_message(id: number, text: string): Promise<void> {
+  await api(`/api/tasks/${id}/message`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text }),
+  });
 }
 
 /// Answer the call a card run is parked on (allow resumes the run).
@@ -1164,6 +1250,16 @@ export async function create_project(workspace_id: number, name: string): Promis
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name }),
   });
+}
+
+/// `null` unbinds; accepts an https URL or GitHub `owner/name`.
+export async function set_project_repo(id: number, repo_url: string | null): Promise<Project> {
+  const res = await api(`/api/projects/${id}/repo`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ repo_url }),
+  });
+  return res.json();
 }
 
 export async function fetch_tasks(project_id: number | null): Promise<Card[]> {
@@ -1511,6 +1607,9 @@ export interface RoutineRun {
   summary: string;
   /// The run's full reply (empty on runs recorded before it was kept).
   output: string;
+  /// The run stopped on a call that needs the owner's approval (no run row
+  /// yet); it is in the approvals list.
+  parked?: boolean;
 }
 
 export async function fetch_routines(): Promise<Routine[]> {

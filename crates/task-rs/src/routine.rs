@@ -7,6 +7,8 @@ pub const ROUTINE_TRIGGER_MANUAL: &str = "manual";
 pub const ROUTINE_TRIGGER_CRON: &str = "cron";
 /// A run started by a reply from the run's HTML page (inbox / routine view).
 pub const ROUTINE_TRIGGER_REPLY: &str = "reply";
+/// A run continued after the owner allowed the call it waited on.
+pub const ROUTINE_TRIGGER_RESUME: &str = "resume";
 
 /// Who may see/handle routines: the owner role only (API enforces).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,11 +223,20 @@ pub fn extract_html(output: &str) -> Option<String> {
 pub fn text_without_html(output: &str) -> String {
     let lower = output.to_ascii_lowercase();
     let Some(start) = lower.find(HTML_FENCE) else {
-        return if extract_html(output).is_some() { String::new() } else { output.trim().to_owned() };
+        return if extract_html(output).is_some() {
+            String::new()
+        } else {
+            output.trim().to_owned()
+        };
     };
     let after = &output[start + HTML_FENCE.len()..];
-    let rest = after.find(FENCE).map(|e| &after[e + FENCE.len()..]).unwrap_or("");
-    format!("{}\n{}", output[..start].trim(), rest.trim()).trim().to_owned()
+    let rest = after
+        .find(FENCE)
+        .map(|e| &after[e + FENCE.len()..])
+        .unwrap_or("");
+    format!("{}\n{}", output[..start].trim(), rest.trim())
+        .trim()
+        .to_owned()
 }
 
 /// Length of a routine run's stored preview, in characters.
@@ -314,9 +325,7 @@ impl DiscordMention {
         let snowflake = |s: &str| -> Option<String> {
             (!s.is_empty() && s.chars().all(|c| c.is_ascii_digit())).then(|| s.to_owned())
         };
-        let inner = token
-            .strip_prefix("<@")
-            .and_then(|t| t.strip_suffix('>'));
+        let inner = token.strip_prefix("<@").and_then(|t| t.strip_suffix('>'));
         let parsed = match (token, inner) {
             ("@everyone", _) => Some(Self::Everyone),
             ("@here", _) => Some(Self::Here),

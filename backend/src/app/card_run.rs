@@ -2,8 +2,8 @@
 //! output format) is prepended to the card's title/description and submitted
 //! to the model; the run ledger is merged into the card's agent state.
 //!
-//! Sandbox mode: when the card has an agent, a pinned sandbox image and a
-//! [`WorkTree`] is wired in, the run executes in a real manager task slot
+//! Sandbox mode: when a [`WorkTree`] is wired in and the card pins a sandbox
+//! image OR its agent may use the shell, the run executes in a real manager task slot
 //! (the model runs shell commands and writes files via toolcalls); the
 //! terminal output lands on the card as a comment.
 
@@ -15,11 +15,12 @@ use crate::domain::CancelFlag;
 
 use manager_rs::manager::{Manager, TaskOutcome};
 use task_rs::store::{CardRow, RunRecordNew, StoreError};
-use task_rs::{AgentConfigRow, Decision, Permissions, SkillRow, TaskStatus};
+use task_rs::{AgentConfigRow, Decision, PermTool, Permissions, RepoUrl, SkillRow, TaskStatus};
 
-use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::domain::valueobject::rate_limit::RATE_LIMIT_WAIT_BUDGET_SECS;
+use crate::domain::valueobject::tool_set::ToolKind;
 use crate::domain::valueobject::{MemName, MemScope, RateLimit};
+use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::infra::mem_notes::MemNotes;
 use crate::infra::workspace_seed;
 use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
@@ -54,7 +55,8 @@ pub const CARD_ROUNDS_TOTAL: usize = CARD_TOOL_ROUNDS * CARD_LEGS_MAX;
 /// Asked at the end of each leg. The answer stays at the top of the
 /// transcript for the rest of the run, so pruned tool outputs cost nothing.
 pub const CHECKPOINT_PROMPT: &str = "\n\nCHECKPOINT: you have worked for a while and older steps are about to leave your context. Reply with NO tool line — only a short progress note for yourself: (1) what is DONE (file paths, branch names, URLs, ids), (2) what is LEFT, (3) the exact NEXT step. Include everything from the earlier checkpoint that still matters; it is replaced by this one. The full log stays in /context.md.";
-pub const CHECKPOINT_LABEL: &str = "PROGRESS CHECKPOINT (your own note from earlier in this run; continue from its NEXT step)";
+pub const CHECKPOINT_LABEL: &str =
+    "PROGRESS CHECKPOINT (your own note from earlier in this run; continue from its NEXT step)";
 pub const CHECKPOINT_MAX_CHARS: usize = 3000;
 pub const CHECKPOINT_EVENT: &str = "checkpoint: ";
 /// The same call with the same result this many times in a row: the model
@@ -64,7 +66,8 @@ pub const REPEAT_WARN: usize = 3;
 pub const REPEAT_MAX: usize = 6;
 pub const REPEAT_LABEL: &str = "system";
 pub const REPEAT_NOTE: &str = "you ran this exact call several times in a row with the same result. Repeating it changes nothing: do a DIFFERENT step, or if the task is done reply with the final summary (no tool line).";
-pub const NOTE_STUCK: &str = "\n\nrun ended: the agent kept repeating the same call with the same result";
+pub const NOTE_STUCK: &str =
+    "\n\nrun ended: the agent kept repeating the same call with the same result";
 
 /// What the work loop does before a round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -156,9 +159,61 @@ pub const SLOT_KEY_SEP: char = manager_rs::manager::TASK_KEY_SEP;
 pub const NOTE_SPAWN_ERR: &str = "work tree spawn failed: ";
 pub const NOTE_WRITE_ERR: &str = "file write failed: ";
 pub const NOTE_JOIN: &str = "manager task panicked";
-pub const DENIED_NOTE: &str =
-    "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block, or the memory block";
+pub const DENIED_NOTE: &str = "tool denied in a card run: use SHELL, AGENT_RUN or the coding write_file block, or the memory block";
 pub const TOOL_HINT: &str = "You are working alone in a sandboxed work tree. Do the task with real commands and files, one tool call per reply. Every tool line MUST start with exactly 'TOOL: ' — a line that only says 'SHELL ...' is NOT a tool call and ends the run:\n- TOOL: SHELL <cmd> - run a shell command in the work tree\n- TOOL: AGENT_RUN <cmd> - run a shell command in the work tree (alias)\n- coding block: <invoke name=\"coding\"><parameter name=\"path\">rel/path</parameter><parameter name=\"code\">file content</parameter></invoke>\nKeep working until the task is really finished and checked — you have plenty of steps and nobody is there to answer questions, so never stop to ask or to report partial progress. When done, reply with a final text summary (no tool line); it is posted to the card together with the terminal output.\n";
+/// Prepended to the clone so a private repository fails at once instead of
+/// waiting for a password nobody types.
+const CLONE_CMD: &str = "GIT_TERMINAL_PROMPT=0 git clone --filter=blob:none";
+const GIT_DIR: &str = ".git";
+pub const NOTE_CLONE_ERR: &str = "the project's repository could not be cloned: ";
+pub const NOTE_CLONE_OFFLINE: &str = "the project has a repository but this agent has no internet — open the card and press \"turn on git\" under git access, then run again";
+const CLONED_EVENT: &str = "repository cloned: ";
+
+/// Prompt line for a run that starts with the project's repository.
+pub fn repo_hint(repo: &RepoUrl) -> String {
+    let (url, dir) = (repo.as_str(), repo.dir());
+    format!(
+        "REPOSITORY: this project works on {url}. It is ALREADY cloned in `{dir}/` — do not clone it again. The task is about this repository unless it says otherwise: start with `cd {dir} && git status`, read its AGENTS.md / README, and put file paths under `{dir}/` in coding blocks.\n"
+    )
+}
+
+/// Env var that signs git and gh in to GitHub (docs/github-agent.md).
+pub const GITHUB_TOKEN_VAR: &str = "GH_TOKEN";
+pub const GIT_LOCAL_HINT: &str = "GIT: `git` works on files in the work tree, but clone/fetch/push cannot work without internet. If the task needs a remote repository, say in your summary that this agent needs the `Network` permission (card → git access).\n";
+pub const GIT_READ_HINT: &str = "GIT: `git` and `gh` are installed. When the task is about a repository, clone it FIRST (`git clone https://github.com/<owner>/<repo>.git`) and work inside it — never write from memory what the repository should contain. No GitHub account is connected, so only public repositories can be read and nothing can be pushed; say so in your summary when the task needs a push. Every command starts in the work tree root: use `cd <repo> && <cmd>`.\n";
+pub const GIT_FULL_HINT: &str = "GIT: `git` and `gh` are installed and signed in to GitHub. When the task is about a repository: (1) clone it FIRST (`git clone https://github.com/<owner>/<repo>.git`; `gh repo list` finds it when the task gives only a name), (2) read its AGENTS.md / README and create a branch, (3) edit, build and test, (4) commit, `git push -u origin <branch>` and open a pull request with `gh pr create`. The work tree is DELETED when the run ends: work that is not pushed is lost. Never push to the default branch and never force-push unless the task says so. Every command starts in the work tree root: use `cd <repo> && <cmd>`. Keep commit messages on one line without `;`, `|` or `&`; for longer text write a file and use `git commit -F <file>` / `gh pr create --body-file <file>`. Name the branch and the pull request URL in your summary.\n";
+
+/// What an agent can do with git in this run, from its network rule and its
+/// env vars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GitAccess {
+    /// No internet: local git only.
+    Local,
+    /// Internet but no GitHub account: public repositories, read-only.
+    Read,
+    /// Internet and a GitHub token: clone, push, pull requests.
+    Full,
+}
+
+impl GitAccess {
+    pub fn of(cfg: &AgentConfigRow, network: bool) -> Self {
+        let signed_in = cfg.env().names().contains(&GITHUB_TOKEN_VAR);
+        match (network, signed_in) {
+            (false, _) => Self::Local,
+            (true, false) => Self::Read,
+            (true, true) => Self::Full,
+        }
+    }
+
+    pub const fn hint(self) -> &'static str {
+        match self {
+            Self::Local => GIT_LOCAL_HINT,
+            Self::Read => GIT_READ_HINT,
+            Self::Full => GIT_FULL_HINT,
+        }
+    }
+}
+
 /// Appended to the work prompt so the model never burns rounds on downloads
 /// that cannot work (or knows they can).
 pub const NETWORK_OFF: &str = "NETWORK: this sandbox has NO internet access (the agent's permission rules do not allow `Network`). Do not try to download packages or fetch URLs; work with what is in the work tree.\n";
@@ -177,8 +232,6 @@ pub const TRANSCRIPT_BUDGET_TOKENS: usize = latenspace::kat_tool_call::PRUNER_DE
 pub const NOTE_ROUNDS_OUT: &str = "\n\nrun ended: out of tool rounds before the agent finished";
 /// Card agent_state key: calls a human approved once for the next run.
 pub const APPROVED_CALLS_KEY: &str = "approved_calls";
-/// `RunRecord.pending_approval` in the stored run ledger.
-pub const PENDING_APPROVAL_FIELD: &str = "pending_approval";
 pub const NOTE_WAITING_APPROVAL: &str = "waiting for approval: ";
 pub const NOTE_APPROVAL_DENIED: &str = "approval denied: ";
 
@@ -190,7 +243,17 @@ pub const RUN_EVENT_TOOL: &str = "tool";
 pub const RUN_EVENT_OUT: &str = "out";
 pub const RUN_EVENT_RETRY: &str = "retry";
 pub const RUN_EVENT_NOTE: &str = "note";
-pub const RUN_EVENT_FINAL: &str = "final";
+/// How a run ended, one kind each so a history shows the right state. Rows
+/// written before these existed say `final` for every ending.
+pub const RUN_EVENT_DONE: &str = "done";
+pub const RUN_EVENT_FAILED: &str = "failed";
+pub const RUN_EVENT_WAITING: &str = "waiting";
+/// What a person did to start the next run: wrote a message / allowed a call.
+pub const RUN_EVENT_ASK: &str = "ask";
+pub const RUN_EVENT_ALLOWED: &str = "allowed";
+/// Longest follow-up message (chars).
+pub const MESSAGE_MAX_CHARS: usize = 8000;
+pub const FOLLOW_UP_HEADING: &str = "NEW MESSAGE from the person — do this now; the request above is what the card was about before. Your work tree is fresh: files of earlier runs that were not pushed or saved elsewhere are gone, so redo them if this needs them.\n";
 
 /// Retry-with-context: a fresh run primed with the prior run's event stream.
 pub const CONTEXT_HEADING: &str = "PREVIOUS ATTEMPT CONTEXT: a prior run of this card produced the events below (its final failure included). Use them as context and continue or complete the task.\n";
@@ -238,7 +301,7 @@ pub const MALFORMED_LABEL: &str = "malformed";
 /// reply. Small models often need a second nudge before they emit a tool
 /// line, and each extra nudge is cheaper than a wasted failed run.
 pub const REMINDERS_MAX: usize = 2;
-pub const WORK_REMINDER: &str = "Your reply contained no tool call and no code, so nothing was done. You MUST reply with a line starting exactly `TOOL: ` (e.g. `TOOL: SHELL <cmd>`), or a coding block, to act on the work tree. Plain explanations are NOT accepted before the work is done.";
+pub const WORK_REMINDER: &str = "Your reply contained no tool call and no code, so nothing was done. You MUST reply with a line starting exactly `TOOL: ` (e.g. `TOOL: SHELL <cmd>`), or a coding block, to act on the work tree. Plain explanations are NOT accepted before the work is done. Only when the task is finished, or needs nothing but a written answer, repeat your full final answer.";
 pub const PATH_ESCAPE: &str = "path escape rejected: ";
 /// MEMORY in a card run: share keeps the note for the project, own keeps it
 /// in this card's work tree, which is deleted when the run ends.
@@ -255,6 +318,8 @@ impl WorkTree {
         Self { manager }
     }
 
+    /// Starts the slot; returns the folder its commands run in, so files
+    /// written there are the ones the agent's shell (and git) sees.
     pub async fn spawn_task(
         &self,
         agent: &str,
@@ -274,7 +339,8 @@ impl WorkTree {
                 let _ = m.finish(&slot);
             }
             // The manager composes the slot key as agent#task itself.
-            m.spawn_task(&agent, &task, image.as_deref())
+            m.spawn_task(&agent, &task, image.as_deref())?;
+            m.workspace(&slot)
         })
         .await
         .map_err(|_| NOTE_JOIN.to_owned())?
@@ -316,12 +382,15 @@ pub struct SandboxRun {
     pub slot: String,
     pub agent: String,
     pub task: String,
+    /// Card-pinned image; `None` = the agent's own image (its cache, else the
+    /// default sandbox image, which ships git, gh, cargo and a browser).
     pub image: Option<String>,
     /// Outbound internet for the run's commands (policy `Network` rule).
     pub network: bool,
 }
 
-enum RunMode {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunMode {
     Text,
     Work(SandboxRun),
 }
@@ -353,15 +422,18 @@ pub fn run_place(card_image: Option<&str>, agent_env: &task_rs::AgentEnv) -> Run
     }
 }
 
-/// Sandbox mode iff a work tree is wired, the card has an agent and
-/// [`run_place`] says sandbox; otherwise text inference.
-fn select_mode(wt: Option<&WorkTree>, card: &CardRow, agent_env: &task_rs::AgentEnv) -> RunMode {
-    let (Some(_), Some(agent), RunPlace::Sandbox { image }) = (
-        wt,
-        card.agent_name.as_deref(),
-        run_place(card.image.as_deref(), agent_env),
-    ) else {
+/// Sandbox mode when a work tree is wired and [`run_place`] says so, or the
+/// agent may use the shell: no image needs to be set for an agent to run
+/// commands and git. Text inference is left for agents without a shell.
+pub fn select_mode(has_work_tree: bool, card: &CardRow, cfg: Option<&AgentConfigRow>) -> RunMode {
+    let (true, Some(agent)) = (has_work_tree, card.agent_name.as_deref()) else {
         return RunMode::Text;
+    };
+    let env = cfg.map(AgentConfigRow::env).unwrap_or_default();
+    let image = match run_place(card.image.as_deref(), &env) {
+        RunPlace::Sandbox { image } => image,
+        RunPlace::Text if cfg.is_some_and(may_use_shell) => None,
+        RunPlace::Text => return RunMode::Text,
     };
     RunMode::Work(SandboxRun {
         slot: slot_key(agent, card.id),
@@ -371,6 +443,12 @@ fn select_mode(wt: Option<&WorkTree>, card: &CardRow, agent_env: &task_rs::Agent
         // decided from the agent's policy once it is loaded
         network: false,
     })
+}
+
+/// The agent's tool list has the shell and its policy does not rule it out.
+fn may_use_shell(cfg: &AgentConfigRow) -> bool {
+    ToolSet::from_names(&cfg.allowed_tools).is_ok_and(|t| t.allows(ToolKind::Shell))
+        && cfg.permissions().offers(PermTool::Shell)
 }
 
 /// Manager slot key: one container per (agent, card).
@@ -398,6 +476,10 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub pending_approval: Option<PendingCall>,
+    /// The follow-up message this run worked on; a resumed or retried run
+    /// carries on with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 pub fn now_iso() -> String {
@@ -434,14 +516,14 @@ pub fn cancel_run(card_id: i64) -> bool {
 /// double-clicked approve, run pressed while a run is live) would spawn the
 /// same sandbox slot, tearing the live run's work tree down under it.
 /// Dropping the claim (run end, error, panic unwind) frees the card.
-struct RunClaim {
+pub struct RunClaim {
     card_id: i64,
     cancel: CancelFlag,
 }
 
 impl RunClaim {
     /// `None` when the card already has a run in flight.
-    fn take(card_id: i64) -> Option<Self> {
+    pub fn take(card_id: i64) -> Option<Self> {
         let registry = cancel_registry();
         let mut runs = registry.write().ok()?;
         if runs.contains_key(&card_id) {
@@ -461,12 +543,13 @@ impl Drop for RunClaim {
     }
 }
 
-/// True while the card has a run in flight.
-pub fn run_live(card_id: i64) -> bool {
-    cancel_registry()
-        .read()
-        .map(|r| r.contains_key(&card_id))
-        .unwrap_or(false)
+/// What a run starts with besides the card itself.
+#[derive(Debug, Default, Clone)]
+pub struct RunInput {
+    /// Earlier events of the card (see [`prior_context`]).
+    pub context: Option<String>,
+    /// A follow-up message: the task of this run.
+    pub message: Option<String>,
 }
 
 /// Per-run controls threaded through execution: the cancel flag and the
@@ -495,17 +578,36 @@ pub async fn run_card_detached(
     wt: Option<Arc<WorkTree>>,
     context: Option<String>,
 ) -> Result<RunRecord, StoreError> {
+    let claim = RunClaim::take(card_id).ok_or(StoreError::RunInProgress)?;
+    let input = RunInput {
+        context,
+        message: None,
+    };
+    run_claimed_detached(store, engine, engines, claim, trigger, wt, input).await
+}
+
+/// [`run_card_detached`] for a caller that already holds the card's claim.
+pub async fn run_claimed_detached(
+    store: Arc<crate::infra::postgres::Store>,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Option<Arc<dyn ModelEngines>>,
+    claim: RunClaim,
+    trigger: &'static str,
+    wt: Option<Arc<WorkTree>>,
+    input: RunInput,
+) -> Result<RunRecord, StoreError> {
+    let card_id = claim.card_id;
     let task_store = store.clone();
     let joined = tokio::spawn(async move {
         let app = super::task::build(task_store);
-        run_card(
+        run_claimed(
             &app,
             engine,
             engines.as_deref(),
-            card_id,
+            claim,
             trigger,
             wt.as_deref(),
-            context.as_deref(),
+            input,
         )
         .await
     })
@@ -550,7 +652,26 @@ pub async fn run_card(
     wt: Option<&WorkTree>,
     context: Option<&str>,
 ) -> Result<RunRecord, StoreError> {
-    let claim = RunClaim::take(card_id).ok_or(StoreError::RunInProgress)?;
+    let claim = RunClaim::take(card_id)
+        .ok_or(StoreError::RunInProgress)?;
+    let input = RunInput {
+        context: context.map(str::to_owned),
+        message: None,
+    };
+    run_claimed(app, engine, engines, claim, trigger, wt, input).await
+}
+
+/// [`run_card`] for a caller that already holds the card's claim.
+pub async fn run_claimed(
+    app: &TaskApp,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Option<&dyn ModelEngines>,
+    claim: RunClaim,
+    trigger: &'static str,
+    wt: Option<&WorkTree>,
+    input: RunInput,
+) -> Result<RunRecord, StoreError> {
+    let card_id = claim.card_id;
     let mut card = app
         .cards
         .get(card_id)
@@ -570,44 +691,72 @@ pub async fn run_card(
         log_event(app, card_id, RUN_EVENT_RUN, &agent).await;
     }
     move_to_column(app, card_id, &card.column_id, TaskStatus::InProgress).await?;
+    close_unanswered(app, card_id).await;
     let ctx = RunCtx {
         cancel: &claim.cancel,
-        context,
+        context: input.context.as_deref(),
     };
-    // the agent's env decides whether its card needs the sandbox (GitHub)
-    let agent_env = match agent.is_empty() {
-        true => task_rs::AgentEnv::default(),
-        false => match app.agents.by_name(&agent).await {
-            Ok(Some(cfg)) => cfg.env(),
-            _ => task_rs::AgentEnv::default(),
-        },
+    // Only this run's copy of the card: the message is part of the task, so
+    // it is never pruned from the prompt like old tool output is.
+    let mut asked = card.clone();
+    if let Some(message) = &input.message {
+        asked.description = with_message(&card.description, message);
+    }
+    let cfg = if agent.is_empty() {
+        None
+    } else {
+        app.agents.by_name(&agent).await.ok().flatten()
     };
-    let record = match select_mode(wt, &card, &agent_env) {
-        RunMode::Text => execute(app, engine.as_ref(), engines, &card, &ctx).await,
-        RunMode::Work(run) => {
-            execute_work(
-                app,
-                engine.as_ref(),
-                engines,
-                &card,
-                wt.expect("mode selected with work tree"),
-                run,
-                &ctx,
-            )
-            .await
+    let mut record = match (select_mode(wt.is_some(), &card, cfg.as_ref()), wt) {
+        (RunMode::Work(run), Some(wt)) => {
+            execute_work(app, engine.as_ref(), engines, &asked, wt, run, &ctx).await
         }
+        _ => execute(app, engine.as_ref(), engines, &asked, &ctx).await,
     };
-    let record = persist(app, card_id, &card, record, trigger).await?;
-    // held through persist: a new run never races this one's ledger write
-    drop(claim);
+    record.message = input.message;
+    let record = persist(
+        app,
+        card_id,
+        &card,
+        TaskStatus::InProgress.column(),
+        record,
+        trigger,
+    )
+    .await?;
     log_event(
         app,
         card_id,
-        RUN_EVENT_FINAL,
+        end_event(&record.status),
         &record.output.clone().unwrap_or_default(),
     )
     .await;
     Ok(record)
+}
+
+/// The event kind a run with this result ends on.
+pub fn end_event(status: &RunStatus) -> &'static str {
+    match status {
+        RunStatus::Ok => RUN_EVENT_DONE,
+        RunStatus::Failed => RUN_EVENT_FAILED,
+        RunStatus::NeedsApproval => RUN_EVENT_WAITING,
+    }
+}
+
+/// The card's description with a follow-up message after it.
+pub fn with_message(description: &str, message: &str) -> String {
+    let sep = if description.is_empty() { "" } else { TEXT_SEP };
+    format!("{description}{sep}{FOLLOW_UP_HEADING}{message}")
+}
+
+/// The follow-up message the card's last run worked on, if any.
+pub fn last_message(card: &CardRow) -> Option<String> {
+    let run: RunRecord = serde_json::from_value(card_state(card).get(RUN_KEY)?.clone()).ok()?;
+    run.message
+}
+
+/// Show in the card's history what a person did to start the next run.
+pub async fn log_person(app: &TaskApp, card_id: i64, kind: &'static str, text: &str) {
+    log_event(app, card_id, kind, text).await;
 }
 
 async fn execute(
@@ -646,6 +795,7 @@ fn fail(agent: &str, note: &str) -> RunRecord {
         output: Some(note.to_owned()),
         finished_at: now_iso(),
         pending_approval: None,
+        message: None,
     }
 }
 
@@ -671,6 +821,7 @@ async fn infer(
             output: Some(text),
             finished_at: now_iso(),
             pending_approval: None,
+            message: None,
         },
         Err(e) => fail(agent, &format!("{NOTE_INFER_ERR}{e}")),
     }
@@ -742,7 +893,12 @@ fn with_context(base: String, context: Option<&str>) -> String {
 /// slot (same agent + card), tail-capped — a fresh run picks up where the
 /// last one left off.
 pub async fn previous_session_context(app: &TaskApp, slot: &str) -> Option<String> {
-    let path = app.store.latest_session_context(slot).await.ok().flatten()?;
+    let path = app
+        .store
+        .latest_session_context(slot)
+        .await
+        .ok()
+        .flatten()?;
     let text = tokio::fs::read_to_string(&path).await.ok()?;
     let total = text.chars().count();
     let tail: String = text
@@ -757,7 +913,7 @@ pub async fn previous_session_context(app: &TaskApp, slot: &str) -> Option<Strin
 pub async fn prior_context(app: &TaskApp, card_id: i64) -> Option<String> {
     let rows = app
         .store
-        .list_run_events(card_id, 0, RETRY_CONTEXT_EVENTS)
+        .latest_run_events(card_id, RETRY_CONTEXT_EVENTS)
         .await
         .ok()?;
     let mut out = String::new();
@@ -781,7 +937,10 @@ pub fn env_hint(env: &task_rs::AgentEnv) -> String {
     if env.is_empty() {
         return String::new();
     }
-    format!("{ENV_HINT_PREFIX}{}{ENV_HINT_SUFFIX}", env.names().join(", "))
+    format!(
+        "{ENV_HINT_PREFIX}{}{ENV_HINT_SUFFIX}",
+        env.names().join(", ")
+    )
 }
 
 pub fn work_prompt(
@@ -791,6 +950,7 @@ pub fn work_prompt(
     skills: &[SkillRow],
     network: bool,
     memory: &str,
+    repo: Option<&RepoUrl>,
 ) -> String {
     let mut prompt = task_prompt(cfg, card, skills);
     prompt.push_str(TEXT_SEP);
@@ -802,6 +962,10 @@ pub fn work_prompt(
     prompt.push_str(memory);
     prompt.push_str(&mcp_offer(cfg));
     prompt.push_str(if network { NETWORK_ON } else { NETWORK_OFF });
+    prompt.push_str(GitAccess::of(cfg, network).hint());
+    if let Some(repo) = repo {
+        prompt.push_str(&repo_hint(repo));
+    }
     prompt.push_str(&env_hint(&cfg.env()));
     prompt.push_str(transcript);
     prompt
@@ -1008,10 +1172,13 @@ async fn move_to_column(
         .await
 }
 
+/// Store a finished run. `current` is the column the card sits in now —
+/// `card` itself was read before the run moved it to in-progress.
 async fn persist(
     app: &TaskApp,
     card_id: i64,
     card: &CardRow,
+    current: &str,
     record: RunRecord,
     trigger: &'static str,
 ) -> Result<RunRecord, StoreError> {
@@ -1056,10 +1223,55 @@ async fn persist(
         RunStatus::Failed => TaskStatus::Failed,
         RunStatus::NeedsApproval => TaskStatus::Review,
     };
-    move_to_column(app, card_id, &card.column_id, target).await?;
+    move_to_column(app, card_id, current, target).await?;
     notify_finished(app, card_id, card, &record).await;
+    record_approval(app, card_id, card, &record).await;
     crate::app::events::publish(crate::app::events::EventKind::Card);
     Ok(record)
+}
+
+/// A new run replaces one that was still waiting for an answer: its question
+/// is void, so it leaves the approvals list. Best effort.
+async fn close_unanswered(app: &TaskApp, card_id: i64) {
+    if let Ok(Some(row)) = app.store.card_waiting_approval(card_id).await {
+        let closed = task_rs::ApprovalStatus::TimedOut;
+        if let Err(e) = app.store.answer_approval(row.id, closed).await {
+            tracing::warn!("card {card_id}: old approval request not closed: {e}");
+        }
+    }
+}
+
+/// Keep a card run parked on approval in the approvals list (one row per
+/// park). Best effort: a failed write never fails the run.
+async fn record_approval(app: &TaskApp, card_id: i64, card: &CardRow, record: &RunRecord) {
+    let Some(call) = record
+        .status
+        .eq(&RunStatus::NeedsApproval)
+        .then_some(record.pending_approval.as_ref())
+        .flatten()
+    else {
+        return;
+    };
+    let already = app
+        .store
+        .card_waiting_approval(card_id)
+        .await
+        .unwrap_or(None)
+        .is_some();
+    if already {
+        return;
+    }
+    let borrowed = task_rs::ApprovalCall {
+        tool: &call.tool,
+        subject: &call.subject,
+        why: &call.why,
+        reason: &call.reason,
+        suggested_rule: call.suggested_rule.as_deref(),
+    };
+    let new = task_rs::ApprovalNew::card(card_id, card.agent_name.as_deref(), &borrowed);
+    if let Err(e) = app.store.add_approval(&new, None).await {
+        tracing::warn!("card {card_id}: approval request not stored: {e}");
+    }
 }
 
 /// Inbox finish alert for a finished run. A run parked on approval is
@@ -1077,6 +1289,28 @@ async fn notify_finished(app: &TaskApp, card_id: i64, card: &CardRow, record: &R
         tracing::warn!("card {card_id}: finish notification not stored: {e}");
     }
     crate::app::events::publish(crate::app::events::EventKind::Notification);
+}
+
+/// Clone the project's repository into the fresh work tree. A run that is
+/// meant to work on a repository never goes on without it.
+async fn clone_repo(
+    wt: &WorkTree,
+    run: &SandboxRun,
+    work_tree: &Path,
+    repo: &RepoUrl,
+) -> Result<(), String> {
+    if !run.network {
+        return Err(NOTE_CLONE_OFFLINE.to_owned());
+    }
+    let (url, dir) = (repo.as_str(), repo.dir());
+    let out = wt
+        .run(&run.slot, &format!("{CLONE_CMD} {url} {dir} 2>&1"), true)
+        .await;
+    if out.is_ok() && work_tree.join(dir).join(GIT_DIR).exists() {
+        return Ok(());
+    }
+    let why = tail(tool_out(out).trim(), OUTPUT_PREVIEW_MAX);
+    Err(format!("{NOTE_CLONE_ERR}{url}\n{why}"))
 }
 
 async fn execute_work(
@@ -1107,8 +1341,6 @@ async fn execute_work(
         Some(_) => None,
         None => previous_session_context(app, &run.slot).await,
     };
-    // Files touched from here on are this run's outputs (artifact scan).
-    let started = std::time::SystemTime::now();
     let work_tree = match wt
         .spawn_task(&run.agent, &run.slot, &run.task, run.image.clone())
         .await
@@ -1120,13 +1352,28 @@ async fn execute_work(
     if let Err(e) = wt.set_env(&run.slot, cfg.env().pairs()) {
         return fail(&agent, &format!("{NOTE_SPAWN_ERR}{e}"));
     }
+    // The chat's files first: a repository that chat already cloned stays,
+    // with its unpushed work.
     let seeded = seed_from_chat(app, card.id, &agent, &work_tree).await;
-    // Seeded copies are inputs, not this run's outputs: start the artifact
-    // clock after them.
-    let started = match seeded {
-        Some(_) => std::time::SystemTime::now(),
-        None => started,
+    let repo = match card.project_id {
+        Some(id) => app.projects.repo(id).await.ok().flatten(),
+        None => None,
     };
+    if let Some(repo) = repo
+        .as_ref()
+        .filter(|r| !work_tree.join(r.dir()).join(GIT_DIR).exists())
+    {
+        if let Err(note) = clone_repo(wt, &run, &work_tree, repo).await {
+            let now = std::time::SystemTime::now();
+            teardown(app, card, wt, &run.slot, &agent, (&work_tree, now)).await;
+            return fail(&agent, &note);
+        }
+        let note = format!("{CLONED_EVENT}{}", repo.as_str());
+        log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
+    }
+    // Files touched from here on are this run's outputs (artifact scan) —
+    // set after the copy and the clone, so those files are not.
+    let started = std::time::SystemTime::now();
     let mut transcript = ToolPruner::with_counter(
         ToolPruner::new(TRANSCRIPT_BUDGET_TOKENS),
         Box::new(modelless::policy::token_count),
@@ -1155,7 +1402,15 @@ async fn execute_work(
         let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
         if RoundKind::of(round) == RoundKind::Checkpoint {
             // A failed or tool-shaped answer keeps the earlier checkpoint.
-            let mut ask = work_prompt(&cfg, card, &seen, &skills, run.network, &memory);
+            let mut ask = work_prompt(
+                &cfg,
+                card,
+                &seen,
+                &skills,
+                run.network,
+                &memory,
+                repo.as_ref(),
+            );
             ask.push_str(CHECKPOINT_PROMPT);
             if let Ok(note) =
                 submit_retry(app, card.id, engine, engines, &cfg, ask, WORK_MAX_TOKENS).await
@@ -1177,7 +1432,15 @@ async fn execute_work(
             }
         }
         let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
-        let prompt = work_prompt(&cfg, card, &seen, &skills, run.network, &memory);
+        let prompt = work_prompt(
+            &cfg,
+            card,
+            &seen,
+            &skills,
+            run.network,
+            &memory,
+            repo.as_ref(),
+        );
         let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
             .await
         {
@@ -1205,7 +1468,17 @@ async fn execute_work(
         match step {
             WorkStep::Tool(call) => {
                 let label = call_label(&call);
-                let out = match exec_tool(wt, &run, &work_tree, card.project_id, &policy, &grants, call).await {
+                let out = match exec_tool(
+                    wt,
+                    &run,
+                    &work_tree,
+                    card.project_id,
+                    &policy,
+                    &grants,
+                    call,
+                )
+                .await
+                {
                     ToolStep::Output(out) => out,
                     ToolStep::NeedsApproval(pending) => {
                         // Nobody is watching: park the run in review with the
@@ -1222,6 +1495,7 @@ async fn execute_work(
                             output: Some(note),
                             finished_at: now_iso(),
                             pending_approval: Some(pending),
+                            message: None,
                         };
                     }
                 };
@@ -1272,6 +1546,7 @@ async fn execute_work(
         output: Some(final_text),
         finished_at: now_iso(),
         pending_approval: None,
+        message: None,
     }
 }
 
@@ -1292,10 +1567,7 @@ async fn seed_from_chat(
             return None;
         }
     };
-    let (agent, dst) = (
-        agent.to_owned(),
-        core_agent::podman::workspace_in(work_tree),
-    );
+    let (agent, dst) = (agent.to_owned(), work_tree.to_path_buf());
     let report = tokio::task::spawn_blocking(move || {
         let sources = workspace_seed::chat_workspaces(thread_id, &agent);
         workspace_seed::seed(&sources, &dst)
@@ -1595,18 +1867,19 @@ async fn exec_tool(
     }
     ToolStep::Output(match call {
         ToolCall::Shell(cmd) => tool_out(wt.run(&run.slot, &cmd, run.network).await),
-        // Into the workspace the shell sees (`/workspace`): written into the
-        // slot root, a file never showed up for `ls`, `git` or `gh`.
-        ToolCall::Coding { path, code } => match resolve_in_tree(
-            &core_agent::podman::workspace_in(work_tree),
-            &path,
-        ) {
-            Ok(target) => match write_new_file(&target, &code).await {
-                Ok(()) => "file written".to_owned(),
-                Err(e) => format!("{NOTE_WRITE_ERR}{e}"),
-            },
-            Err(e) => e,
-        },
+        // `work_tree` is the workspace the shell sees (`/workspace`).
+        ToolCall::Coding { path, code } => {
+            let root = work_tree.to_path_buf();
+            let written = tokio::task::spawn_blocking(move || {
+                core_agent::podman::write_inside(&root, &path, &code)
+            })
+            .await;
+            match written {
+                Ok(Ok(())) => "file written".to_owned(),
+                Ok(Err(e)) => format!("{NOTE_WRITE_ERR}{e}"),
+                Err(_) => NOTE_JOIN.to_owned(),
+            }
+        }
         ToolCall::Mcp { server, tool, args } => {
             tool_out(crate::app::chat::mcp_call_blocking(server, tool, args).await)
         }
@@ -1671,19 +1944,25 @@ pub fn pending_approval(card: &CardRow) -> Option<PendingCall> {
         .flatten()
 }
 
+/// Told to the resumed run, so it makes the approved call instead of a
+/// variation that would ask again.
+pub fn approved_note(call: &PendingCall) -> String {
+    format!(
+        "\n[note] a person ALLOWED this exact call once: {} {} — make it now, unchanged.\n",
+        call.tool, call.subject
+    )
+}
+
 /// Approve the waiting call once: the next run may make exactly that call.
-/// The last run record stops naming the call in the same write, so the card
-/// leaves the approval inbox at once — before, it stayed "waiting" until the
-/// resumed run finished, and a second click started a second run.
+/// The parked run record goes in the same write, so the card leaves the
+/// approval inbox at once and a second click cannot start a second run.
 pub async fn grant_pending(
     app: &TaskApp,
     card: &CardRow,
     call: PendingCall,
 ) -> Result<(), StoreError> {
     let mut state = card_state(card);
-    if let Some(run) = state.get_mut(RUN_KEY).and_then(|r| r.as_object_mut()) {
-        run.insert(PENDING_APPROVAL_FIELD.to_owned(), serde_json::Value::Null);
-    }
+    state.remove(RUN_KEY);
     state.insert(
         APPROVED_CALLS_KEY.to_owned(),
         serde_json::to_value(vec![call]).map_err(|e| StoreError::BadSpec(e.to_string()))?,
@@ -1708,20 +1987,22 @@ pub async fn deny_pending(
         &agent,
         &format!("{NOTE_APPROVAL_DENIED}{} {}", call.tool, call.subject),
     );
-    persist(app, card.id, card, record, task_rs::TRIGGER_MANUAL).await
+    let record = persist(
+        app,
+        card.id,
+        card,
+        &card.column_id,
+        record,
+        task_rs::TRIGGER_MANUAL,
+    )
+    .await?;
+    let note = record.output.clone().unwrap_or_default();
+    log_event(app, card.id, end_event(&record.status), &note).await;
+    Ok(record)
 }
 
 fn tool_out(result: Result<String, String>) -> String {
     result.unwrap_or_else(|e| e)
-}
-
-/// Writes a file into the work tree, creating missing parent directories —
-/// models routinely target new package paths that do not exist yet.
-async fn write_new_file(target: &Path, code: &str) -> std::io::Result<()> {
-    if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::write(target, code).await
 }
 
 /// Resolves a model-supplied path inside the slot work tree; only normal
@@ -1783,6 +2064,7 @@ async fn infer_with_mcp(
                     output: Some(reply),
                     finished_at: now_iso(),
                     pending_approval: None,
+                    message: None,
                 };
             }
         };
@@ -1790,7 +2072,10 @@ async fn infer_with_mcp(
         let out = match gate_unattended(&policy, &grants, &call, agent) {
             Some(ToolStep::Output(note)) => note,
             Some(ToolStep::NeedsApproval(pending)) => {
-                let note = format!("{NOTE_WAITING_APPROVAL}{} {}", pending.tool, pending.subject);
+                let note = format!(
+                    "{NOTE_WAITING_APPROVAL}{} {}",
+                    pending.tool, pending.subject
+                );
                 log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
                 return RunRecord {
                     agent: agent.to_owned(),
@@ -1798,6 +2083,7 @@ async fn infer_with_mcp(
                     output: Some(note),
                     finished_at: now_iso(),
                     pending_approval: Some(pending),
+                    message: None,
                 };
             }
             None => match call {
@@ -1816,7 +2102,10 @@ async fn infer_with_mcp(
     }
     fail(
         agent,
-        &format!("{NOTE_ROUNDS_OUT}{NOTE_TRANSCRIPT}{}", tail(&transcript, TRANSCRIPT_TAIL_MAX)),
+        &format!(
+            "{NOTE_ROUNDS_OUT}{NOTE_TRANSCRIPT}{}",
+            tail(&transcript, TRANSCRIPT_TAIL_MAX)
+        ),
     )
 }
 

@@ -379,6 +379,7 @@ fn task_router(state: TaskStore) -> Router {
             get(list_projects).post(create_project),
         )
         .route("/api/projects/{id}", delete(delete_project))
+        .route("/api/projects/{id}/repo", put(set_project_repo))
         .route("/api/projects/{id}/agents", get(project_agents))
         .route("/api/agent-results", post(agent_results))
         .route("/api/task/cards", get(list_cards).post(create_card))
@@ -468,9 +469,12 @@ fn task_router(state: TaskStore) -> Router {
         .route("/api/agents", get(list_agents).post(create_agent))
         .route("/api/approvals", get(list_approvals))
         .route("/api/approvals/inbox", get(approvals_inbox))
+        .route("/api/approvals/requests", get(list_approval_requests))
+        .route("/api/approvals/requests/{id}", post(answer_request))
         .route("/api/permissions/check", post(check_permissions))
         .route("/api/approvals/{id}", post(answer_approval))
         .route("/api/tasks/{id}/approval", post(answer_card_approval))
+        .route("/api/tasks/{id}/message", post(send_card_message))
         .route(
             "/api/agents/{id}",
             put(update_agent_cfg).delete(remove_agent_cfg),
@@ -2772,6 +2776,43 @@ async fn delete_project(
     Ok("ok")
 }
 
+#[utoipa::path(
+    put,
+    path = "/api/projects/{id}/repo",
+    request_body = SetProjectRepoRequest,
+    responses((status = 200, body = ProjectDto), (status = 400, body = str), (status = 404, body = str))
+)]
+/// Bind the project's git repository: every sandbox card run of the project
+/// starts with it cloned.
+async fn set_project_repo(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+    Json(req): Json<SetProjectRepoRequest>,
+) -> Result<Json<ProjectDto>, ApiError> {
+    require_edit(&user)?;
+    let repo = req
+        .repo_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+        .map(task_rs::RepoUrl::parse)
+        .transpose()
+        .map_err(ApiError::bad_request)?;
+    let row = state
+        .app
+        .projects
+        .set_repo(id, repo)
+        .await
+        .map_err(store_err)?;
+    let what = match &row.repo_url {
+        Some(url) => format!("project {} now works on {url}", row.name),
+        None => format!("project {} has no repository", row.name),
+    };
+    record_activity(&state.store, "project", what).await;
+    Ok(Json(ProjectDto::from(row)))
+}
+
 #[utoipa::path(get, path = "/api/task/cards", responses((status = 200, body = [CardDto])))]
 async fn list_cards(
     State(state): State<TaskStore>,
@@ -3120,6 +3161,33 @@ async fn list_card_resources(
     Ok(Json(rows.iter().map(ResourceDto::from).collect()))
 }
 
+/// The card's run slot, or 409 while its agent is working.
+fn claim_run(id: i64) -> Result<crate::app::card_run::RunClaim, ApiError> {
+    crate::app::card_run::RunClaim::take(id)
+        .ok_or_else(|| task_err(task_rs::StoreError::RunInProgress))
+}
+
+/// Run a card on its own task: the caller waits for the record, but closing
+/// the page or a proxy timeout no longer kills the run half way.
+async fn run_detached(
+    state: &TaskStore,
+    id: i64,
+    input: crate::app::card_run::RunInput,
+) -> Result<crate::app::card_run::RunRecord, ApiError> {
+    let claim = claim_run(id)?;
+    crate::app::card_run::run_claimed_detached(
+        state.app.store.clone(),
+        state.engine.clone(),
+        state.engines.clone(),
+        claim,
+        task_rs::TRIGGER_MANUAL,
+        state.wt.clone(),
+        input,
+    )
+    .await
+    .map_err(task_err)
+}
+
 #[utoipa::path(
     post,
     path = "/api/task/cards/{id}/run",
@@ -3131,17 +3199,7 @@ async fn run_card(
     user: AuthUser,
 ) -> Result<Json<crate::app::card_run::RunRecord>, ApiError> {
     require_edit(&user)?;
-    let record = crate::app::card_run::run_card_detached(
-        state.app.store.clone(),
-        state.engine.clone(),
-        state.engines.clone(),
-        id,
-        task_rs::TRIGGER_MANUAL,
-        state.wt.clone(),
-        None,
-    )
-    .await
-    .map_err(task_err)?;
+    let record = run_detached(&state, id, Default::default()).await?;
     record_activity(
         &state.store,
         "run",
@@ -3166,18 +3224,12 @@ async fn retry_card_run(
     user: AuthUser,
 ) -> Result<Json<crate::app::card_run::RunRecord>, ApiError> {
     require_edit(&user)?;
-    let context = crate::app::card_run::prior_context(&state.app, id).await;
-    let record = crate::app::card_run::run_card_detached(
-        state.app.store.clone(),
-        state.engine.clone(),
-        state.engines.clone(),
-        id,
-        task_rs::TRIGGER_MANUAL,
-        state.wt.clone(),
-        context,
-    )
-    .await
-    .map_err(task_err)?;
+    let card = state.app.cards.get(id).await.map_err(task_err)?;
+    let input = crate::app::card_run::RunInput {
+        context: crate::app::card_run::prior_context(&state.app, id).await,
+        message: card.as_ref().and_then(crate::app::card_run::last_message),
+    };
+    let record = run_detached(&state, id, input).await?;
     record_activity(
         &state.store,
         "run",
@@ -3364,16 +3416,21 @@ struct ApprovalAnswerRequest {
     rule: Option<String>,
 }
 
-/// One entry of the approvals inbox: a live chat call or a parked card run.
+/// One entry of the approvals inbox: a live chat call, a parked card run
+/// or a parked routine run.
 #[derive(Serialize, utoipa::ToSchema)]
 struct InboxItem {
-    /// `chat` (answer via /api/approvals/{id}) or `card` (via
-    /// /api/tasks/{card_id}/approval).
+    /// `chat` (answer via /api/approvals/{id}), `card` (via
+    /// /api/tasks/{card_id}/approval) or `routine` (via
+    /// /api/approvals/requests/{id}).
     kind: &'static str,
     /// Chat approval id; empty for cards.
     id: String,
     card_id: Option<i64>,
-    /// Card title, or "chat with <agent>".
+    routine_id: Option<i64>,
+    /// The stored request a routine item answers (`routine` kind only).
+    request_id: Option<i64>,
+    /// Card title, routine name, or "chat with <agent>".
     title: String,
     #[schema(value_type = Object)]
     call: crate::domain::PendingCall,
@@ -3381,6 +3438,7 @@ struct InboxItem {
 
 const INBOX_KIND_CHAT: &str = "chat";
 const INBOX_KIND_CARD: &str = "card";
+const INBOX_KIND_ROUTINE: &str = "routine";
 
 /// Everything waiting on a human: live chat approvals first (they time
 /// out), then cards parked in review.
@@ -3400,6 +3458,8 @@ async fn approvals_inbox(
             ),
             id: ev.id,
             card_id: None,
+            routine_id: None,
+            request_id: None,
             call: ev.call,
         })
         .collect();
@@ -3410,9 +3470,37 @@ async fn approvals_inbox(
             kind: INBOX_KIND_CARD,
             id: String::new(),
             card_id: Some(card.id),
+            routine_id: None,
+            request_id: None,
             title: card.title,
             call,
         })
+    }));
+    // Routine runs parked on an approval (stored, so they survive a restart).
+    let (parked, _) = state
+        .store
+        .approvals_page(
+            Some(task_rs::ApprovalStatus::Pending),
+            Some(task_rs::ApprovalSource::Routine),
+            task_rs::APPROVAL_LIST_MAX,
+            0,
+        )
+        .await
+        .map_err(store_err)?;
+    let names = state.store.list_routines().await.unwrap_or_default();
+    items.extend(parked.into_iter().map(|r| {
+        InboxItem {
+            kind: INBOX_KIND_ROUTINE,
+            id: String::new(),
+            card_id: None,
+            routine_id: r.routine_id,
+            request_id: Some(r.id),
+            title: names
+                .iter()
+                .find(|n| Some(n.id) == r.routine_id)
+                .map_or_else(|| "routine".to_owned(), |n| n.name.clone()),
+            call: crate::app::routine_run::pending_call(&r),
+        }
     }));
     Ok(Json(items))
 }
@@ -3524,6 +3612,9 @@ async fn answer_card_approval(
 ) -> Result<&'static str, ApiError> {
     use crate::app::approval::ApprovalDecision;
     require_edit(&user)?;
+    // Held until the resumed run ends: a second answer is refused instead of
+    // starting a second run over the first one's sandbox.
+    let claim = claim_run(id)?;
     let card = state
         .app
         .cards
@@ -3531,11 +3622,30 @@ async fn answer_card_approval(
         .await
         .map_err(task_err)?
         .ok_or_else(|| ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND))?;
-    if crate::app::card_run::run_live(id) {
-        return Err(task_err(task_rs::StoreError::RunInProgress));
-    }
     let call = crate::app::card_run::pending_approval(&card)
         .ok_or_else(|| ApiError::bad_request("this task is not waiting for an approval"))?;
+    // Saved first: a refused rule leaves the question open.
+    if req.decision == ApprovalDecision::Always {
+        let rule = approval_rule(&req, &call)?;
+        crate::app::approval::save_allow_rule(&state.app.agents, &call, &rule)
+            .await
+            .map_err(ApiError::bad_request)?;
+    }
+    // The stored request (approvals list) ends with this answer.
+    if let Some(row) = state
+        .store
+        .card_waiting_approval(id)
+        .await
+        .map_err(store_err)?
+    {
+        let status = match req.decision {
+            ApprovalDecision::Deny => task_rs::ApprovalStatus::Denied,
+            ApprovalDecision::AllowOnce | ApprovalDecision::Always => {
+                task_rs::ApprovalStatus::Allowed
+            }
+        };
+        let _ = state.store.answer_approval(row.id, status).await;
+    }
     record_activity(
         &state.store,
         "approval",
@@ -3551,28 +3661,39 @@ async fn answer_card_approval(
             .map_err(task_err)?;
         return Ok("ok");
     }
-    if req.decision == ApprovalDecision::Always {
-        let rule = approval_rule(&req, &call)?;
-        crate::app::approval::save_allow_rule(&state.app.agents, &call, &rule)
-            .await
-            .map_err(ApiError::bad_request)?;
-    }
+    let approved = crate::app::card_run::approved_note(&call);
+    // Read before the grant clears the parked run from the card.
+    let message = crate::app::card_run::last_message(&card);
+    crate::app::card_run::log_person(
+        &state.app,
+        id,
+        crate::app::card_run::RUN_EVENT_ALLOWED,
+        &format!("{} {}", call.tool, call.subject),
+    )
+    .await;
     crate::app::card_run::grant_pending(&state.app, &card, call)
         .await
         .map_err(task_err)?;
+    crate::app::events::publish(crate::app::events::EventKind::Card);
     // Resume in the background: the run picks up the prior attempt's events.
     // Detached like a manual run, so a resume that dies mid-way is recorded
     // as failed instead of leaving the card "running" with no run.
     tokio::spawn(async move {
-        let context = crate::app::card_run::prior_context(&state.app, id).await;
-        if let Err(e) = crate::app::card_run::run_card_detached(
+        let mut context = crate::app::card_run::prior_context(&state.app, id)
+            .await
+            .unwrap_or_default();
+        context.push_str(&approved);
+        if let Err(e) = crate::app::card_run::run_claimed_detached(
             state.app.store.clone(),
             state.engine.clone(),
             state.engines.clone(),
-            id,
+            claim,
             task_rs::TRIGGER_MANUAL,
             state.wt.clone(),
-            context,
+            crate::app::card_run::RunInput {
+                context: Some(context),
+                message,
+            },
         )
         .await
         {
@@ -3580,6 +3701,72 @@ async fn answer_card_approval(
         }
     });
     Ok("ok")
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct FollowUpRequest {
+    text: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/tasks/{id}/message",
+    request_body = FollowUpRequest,
+    responses((status = 202, body = str), (status = 400, body = str), (status = 404, body = str), (status = 409, body = str))
+)]
+/// Tell the card's agent what to do next: a new run with the card's earlier
+/// events and this message as its task. Answers as soon as the run started.
+/// Replaces a question the last run was waiting on.
+async fn send_card_message(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+    Json(req): Json<FollowUpRequest>,
+) -> Result<(StatusCode, &'static str), ApiError> {
+    use crate::app::card_run::{
+        MESSAGE_MAX_CHARS, RUN_EVENT_ASK, RunInput, log_person, prior_context,
+        run_claimed_detached,
+    };
+    require_edit(&user)?;
+    let text = req.text.trim().to_owned();
+    if text.is_empty() {
+        return Err(ApiError::bad_request("the message is empty"));
+    }
+    if text.chars().count() > MESSAGE_MAX_CHARS {
+        return Err(ApiError::bad_request(format!(
+            "the message is longer than {MESSAGE_MAX_CHARS} characters"
+        )));
+    }
+    let claim = claim_run(id)?;
+    if state.app.cards.get(id).await.map_err(task_err)?.is_none() {
+        return Err(ApiError(
+            ApiError::NOT_FOUND_MSG.to_string(),
+            StatusCode::NOT_FOUND,
+        ));
+    }
+    let context = prior_context(&state.app, id).await;
+    log_person(&state.app, id, RUN_EVENT_ASK, &text).await;
+    record_activity(&state.store, "run", format!("sent a message to task {id}")).await;
+    tokio::spawn(async move {
+        let input = RunInput {
+            context,
+            message: Some(text),
+        };
+        if let Err(e) = run_claimed_detached(
+            state.app.store.clone(),
+            state.engine.clone(),
+            state.engines.clone(),
+            claim,
+            task_rs::TRIGGER_MANUAL,
+            state.wt.clone(),
+            input,
+        )
+        .await
+        {
+            tracing::warn!(error = %e, card = id, "run after a message failed");
+        }
+    });
+    Ok((StatusCode::ACCEPTED, "ok"))
 }
 
 /// The rule an "always" answer saves: the explicit one, else the suggestion.
@@ -3592,6 +3779,258 @@ fn approval_rule(
         .filter(|r| !r.trim().is_empty())
         .or_else(|| call.suggested_rule.clone())
         .ok_or_else(|| ApiError::bad_request("no rule can safely cover this call — use allow once"))
+}
+
+#[derive(Debug, Default, serde::Deserialize, utoipa::IntoParams)]
+struct ApprovalRequestsQuery {
+    /// pending | allowed | denied | timed_out; omitted = every status.
+    status: Option<String>,
+    /// chat | card | routine; omitted = every source.
+    source: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+/// One approval round as listed on the Approvals page.
+#[derive(Serialize, utoipa::ToSchema)]
+struct ApprovalRequestDto {
+    /// 0 for a live chat call (it has no stored row).
+    id: i64,
+    /// The live chat approval id; null for cards and routines.
+    chat_id: Option<String>,
+    /// `chat` | `card` | `routine`.
+    source: &'static str,
+    card_id: Option<i64>,
+    routine_id: Option<i64>,
+    /// Card title or routine name.
+    title: String,
+    #[schema(value_type = Object)]
+    call: crate::domain::PendingCall,
+    /// `pending` | `allowed` | `denied` | `timed_out`.
+    status: &'static str,
+    created_at: String,
+    answered_at: Option<String>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ApprovalRequestsPage {
+    requests: Vec<ApprovalRequestDto>,
+    /// Requests matching the filters (for the pager).
+    total: i64,
+    /// Requests waiting right now (every source, stored rows only).
+    waiting: i64,
+    limit: i64,
+    offset: i64,
+}
+
+/// Approval rounds, newest first. Live chat calls are listed first and only
+/// when the view includes waiting requests (they have no history row).
+#[utoipa::path(
+    get,
+    path = "/api/approvals/requests",
+    params(ApprovalRequestsQuery),
+    responses((status = 200, body = ApprovalRequestsPage))
+)]
+async fn list_approval_requests(
+    State(state): State<TaskStore>,
+    user: AuthUser,
+    axum::extract::Query(q): axum::extract::Query<ApprovalRequestsQuery>,
+) -> Result<Json<ApprovalRequestsPage>, ApiError> {
+    require_edit(&user)?;
+    let status = match q.status.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(s) => Some(
+            task_rs::ApprovalStatus::parse(s)
+                .ok_or_else(|| ApiError::bad_request(format!("unknown status {s:?}")))?,
+        ),
+    };
+    let source = match q.source.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some(s) => Some(
+            task_rs::ApprovalSource::parse(s)
+                .ok_or_else(|| ApiError::bad_request(format!("unknown source {s:?}")))?,
+        ),
+    };
+    let limit = q
+        .limit
+        .unwrap_or(task_rs::APPROVAL_LIST_DEFAULT)
+        .clamp(1, task_rs::APPROVAL_LIST_MAX);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let (rows, total) = state
+        .store
+        .approvals_page(status, source, limit, offset)
+        .await
+        .map_err(store_err)?;
+    let waiting = state.store.waiting_approvals().await.map_err(store_err)?;
+    let mut requests: Vec<ApprovalRequestDto> = Vec::new();
+    let live_chat = status.is_none_or(|s| s == task_rs::ApprovalStatus::Pending)
+        && source.is_none_or(|s| s == task_rs::ApprovalSource::Chat);
+    if live_chat {
+        requests.extend(crate::app::approval::global().list().into_iter().map(|ev| {
+            let title = format!(
+                "chat with {}",
+                ev.call.agent.as_deref().unwrap_or("an agent")
+            );
+            ApprovalRequestDto {
+                id: 0,
+                chat_id: Some(ev.id),
+                source: task_rs::ApprovalSource::Chat.as_str(),
+                card_id: None,
+                routine_id: None,
+                title,
+                call: ev.call,
+                status: task_rs::ApprovalStatus::Pending.as_str(),
+                created_at: String::new(),
+                answered_at: None,
+            }
+        }));
+    }
+    let titles = request_titles(&state, &rows).await;
+    requests.extend(rows.into_iter().map(|r| {
+        ApprovalRequestDto {
+            id: r.id,
+            chat_id: None,
+            source: r.source.as_str(),
+            card_id: r.card_id,
+            routine_id: r.routine_id,
+            title: titles
+                .iter()
+                .find(|(id, kind, _)| Some(*id) == r.card_id && *kind == "card")
+                .or_else(|| {
+                    titles
+                        .iter()
+                        .find(|(id, kind, _)| Some(*id) == r.routine_id && *kind == "routine")
+                })
+                .map_or_else(|| "routine".to_owned(), |(_, _, t)| t.clone()),
+            call: crate::app::routine_run::pending_call(&r),
+            status: r.status.as_str(),
+            created_at: r.created_at,
+            answered_at: r.answered_at,
+        }
+    }));
+    let total = total + requests.iter().filter(|r| r.chat_id.is_some()).count() as i64;
+    let waiting = waiting + requests.iter().filter(|r| r.chat_id.is_some()).count() as i64;
+    Ok(Json(ApprovalRequestsPage {
+        requests,
+        total,
+        waiting,
+        limit,
+        offset,
+    }))
+}
+
+/// Card titles and routine names of one page of requests, as
+/// `(id, kind, title)`.
+async fn request_titles(
+    state: &TaskStore,
+    rows: &[task_rs::ApprovalRow],
+) -> Vec<(i64, &'static str, String)> {
+    let mut out: Vec<(i64, &'static str, String)> = Vec::new();
+    if rows.iter().any(|r| r.card_id.is_some()) {
+        for card in state.app.cards.list(None).await.unwrap_or_default() {
+            out.push((card.id, "card", card.title));
+        }
+    }
+    if rows.iter().any(|r| r.routine_id.is_some()) {
+        for routine in state.store.list_routines().await.unwrap_or_default() {
+            out.push((routine.id, "routine", routine.name));
+        }
+    }
+    out
+}
+
+/// Answer one stored approval request (a card or routine round). Allow (once
+/// or always) continues the run; deny ends it as failed. "always" is refused
+/// for a routine: nobody is there to vouch for the next such call.
+#[utoipa::path(
+    post,
+    path = "/api/approvals/requests/{id}",
+    request_body = ApprovalAnswerRequest,
+    responses((status = 200, body = str), (status = 404, body = str), (status = 409, body = str))
+)]
+async fn answer_request(
+    State(state): State<TaskStore>,
+    axum::extract::Path(id): axum::extract::Path<i64>,
+    user: AuthUser,
+    Json(req): Json<ApprovalAnswerRequest>,
+) -> Result<&'static str, ApiError> {
+    use crate::app::approval::ApprovalDecision;
+    require_edit(&user)?;
+    let row = state
+        .store
+        .approval(id)
+        .await
+        .map_err(store_err)?
+        .ok_or_else(|| ApiError(ApiError::NOT_FOUND_MSG.to_string(), StatusCode::NOT_FOUND))?;
+    if row.status != task_rs::ApprovalStatus::Pending {
+        return Err(ApiError(
+            "this approval request is no longer waiting".to_owned(),
+            StatusCode::CONFLICT,
+        ));
+    }
+    if row.source == task_rs::ApprovalSource::Routine && req.decision == ApprovalDecision::Always {
+        return Err(ApiError::bad_request(
+            "always allow is not offered for a routine run — add an allow rule on the agent instead",
+        ));
+    }
+    // A card round is the card's own parked run: same path as the task route.
+    if let Some(card_id) = row.card_id {
+        return answer_card_approval(State(state), axum::extract::Path(card_id), user, Json(req))
+            .await;
+    }
+    let Some(routine_id) = row.routine_id else {
+        return Err(ApiError(
+            ApiError::NOT_FOUND_MSG.to_string(),
+            StatusCode::NOT_FOUND,
+        ));
+    };
+    let call = crate::app::routine_run::pending_call(&row);
+    let status = match req.decision {
+        ApprovalDecision::AllowOnce => task_rs::ApprovalStatus::Allowed,
+        ApprovalDecision::Always | ApprovalDecision::Deny => task_rs::ApprovalStatus::Denied,
+    };
+    record_activity(
+        &state.store,
+        "approval",
+        format!(
+            "{:?} {} {} on routine {routine_id}",
+            req.decision, call.tool, call.subject
+        ),
+    )
+    .await;
+    if !state
+        .store
+        .answer_approval(id, status)
+        .await
+        .map_err(store_err)?
+    {
+        return Err(ApiError(
+            "this approval request is no longer waiting".to_owned(),
+            StatusCode::CONFLICT,
+        ));
+    }
+    if req.decision == ApprovalDecision::Deny {
+        crate::app::routine_run::deny_routine_approval(&state.store, &row)
+            .await
+            .map_err(store_err)?;
+        return Ok("ok");
+    }
+    // Continue in the background: the allowed call runs once, then the run
+    // goes on from the saved transcript.
+    tokio::spawn(async move {
+        let runners = crate::app::routine_run::RoutineRunners {
+            engine: state.engine.as_ref(),
+            engines: state.engines.as_deref(),
+            wt: state.wt.as_deref(),
+            web: Some(&routine_web_tools()),
+        };
+        if let Err(e) =
+            crate::app::routine_run::resume_routine(&state.app, &state.store, runners, &row).await
+        {
+            tracing::warn!(error = %e, routine = routine_id, "resume after approval failed");
+        }
+    });
+    Ok("ok")
 }
 
 #[utoipa::path(get, path = "/api/agents", responses((status = 200, body = [AgentConfigDto])))]
@@ -4718,6 +5157,10 @@ struct RoutineRunDto {
     summary: String,
     /// Full reply of the run.
     output: String,
+    /// The run stopped on a call that needs the owner's approval; it is in
+    /// the approvals list and no run row exists yet.
+    #[serde(default)]
+    parked: bool,
 }
 
 impl From<task_rs::RoutineRunRow> for RoutineRunDto {
@@ -4731,6 +5174,24 @@ impl From<task_rs::RoutineRunRow> for RoutineRunDto {
             ok: r.ok,
             summary: r.summary,
             output: r.output,
+            parked: false,
+        }
+    }
+}
+
+impl RoutineRunDto {
+    /// The reply for a run parked on an approval (no run row yet).
+    fn parked(routine_id: i64, note: String) -> Self {
+        Self {
+            id: 0,
+            routine_id,
+            trigger: task_rs::ROUTINE_TRIGGER_RESUME.to_owned(),
+            started_at: String::new(),
+            finished_at: None,
+            ok: false,
+            summary: note.clone(),
+            output: note,
+            parked: true,
         }
     }
 }
@@ -4879,13 +5340,20 @@ fn routine_web_tools() -> crate::app::routine_run::WebTools {
     crate::app::routine_run::WebTools::new(Arc::new(WebSearch), Arc::new(PageFetcher))
 }
 
-/// Run a routine right now; the run record is stored for owner review.
+/// Run a routine right now; the run record is stored for owner review. A
+/// run that parks on an approval answers 202 with `parked: true` instead.
+#[utoipa::path(
+    post,
+    path = "/api/routines/{id}/run",
+    request_body = Option<RoutineRunRequest>,
+    responses((status = 200, body = RoutineRunDto), (status = 202, body = RoutineRunDto))
+)]
 async fn run_routine_now(
     State(state): State<TaskStore>,
     axum::extract::Path(id): axum::extract::Path<i64>,
     user: AuthUser,
     body: Option<Json<RoutineRunRequest>>,
-) -> Result<Json<RoutineRunDto>, ApiError> {
+) -> Result<(StatusCode, Json<RoutineRunDto>), ApiError> {
     require_owner(&user)?;
     let routine = state
         .store
@@ -4921,7 +5389,7 @@ async fn run_routine_now(
     // request (page left, proxy or browser gave up) must not cancel it — the
     // run is still stored, notified and posted; only this reply is lost.
     let task = state.clone();
-    let (_, row) = tokio::spawn(async move {
+    let (run, row) = tokio::spawn(async move {
         let web = routine_web_tools();
         crate::app::routine_run::run_routine_manual(
             &task.app,
@@ -4940,7 +5408,16 @@ async fn run_routine_now(
     .await
     .map_err(|e| ApiError::internal(format!("routine run task failed: {e}")))?
     .map_err(task_err)?;
-    Ok(Json(RoutineRunDto::from(row)))
+    // A parked run has no run row yet; its request is in the approvals list.
+    let dto = match row {
+        Some(row) => RoutineRunDto::from(row),
+        None => RoutineRunDto::parked(id, run.output),
+    };
+    let code = match dto.parked {
+        true => StatusCode::ACCEPTED,
+        false => StatusCode::OK,
+    };
+    Ok((code, Json(dto)))
 }
 
 /// Runs per page when the request names no `limit`.
@@ -5915,6 +6392,8 @@ struct StoredOutcome {
         list_notifications,
         read_notification,
         read_all_notifications,
+        list_approval_requests,
+        answer_request,
         login,
         logout,
         bootstrap,
@@ -5927,6 +6406,7 @@ struct StoredOutcome {
         list_projects,
         create_project,
         delete_project,
+        set_project_repo,
     ),
     components(schemas(
         ModelInfo,
@@ -5979,6 +6459,7 @@ struct StoredOutcome {
         CommentDto,
         ActivityDto,
         NotificationDto,
+        ApprovalRequestsPage,
         ReadAllDto,
         AddCommentRequest,
         LoginRequest,
@@ -6748,6 +7229,8 @@ struct ProjectDto {
     id: i64,
     workspace_id: i64,
     name: String,
+    /// Bound git repository; card runs start with it cloned.
+    repo_url: Option<String>,
 }
 
 impl From<task_rs::ProjectRow> for ProjectDto {
@@ -6756,6 +7239,7 @@ impl From<task_rs::ProjectRow> for ProjectDto {
             id: p.id,
             workspace_id: p.workspace_id,
             name: p.name,
+            repo_url: p.repo_url,
         }
     }
 }
@@ -6768,6 +7252,12 @@ struct CreateWorkspaceRequest {
 #[derive(Deserialize, utoipa::ToSchema)]
 struct CreateProjectRequest {
     name: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+struct SetProjectRepoRequest {
+    /// `https://…` URL or GitHub `owner/name`; null or blank unbinds.
+    repo_url: Option<String>,
 }
 
 struct ApiError(String, StatusCode);

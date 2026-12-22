@@ -115,6 +115,7 @@ pub fn unix_now() -> u64 {
 
 /// Due decisions keep the lock scope tiny; pipeline runs happen unlocked.
 async fn run_due(app: &TaskApp, runners: RoutineRunners<'_>, state: &Arc<RwLock<State>>) {
+    super::routine_run::expire_routine_approvals(&app.store).await;
     let now = unix_now();
     let routines = app
         .store
@@ -149,16 +150,22 @@ async fn run_due(app: &TaskApp, runners: RoutineRunners<'_>, state: &Arc<RwLock<
             let Some(routine) = app.store.get_routine(id).await.ok().flatten() else {
                 return false;
             };
-            super::routine_run::run_routine(
-                app,
-                &app.store,
-                runners,
-                &routine,
-                task_rs::ROUTINE_TRIGGER_CRON,
-                None,
-            )
-            .await
-            .is_ok()
+            // A routine parked on an approval is not run again until answered.
+            matches!(
+                super::routine_run::run_routine(
+                    app,
+                    &app.store,
+                    runners,
+                    &routine,
+                    task_rs::ROUTINE_TRIGGER_CRON,
+                    None,
+                )
+                .await,
+                Ok(_) | Err(task_rs::StoreError::RoutineWaitingApproval)
+            ) || {
+                tracing::warn!("routine {id}: scheduled run failed");
+                false
+            }
         }
         .await;
         let next = if run {
