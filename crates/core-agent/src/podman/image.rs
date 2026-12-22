@@ -13,7 +13,6 @@ const PODMAN_BIN: &str = "podman";
 const CODING_IMAGE: &str = "localhost/susutaku-sandbox:latest";
 const CODING_IMAGE_ENV: &str = "SUSUTAKU_SANDBOX_IMAGE";
 const CACHE_REPO: &str = "localhost/susutaku-agent-cache";
-const COMMIT_MSG: &str = "susutaku agent image cache";
 /// Label the default sandbox image carries: a hash of its build files
 /// (set by `make sandbox-image` and the backend entrypoint).
 pub const BUILD_LABEL: &str = "susutaku.sandbox.build";
@@ -122,18 +121,19 @@ pub(crate) fn label(reference: &str) -> Option<String> {
     (!value.is_empty() && value != NO_VALUE).then_some(value)
 }
 
-/// Commit container `name` into `tag`, then remove it. Best-effort removal:
-/// a failed commit is reported, a failed cleanup is not.
+/// Layers an agent cache may reach; the commit that would pass it writes one
+/// flat layer instead (slow, but overlay storage refuses very deep images).
+const CACHE_LAYERS_MAX: usize = 40;
+/// Paths every session touches; a container that changed nothing else has
+/// nothing worth caching.
+const RUN_PATHS: [&str; 5] = ["/workspace", "/context.md", "/tmp", "/run", "/var/tmp"];
+
+/// Commit container `name` into `tag` when it changed something, then remove
+/// it. Best-effort removal: a failed commit is reported, a failed cleanup is
+/// not. No `-m`: podman refuses a message on its default (OCI) image format.
 pub(crate) fn commit_and_remove(name: &str, tag: &str) -> Result<(), Error> {
-    let status = Command::new(PODMAN_BIN)
-        .args(["commit", "-m", COMMIT_MSG, name, tag])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()?;
-    if !status.success() {
-        return Err(Error::other(format!(
-            "podman commit {name} -> {tag} failed"
-        )));
+    if podman_out(&["diff", name]).is_none_or(|diff| changes_image(&diff)) {
+        commit(name, tag)?;
     }
     let _ = Command::new(PODMAN_BIN)
         .args(["rm", "-f", "-t", "0", name])
@@ -141,4 +141,69 @@ pub(crate) fn commit_and_remove(name: &str, tag: &str) -> Result<(), Error> {
         .stderr(Stdio::null())
         .status();
     Ok(())
+}
+
+fn commit(name: &str, tag: &str) -> Result<(), Error> {
+    let deep = podman_out(&["inspect", "--format", "{{.Image}}", name])
+        .and_then(|image| {
+            podman_out(&[
+                "image",
+                "inspect",
+                "--format",
+                "{{len .RootFS.Layers}}",
+                image.trim(),
+            ])
+        })
+        .and_then(|layers| layers.trim().parse::<usize>().ok())
+        .is_some_and(|layers| layers >= CACHE_LAYERS_MAX);
+    let replaced = deep
+        .then(|| podman_out(&["image", "inspect", "--format", "{{.Id}}", tag]))
+        .flatten();
+    let mut args = vec!["commit", "-q"];
+    if deep {
+        args.push("--squash");
+    }
+    args.extend([name, tag]);
+    if podman_out(&args).is_none() {
+        return Err(Error::other(format!(
+            "podman commit {name} -> {tag} failed"
+        )));
+    }
+    // the flat image shares nothing with the old chain
+    if let Some(old) = replaced {
+        let _ = podman_out(&["rmi", "-f", old.trim()]);
+    }
+    Ok(())
+}
+
+/// Whether `podman diff` output names anything besides [`RUN_PATHS`]. A
+/// folder is listed as changed (`C`) when something below it is, so such a
+/// line alone says nothing.
+pub fn changes_image(diff: &str) -> bool {
+    let paths: Vec<&str> = diff
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .map(|(_, path)| path)
+        .collect();
+    let below = |path: &str, dir: &str| {
+        path.strip_prefix(dir.trim_end_matches('/'))
+            .is_some_and(|rest| rest.len() > 1 && rest.starts_with('/'))
+    };
+    paths.iter().any(|path| {
+        let of_the_run = RUN_PATHS.iter().any(|run| path == run || below(path, run));
+        let parent = paths.iter().any(|other| below(other, path));
+        !of_the_run && !parent
+    })
+}
+
+/// Stdout of a podman command that succeeded.
+fn podman_out(args: &[&str]) -> Option<String> {
+    let out = Command::new(PODMAN_BIN)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }

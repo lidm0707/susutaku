@@ -22,3 +22,14 @@ fn unlabelled_cache_is_skipped_once_the_base_is_labelled() {
 fn hand_built_unlabelled_images_keep_the_cache() {
     assert!(cache_is_current(None, None));
 }
+
+#[test]
+fn only_real_changes_are_cached() {
+    use core_agent::podman::changes_image;
+    assert!(!changes_image("A /workspace\n"));
+    assert!(!changes_image("C /\nA /workspace\nA /context.md\nC /tmp\nA /tmp/x\n"));
+    assert!(changes_image("C /opt\nA /opt/tool\nA /workspace\n"));
+    assert!(changes_image("C /etc\nC /etc/bash.bashrc\n"), "an edited file");
+    assert!(changes_image("D /usr/bin/tree\n"));
+    assert!(changes_image("A /workspace2\n"), "only the exact folder is skipped");
+}

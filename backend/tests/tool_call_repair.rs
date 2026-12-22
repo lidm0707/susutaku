@@ -176,3 +176,17 @@ fn string_escapes_in_a_real_multi_line_file_are_kept() {
         other => panic!("expected a coding call, got {other:?}"),
     }
 }
+
+/// A real card run (qwen): the bare tag closed with the other form's tag, and
+/// `</parameter>` ended up in the file.
+#[test]
+fn a_bare_tag_closed_as_a_parameter_leaves_no_tag_in_the_file() {
+    let reply = "<invoke name=\"coding\"><parameter name=\"path\">NOTES.md</parameter>\n<code>One line.\n</parameter>\n</invoke>";
+    match ToolCall::parse(reply) {
+        Some(ToolCall::Coding { path, code }) => {
+            assert_eq!(path, "NOTES.md");
+            assert_eq!(code, "One line.");
+        }
+        other => panic!("not a coding call: {other:?}"),
+    }
+}

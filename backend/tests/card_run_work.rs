@@ -276,3 +276,12 @@ mod run_place {
         assert_eq!(run_place(Some(PINNED), &github()), want);
     }
 }
+
+#[test]
+fn prose_ends_the_run_once_the_agent_has_acted() {
+    use backend::app::card_run::is_final_answer;
+    assert!(is_final_answer("The newest commit is 7fd1a60.", true));
+    assert!(!is_final_answer("I would clone the repository.", false), "nothing was done yet");
+    assert!(!is_final_answer("Now I will add the file:", true), "announces the next step");
+    assert!(!is_final_answer("  ", true));
+}

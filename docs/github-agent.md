@@ -102,6 +102,9 @@ put it on a card and run it.
   After pulling this change: `podman rmi localhost/susutaku-sandbox:latest`
   inside the backend container (or `make sandbox-image` on a host install),
   then restart.
+- An agent set up with an older preset asks for basic commands (`printf`,
+  `sed`, `cp`, …): open a card of that agent → **git access** → **allow basic
+  file commands too**.
 - An agent's own cached image (`localhost/susutaku-agent-cache:<agent>`) is
   used only while it is built on the current default image; after a rebuild
   the agent starts from the new default by itself.

@@ -17,6 +17,11 @@ export const GIT_ALLOW = [
   GIT_RULE, "Shell(gh *)", "Shell(browser *)", "Shell(node *)", "Shell(cargo *)", "Shell(npm *)",
   "Shell(cd *)", "Shell(ls)", "Shell(ls *)", "Shell(pwd)", "Shell(cat *)", "Shell(head *)", "Shell(tail *)",
   "Shell(grep *)", "Shell(wc *)", "Shell(mkdir *)", "Shell(echo *)",
+  "Shell(printf *)", "Shell(od *)", "Shell(sed *)", "Shell(awk *)", "Shell(cut *)", "Shell(tr *)",
+  "Shell(sort)", "Shell(sort *)", "Shell(uniq)", "Shell(uniq *)", "Shell(diff *)", "Shell(find *)",
+  "Shell(touch *)", "Shell(cp *)", "Shell(mv *)", "Shell(test *)", "Shell(true)", "Shell(date)", "Shell(date *)",
+  "Shell(which *)", "Shell(file *)", "Shell(stat *)", "Shell(tree)", "Shell(tree *)",
+  "Shell(basename *)", "Shell(dirname *)", "Shell(rustc *)",
   NETWORK,
 ];
 
@@ -46,6 +51,9 @@ export interface GitAccess {
   /// git runs without asking.
   git: boolean;
   network: boolean;
+  /// Every rule of the current list is there; an agent set up earlier lacks
+  /// the newer ones and asks more often than it has to.
+  current: boolean;
   /// A bare `Shell` or `Network` deny rule: only a person lifts it, in the
   /// agent's settings.
   denied: boolean;
@@ -63,6 +71,7 @@ export function git_access(agent: Agent): GitAccess {
     shell,
     git: shell && !p.ask.includes(SHELL) && (p.allow.includes(SHELL) || p.allow.includes(GIT_RULE)),
     network: p.allow.includes(NETWORK) && !p.ask.includes(NETWORK) && !p.deny.includes(NETWORK),
+    current: p.allow.includes(SHELL) || GIT_ALLOW.every((rule) => p.allow.includes(rule)),
     denied,
   };
 }

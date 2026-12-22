@@ -43,6 +43,7 @@ export function GitAccessPanel({ agent, on_saved }: { agent: Agent; on_saved: ()
   if (id === "new") return null;
   const signed_in = vars?.some((v) => v.name === GITHUB_TOKEN_VAR) ?? false;
   const ready = access.git && access.network;
+  const outdated = ready && !access.current;
   const steps: { label: string; ok: boolean }[] = [
     { label: "run git without asking", ok: access.git },
     { label: "internet", ok: access.network },
@@ -50,7 +51,7 @@ export function GitAccessPanel({ agent, on_saved }: { agent: Agent; on_saved: ()
   ];
 
   return (
-    <details className="git-access" open={!ready}>
+    <details className="git-access" open={!ready || outdated}>
       <summary>
         <GitBranch size={13} /> git access — {ready ? (signed_in ? "ready" : "public repos only") : "off"}
       </summary>
@@ -61,7 +62,7 @@ export function GitAccessPanel({ agent, on_saved }: { agent: Agent; on_saved: ()
           </li>
         ))}
       </ul>
-      {!ready &&
+      {(!ready || outdated) &&
         (access.denied ? (
           <p className="agent-tool-hint">
             a deny rule on this agent blocks the shell or internet — change it in the agent's settings
@@ -74,7 +75,7 @@ export function GitAccessPanel({ agent, on_saved }: { agent: Agent; on_saved: ()
             disabled={busy}
             title="lets this agent run git, gh and build commands with internet, on every card and chat; force-push and repo delete stay denied"
           >
-            <GitBranch size={13} /> turn on git for {agent.name}
+            <GitBranch size={13} /> {outdated ? "allow basic file commands too" : `turn on git for ${agent.name}`}
           </button>
         ))}
       {vars && !signed_in && <AgentGithub agentId={id} vars={vars} on_env={load_env} />}

@@ -258,7 +258,12 @@ susutaku/
   message, with the card's newest `RETRY_CONTEXT_EVENTS` events as context;
   a question the last run waited on is dropped. The message is kept on the
   run record (`RunRecord.message`), so an approved or retried run goes on with
-  it. The work tree is fresh each time: unpushed files do not carry over.
+  it.
+  Between runs a card keeps its files (`infra/card_workspace.rs`): teardown
+  moves the workspace to `work/cards/<id>`, the next run (approval, retry,
+  message, run now) moves it back, unpushed commits included; dropped with
+  the card or after `KEEP_DAYS` without a run. A reply without a tool call
+  ends the run once the agent has done something (`is_final_answer`).
   Run events (`run_events.kind`): a run ends on `done` / `failed` / `waiting`
   (`end_event`; old rows say `final`), and `ask` / `allowed` record what a
   person did to start the next run. UI: `web_ui/src/features/cards/`
@@ -294,7 +299,8 @@ susutaku/
   `.mem`/`.wallet`, `SEED_MAX_FILES`/`SEED_MAX_BYTES` caps) and a
   transcript note saying so. Copies are one-way: the chat does not get the
   card's changes back. They come before the project's clone, which is
-  skipped when that chat already cloned the repository.
+  skipped when that chat already cloned the repository, and only on the
+  card's first run: later runs go on with the card's own files.
 
 ## Agent permissions (Claude Code-style)
 
@@ -337,7 +343,8 @@ susutaku/
   Unattended card runs stop instead: status `needs_approval`, card in review,
   answered via `POST /api/tasks/{id}/approval` — allow grants that exact call
   once (`agent_state.approved_calls`) and resumes the run with its prior
-  context; deny fails the card. "Always" saves the suggested rule on the agent
+  context (an approved shell command is run by the backend at the start of
+  that run, exactly as approved, not left to the model to repeat); deny fails the card. "Always" saves the suggested rule on the agent
   and is refused unless that rule covers the approved call.
 - Approval rounds (`approval_requests` table, SQL in
   `backend/src/infra/postgres/approval.rs`): every call a card or routine run
