@@ -120,6 +120,9 @@ async fn search_failure_does_not_abort_chat() {
         .await
         .expect("chat must survive a failed search tool");
 
-    assert_eq!(outcome.text, "done");
+    // the model asks for the same search until the tool limit: the answer
+    // says what ran and what did not
+    assert!(outcome.text.starts_with("done"), "{}", outcome.text);
+    assert!(outcome.text.contains("did not succeed"), "{}", outcome.text);
     assert!(outcome.searched);
 }

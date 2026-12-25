@@ -18,6 +18,8 @@ run becomes a scripted case first, then gets fixed.
 | transcript sized from `ctx_limit`      | 39/39 | 18/18 | 57/57 |
 | native call format, glued marker       | 44/44 | 19/19 | 63/63 |
 | files and JSON on the tool line        | 49/49 | 20/20 | 69/69 |
+| chat cases added, chat loop unchanged  | 49/56 | 25/25 | 74/81 |
+| chat loop fixed                        | 56/56 | 25/25 | 81/81 |
 
 The FIX cases were picked because they looked broken, so 0/33 says the
 suspicions were right, not that the old loop failed every run. The nine cases
@@ -30,6 +32,9 @@ Live (qwen4-35b-a3b, 3 small tasks a round):
 | `ctx_limit` step                      | 1      | 2/3        |
 | native call format, glued marker      | 4      | 10/12      |
 | files and JSON on the tool line       | 5      | 15/15      |
+
+Live chat turn (`--test chat_live`, same options: write a file, then report
+its real sha256; same model): 1/5 before the chat fixes, 5/5 after.
 
 One model and three easy tasks: this checks the harness, not the model. The
 old loop has no live score (it could not run without the board).
@@ -54,3 +59,16 @@ old loop has no live score (it could not run without the board).
   marks left in the command, a file cut at the length limit written half,
   a call quoted inside a heredoc run instead of the heredoc.
 - **Cancel** waited for the model turn, then still ran its tool call.
+
+Chat has its own loop (`backend/src/app/chat.rs`). Seen with glm-5.3-flash on
+a deployed stack: one file written eight times, the shell command never sent,
+then a made-up hash "from the real output". Causes:
+
+- **Results stood above the user's message and did not name their call**, so
+  every round read as a request not started yet. Now `You called: …` + result
+  follow the message, as in routines.
+- **Rewriting a file with the same content** was not a repeat.
+- **The answer forced by the tool limit** did not know a call was left. Now it
+  is told, and a line under the answer lists what ran and what did not.
+- **A `Tool results:` block written by the model** passed as an answer. It is
+  sent back once; if it stays, the same line is put under it.
