@@ -1,4 +1,4 @@
-//! Harness bench: the card work loop driven end to end by scripted model
+//! Harness bench: the card work loop and the chat loop driven end to end by scripted model
 //! replies, scored case by case. Set point: every case passes.
 //!
 //! Run: cargo test -p backend --test harness_bench -- --nocapture
@@ -6,6 +6,8 @@
 //!
 //! `FIX` cases are failures real models cause; `KEEP` cases are behavior a
 //! fix must not break. No model, database or sandbox is needed.
+
+mod harness_chat;
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -579,6 +581,7 @@ async fn harness_loop_score() {
     stopping(&mut s).await;
     context(&mut s).await;
     sandbox(&mut s);
+    harness_chat::cases(&mut s).await;
 
     println!("\n=== harness loop bench ===");
     for (kind, name, pass) in &s.rows {

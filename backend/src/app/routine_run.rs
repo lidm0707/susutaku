@@ -89,7 +89,7 @@ const NOTE_TASK_PANIC: &str = "tool task panicked";
 /// `<invoke>` block, a bad `TOOL:` line): nothing ran, here is the format.
 pub const NOTE_TOOL_MALFORMED: &str = "malformed tool call: nothing was run. A file is written with exactly <invoke name=\"coding\"><parameter name=\"path\">relative/path</parameter><parameter name=\"code\">complete file content</parameter></invoke>; other tools are one `TOOL:` line (like `TOOL: SEARCH <query>`). Repeat the call well-formed, or write the final answer.";
 pub const NOTE_TOOL_UNAVAILABLE: &str = "that tool is not available in a routine run: nothing was run. Only the tools listed above exist here. Write the final answer, or call an offered tool as one `TOOL:` line (like `TOOL: SEARCH <query>` / `TOOL: FETCH <url>`).";
-const CALLED_HEAD: &str = "\n\nYou called: ";
+pub(crate) const CALLED_HEAD: &str = "\n\nYou called: ";
 /// Appended once the tool rounds are used up: one last, tool-free reply.
 pub const FINAL_NOW: &str = "\n\nNo more tool calls are allowed. Write the final answer now from what you have — no TOOL line.";
 
@@ -1061,7 +1061,7 @@ fn with_files(mut text: String, folder: Option<&Path>, written: &[String]) -> St
     text
 }
 
-fn call_line(call: &ToolCall) -> String {
+pub(crate) fn call_line(call: &ToolCall) -> String {
     let (tool, subject) = PermissionGate::request(call);
     format!("{} {subject}", tool.as_str())
 }

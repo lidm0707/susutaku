@@ -404,6 +404,11 @@ susutaku/
   to `chat_messages`. Only the thread's own messages are read. In the UI,
   messages made in the tab use negative ids so they never collide with
   database ids of loaded messages.
+- Chat tool rounds (`ChatUseCase`, own loop, not `WorkLoop`): the calls of a
+  turn and their results go AFTER the user's message (`You called: …`), never
+  before it. At `TOOL_ROUNDS_MAX` a last answer is forced, with a line under it
+  that lists what really ran and what did not. Covered by the `chat:` cases of
+  `harness_bench`; live check: `tests/chat_live.rs` (`--ignored`).
 - `AGENT_RUN` in chat: one manager slot per (agent, chat) — key
   `agent#chat-<thread>` (`Manager::spawn_chat`); the agent's image cache is
   shared, files and context.md are not. The slot ends with the thread

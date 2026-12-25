@@ -3,6 +3,8 @@
 
 use std::sync::Arc;
 
+use crate::app::routine_run::{CALLED_HEAD, FINAL_NOW, call_line};
+use crate::app::work_loop::NOTE_ONE_CALL;
 use crate::domain::valueobject::{MemName, MemScope};
 use crate::domain::{
     ArtifactKind, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, GenStats,
@@ -47,6 +49,76 @@ const TOOL_MALFORMED: &str = "malformed tool line: nothing was run. The format i
 /// it just ran): the call is
 /// not run a second time (no double edit, run or Discord post).
 pub const TOOL_REPEATED: &str = "that exact call already ran in this turn and succeeded (its result is above); it was NOT run again. Do the NEXT step of the user's request with a different tool line, or answer.";
+/// Closes every prompt once a tool was called: the request stands above the
+/// results, so say what is left to do.
+const CHAT_NEXT_STEP: &str = "\n\nThe results above are real; a call that succeeded is done, do not send it again. If a step of the user's request has no result yet, do it now with one tool call. Otherwise answer from the results above; never write a tool result yourself.";
+/// Added to `FINAL_NOW` for the answer forced by the tool limit.
+const FINAL_HONEST: &str =
+    " Say plainly which steps were not done; never make up the result of a call that did not run.";
+/// Fed back when a reply holds a results block the model wrote itself.
+const NOTE_MADE_UP: &str = "your reply had a `Tool results:` block, but only the server writes those: nothing in that reply was run. Send the real tool call now, or answer without results you did not get.";
+/// Times a turn is sent back for that; after it the answer is only marked.
+const MADE_UP_MAX: usize = 1;
+/// Closes an answer that may claim more than was run.
+const REALLY_RAN: &str = "\n\n_Really run in this turn: ";
+const NOT_RUN: &str = " · Not run (tool limit reached): ";
+const RAN_NOTHING: &str = "nothing";
+const RAN_BADLY: &str = " (did not succeed)";
+/// Of each call named in that line.
+const RAN_CHARS: usize = 80;
+
+/// The model wrote the server's own results header, so it is playing the
+/// tool's part.
+fn makes_up_results(reply: &str) -> bool {
+    ToolCall::visible(reply)
+        .lines()
+        .any(|l| l.trim_matches(['*', '#', ' ']) == TOOL_RESULT_HEADER.trim())
+}
+
+/// Keep the newest content per file or note only: going back to an older one
+/// is a real change.
+fn note_written(written: &mut Vec<ToolCall>, done: ToolCall) {
+    let target = PermissionGate::request(&done);
+    written.retain(|w| PermissionGate::request(w) != target);
+    written.push(done);
+}
+
+/// A call as the model reads it back, with what tells it apart from another.
+fn called(call: &ToolCall) -> String {
+    match call {
+        ToolCall::AgentRun { cmd, .. } => format!("{}: {cmd}", call_line(call)),
+        ToolCall::Mcp { args, .. } => format!("{} {args}", call_line(call)),
+        _ => call_line(call),
+    }
+}
+
+/// The line under an answer that may claim more than was run.
+fn really_ran(trace: &[ToolUse], pending: Option<&ToolCall>) -> String {
+    let named = |line: &str| -> String {
+        let line = line.lines().next().unwrap_or_default().replace('`', "'");
+        format!("`{}`", line.chars().take(RAN_CHARS).collect::<String>())
+    };
+    let mut ran: Vec<(String, usize)> = Vec::new();
+    for u in trace {
+        let call = named(&format!("{:?} {}", u.kind, u.input));
+        let line = format!("{call}{}", if u.ok { "" } else { RAN_BADLY });
+        match ran.iter_mut().find(|(l, _)| *l == line) {
+            Some((_, times)) => *times += 1,
+            None => ran.push((line, 1)),
+        }
+    }
+    let ran: Vec<String> = ran
+        .into_iter()
+        .map(|(line, times)| if times > 1 { format!("{line} ×{times}") } else { line })
+        .collect();
+    let ran = match ran.is_empty() {
+        true => RAN_NOTHING.to_owned(),
+        false => ran.join(", "),
+    };
+    let missed = pending.map(|c| format!("{NOT_RUN}{}", named(&called(c))));
+    format!("{REALLY_RAN}{ran}{}_", missed.unwrap_or_default())
+}
+
 /// Repeated calls that cost no tool round; later repeats eat the budget so
 /// a model stuck on one line still ends the turn.
 pub const REPEAT_FREE_MAX: usize = 3;
@@ -419,7 +491,8 @@ impl ChatUseCase {
         }
     }
 
-    fn next_call(&self, reply: &GenReply, allow_tools: bool, rounds: usize) -> Option<ToolCall> {
+    /// The call to run now, and whether the reply held another one.
+    fn next_call(&self, reply: &GenReply, allow_tools: bool, rounds: usize) -> Option<(ToolCall, bool)> {
         if !allow_tools || rounds >= TOOL_ROUNDS_MAX {
             return None;
         }
@@ -427,13 +500,23 @@ impl ChatUseCase {
         if reply.text.contains(INTERRUPTED_NOTE) {
             return None;
         }
-        ToolCall::parse(&reply.text)
+        let found = ToolCall::find(&reply.text)?;
+        let more = ToolCall::parse(found.rest).is_some_and(|next| next != found.call);
+        Some((found.call, more))
     }
 
     /// A tool line was offered but does not parse: one corrective turn while
     /// budget remains, instead of dead-ending on the raw line.
     fn malformed_tool(&self, reply: &GenReply, allow_tools: bool, rounds: usize) -> bool {
         allow_tools && rounds < TOOL_ROUNDS_MAX && ToolCall::offers(&reply.text)
+    }
+
+    /// A finished reply with a results block of its own and no call.
+    fn made_up(&self, reply: &GenReply, allow_tools: bool, rounds: usize) -> bool {
+        allow_tools
+            && rounds < TOOL_ROUNDS_MAX
+            && !reply.text.contains(INTERRUPTED_NOTE)
+            && makes_up_results(&reply.text)
     }
 
     /// Deterministic work-request fallback (user option 2): the chat's agent
@@ -1036,22 +1119,38 @@ impl ChatUseCase {
         let mut last_good = (reply.text.clone(), reply.model.clone(), reply.stats);
 
         let mut rounds = 0usize;
+        // What this turn did so far, shown after the user's message: a round
+        // is one-shot, and a request that comes last reads as not started.
+        let mut log = String::new();
+        let mut made_up = 0usize;
         // The last board call that succeeded: the same call again is skipped.
         let mut done_board: Option<ToolCall> = None;
         // URLs already fetched in this turn, and the shell command that just
         // succeeded: asking again is answered with TOOL_REPEATED, not re-run.
         let mut fetched: Vec<String> = Vec::new();
         let mut last_shell: Option<String> = None;
+        // Files and notes as last written since a command ran: writing the
+        // same content again changes nothing.
+        let mut written: Vec<ToolCall> = Vec::new();
         let mut repeats = 0usize;
         loop {
-            let call = match self.next_call(&reply, allow_tools, rounds) {
+            let (call, more) = match self.next_call(&reply, allow_tools, rounds) {
                 Some(call) => call,
-                None if self.malformed_tool(&reply, allow_tools, rounds) => {
+                None if self.malformed_tool(&reply, allow_tools, rounds)
+                    || (made_up < MADE_UP_MAX
+                        && self.made_up(&reply, allow_tools, rounds)) =>
+                {
                     rounds += 1;
-                    context.push_str(TOOL_RESULT_HEADER);
-                    context.push_str(TOOL_MALFORMED);
+                    log.push_str(TOOL_RESULT_HEADER);
+                    log.push_str(match ToolCall::offers(&reply.text) {
+                        true => TOOL_MALFORMED,
+                        false => {
+                            made_up += 1;
+                            NOTE_MADE_UP
+                        }
+                    });
                     prompt = Prompt::build(
-                        &cmd.message,
+                        &format!("{}{log}{CHAT_NEXT_STEP}", cmd.message),
                         &context,
                         allow_tools,
                         cmd.board_token.is_some(),
@@ -1077,12 +1176,15 @@ impl ChatUseCase {
                 None => break,
             };
             rounds += 1;
+            log.push_str(CALLED_HEAD);
+            log.push_str(&called(&call));
             let runner = base_runner.clone();
             // Every call passes the permission gate before it runs.
             let repeated = done_board.as_ref() == Some(&call)
                 || match &call {
                     ToolCall::Fetch(url) => fetched.contains(url),
                     ToolCall::Shell(c) => last_shell.as_deref() == Some(c.as_str()),
+                    ToolCall::Coding { .. } | ToolCall::Memory { .. } => written.contains(&call),
                     _ => false,
                 };
             let mut verdict = PermissionGate::check(&policy, &call, false);
@@ -1098,8 +1200,8 @@ impl ChatUseCase {
                     rounds -= 1;
                 }
                 repeats += 1;
-                context.push_str(TOOL_RESULT_HEADER);
-                context.push_str(TOOL_REPEATED);
+                log.push_str(TOOL_RESULT_HEADER);
+                log.push_str(TOOL_REPEATED);
             } else if verdict.decision != Decision::Allow {
                 let (tool, subject) = PermissionGate::request(&call);
                 let note = PermissionGate::note(&verdict);
@@ -1109,11 +1211,12 @@ impl ChatUseCase {
                     &note,
                 ));
                 emit_tool(trace.last().expect("just pushed"));
-                context.push_str(TOOL_RESULT_HEADER);
-                context.push_str(&note);
+                log.push_str(TOOL_RESULT_HEADER);
+                log.push_str(&note);
             } else {
                 // only an unbroken run of the same command counts as a repeat
                 last_shell = None;
+                let done = call.clone();
                 match call {
                     ToolCall::Search(query) if tools.allows(ToolKind::Search) => {
                         searched = true;
@@ -1124,8 +1227,8 @@ impl ChatUseCase {
                         trace.push(ToolUse::new(ToolKind::Search, &query, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let note = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&note);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&note);
                     }
                     ToolCall::Fetch(url) if tools.allows(ToolKind::Fetch) => {
                         let result = self.fetch_blocking(&url).await;
@@ -1135,10 +1238,11 @@ impl ChatUseCase {
                         trace.push(ToolUse::new(ToolKind::Fetch, &url, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let page = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&page);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&page);
                     }
                     ToolCall::Shell(shell_cmd) if tools.allows(ToolKind::Shell) => {
+                        written.clear();
                         let result = self
                             .shell_blocking_on(Arc::clone(&runner), &shell_cmd, network)
                             .await;
@@ -1156,8 +1260,8 @@ impl ChatUseCase {
                         trace.push(use_);
                         emit_tool(trace.last().expect("just pushed"));
                         let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&out);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&out);
                     }
                     ToolCall::Coding { path, code } if tools.allows(ToolKind::Coding) => {
                         let bytes = code.len();
@@ -1172,12 +1276,13 @@ impl ChatUseCase {
                         let mut use_ = ToolUse::new(ToolKind::Coding, &label, &result);
                         if result.is_ok() {
                             use_ = use_.with_artifact(&label_path);
+                            note_written(&mut written, done);
                         }
                         trace.push(use_);
                         emit_tool(trace.last().expect("just pushed"));
                         let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&out);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&out);
                     }
                     ToolCall::AgentRun { agent, cmd } if tools.allows(ToolKind::Agent) => {
                         let label = format!("run {agent}: {cmd}");
@@ -1196,8 +1301,8 @@ impl ChatUseCase {
                         trace.push(ToolUse::new(ToolKind::Agent, &label, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&out);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&out);
                     }
                     ToolCall::Mcp { server, tool, args } if tools.allows(ToolKind::Mcp) => {
                         let label = format!("{server}.{tool} {args}");
@@ -1205,19 +1310,22 @@ impl ChatUseCase {
                         trace.push(ToolUse::new(ToolKind::Mcp, &label, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&out);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&out);
                     }
                     ToolCall::Memory { scope, name, text } if tools.allows(ToolKind::Memory) => {
                         let label = format!("{} {}", scope.as_str(), name.file_name());
                         let result = self
                             .save_memory(env, cmd.project_id, scope, name, text)
                             .await;
+                        if result.is_ok() {
+                            note_written(&mut written, done);
+                        }
                         trace.push(ToolUse::new(ToolKind::Memory, &label, &result));
                         emit_tool(trace.last().expect("just pushed"));
                         let out = result.unwrap_or_else(|e| format!("{TOOL_ERROR}{e}"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&out);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&out);
                     }
                     call if Self::board_kind(&call).is_some_and(|k| tools.allows(k)) => {
                         let token = cmd.board_token.clone();
@@ -1252,19 +1360,23 @@ impl ChatUseCase {
                             artifacts: Vec::new(),
                         });
                         emit_tool(trace.last().expect("just pushed"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(&format!("{op_name}: {out}"));
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(&format!("{op_name}: {out}"));
                     }
                     _ => {
                         trace.push(ToolUse::denied(ToolKind::Search, ""));
                         emit_tool(trace.last().expect("just pushed"));
-                        context.push_str(TOOL_RESULT_HEADER);
-                        context.push_str(TOOL_DENIED);
+                        log.push_str(TOOL_RESULT_HEADER);
+                        log.push_str(TOOL_DENIED);
                     }
                 }
             }
+            if more {
+                log.push('\n');
+                log.push_str(NOTE_ONE_CALL);
+            }
             prompt = Prompt::build(
-                &cmd.message,
+                &format!("{}{log}{CHAT_NEXT_STEP}", cmd.message),
                 &context,
                 allow_tools,
                 cmd.board_token.is_some(),
@@ -1315,17 +1427,29 @@ impl ChatUseCase {
         // Tool budget exhausted while the model still wants a tool: force a
         // final answer on the gathered context, without the tool offer.
         if allow_tools && rounds > 0 && ToolCall::offers(&reply.text) {
+            let pending = ToolCall::parse(&reply.text);
             reply = match self
                 .infer(
                     &engine,
-                    Prompt::build(&cmd.message, &context, false, false, &tools),
+                    Prompt::build(
+                        &format!("{}{log}{FINAL_NOW}{FINAL_HONEST}", cmd.message),
+                        &context,
+                        false,
+                        false,
+                        &tools,
+                    ),
                     None,
                     cmd.max_tokens,
                     think,
                 )
                 .await
             {
-                Ok(r) => r,
+                Ok(mut r) => {
+                    if !ToolCall::offers(&r.text) {
+                        r.text.push_str(&really_ran(&trace, pending.as_ref()));
+                    }
+                    r
+                }
                 Err(e) => {
                     tracing::warn!("chat final answer inference failed: {e}");
                     return Ok(self
@@ -1333,6 +1457,8 @@ impl ChatUseCase {
                         .await);
                 }
             };
+        } else if made_up > 0 && makes_up_results(&reply.text) {
+            reply.text.push_str(&really_ran(&trace, None));
         }
 
         Ok(self
