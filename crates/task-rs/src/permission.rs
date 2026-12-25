@@ -352,7 +352,8 @@ impl Permissions {
     /// hitting a deny rule denies the whole command, and an allow rule only
     /// applies when EVERY segment is allowed — `cargo test && rm -rf /`
     /// never rides on a `Shell(cargo test*)` allow. Command substitution
-    /// cannot be split safely, so it never matches an allow rule.
+    /// cannot be split safely, so it never matches an allow rule; the same
+    /// marks inside single quotes are plain text ([`has_substitution`]).
     fn decide_shell(&self, req: &Request<'_>) -> Verdict {
         let segments = shell_segments(req.subject);
         for seg in &segments {
@@ -368,7 +369,7 @@ impl Permissions {
                 return Verdict::rule(Decision::Ask, rule);
             }
         }
-        let substitution = SUBSTITUTION_MARKERS.iter().any(|m| req.subject.contains(m));
+        let substitution = has_substitution(req.subject);
         if !substitution && !segments.is_empty() {
             let matched: Option<Vec<&Rule>> = segments
                 .iter()
@@ -436,6 +437,64 @@ fn is_legacy_rule(text: &str) -> bool {
 /// as two `&`.
 const SHELL_SEPARATORS: [&str; 6] = ["&&", "||", ";", "|", "&", "\n"];
 const SUBSTITUTION_MARKERS: [&str; 3] = ["$(", "`", "<("];
+
+/// Commands that run their (quoted) arguments as shell code.
+const SHELL_RUNNERS: [&str; 11] = [
+    "sh", "bash", "dash", "zsh", "ksh", "ash", "busybox", "eval", "trap", "xargs", "ssh",
+];
+
+/// Whether `cmd` may run a command substitution. Marks inside single quotes
+/// are text to the shell (`git commit -m 'use `main`'`) and do not count,
+/// unless the quotes cannot be trusted ([`outside_single_quotes`]) or another
+/// shell may run the quoted text.
+fn has_substitution(cmd: &str) -> bool {
+    let marked = |text: &str| SUBSTITUTION_MARKERS.iter().any(|m| text.contains(m));
+    if !marked(cmd) {
+        return false;
+    }
+    let Some(outside) = outside_single_quotes(cmd) else {
+        return true;
+    };
+    let runs_text = outside
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.')))
+        .any(|word| SHELL_RUNNERS.contains(&word));
+    marked(&outside) || runs_text
+}
+
+/// `cmd` without its single-quoted text. `None` when a quote mark may mean
+/// something else: here-documents, comments, `$'…'`, or a quote left open.
+fn outside_single_quotes(cmd: &str) -> Option<String> {
+    const HEREDOC: &str = "<<";
+    let mut outside = String::with_capacity(cmd.len());
+    let mut in_double = false;
+    let mut chars = cmd.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                outside.push(c);
+                outside.extend(chars.next());
+                continue;
+            }
+            '"' => in_double = !in_double,
+            '\'' if !in_double => {
+                if outside.ends_with('$') {
+                    return None;
+                }
+                outside.push(c);
+                // the closing quote must be there
+                chars.by_ref().find(|q| *q == '\'')?;
+            }
+            '#' if !in_double
+                && !outside.ends_with(|p: char| !p.is_whitespace() && !";|&()".contains(p)) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        outside.push(c);
+    }
+    (!in_double && !outside.contains(HEREDOC)).then_some(outside)
+}
 
 /// Stands in for the `&` of a file-descriptor copy while splitting.
 const FD_DUP_MASK: char = '\u{1}';
@@ -545,7 +604,7 @@ pub fn suggest_rule(tool: PermTool, subject: &str) -> Option<Rule> {
     let pattern = match tool {
         PermTool::Shell => {
             let segments = shell_segments(subject);
-            let substitution = SUBSTITUTION_MARKERS.iter().any(|m| subject.contains(m));
+            let substitution = has_substitution(subject);
             if segments.len() != 1 || substitution {
                 return None;
             }

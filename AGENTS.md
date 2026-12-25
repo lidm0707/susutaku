@@ -331,7 +331,8 @@ susutaku/
   `mount`, `rm -rf /…`/`~…`, `Coding(*.env)`) — the way to run unattended
   without asks, since bypass never applies there.
   Shell rules are matched per chained segment; command substitution never
-  matches an allow rule.
+  matches an allow rule. Its marks inside single quotes are text and do not
+  count (`has_substitution`), unless another shell may run that text.
 - `Network` (no pattern — podman networking is all-or-nothing): sandbox card
   runs AND chat `SHELL` commands get outbound internet ONLY with a `Network`
   allow rule on the agent; no mode turns it on. Per agent: one agent can be

@@ -358,3 +358,53 @@ fn fd_copies_do_not_split_a_command() {
         Decision::Deny
     );
 }
+
+/// Seen on a real card: an agent with a plain `Shell` rule parked on Markdown
+/// marks inside single quotes, which a shell never runs.
+#[test]
+fn substitution_marks_in_single_quotes_are_text() {
+    let p = policy("acceptEdits", &["Shell"], &[], &["Shell(sudo *)"]);
+    for cmd in [
+        "git switch -c docs/x && printf '\\n## Usage\\nBase it on `main`; use `docs/`.\\n' >> README.md && git push",
+        "git commit -m 'explain $(id) and <(x)'",
+        "echo \"it's\" 'and `this`'",
+        "echo it\\'s 'and `this`'",
+    ] {
+        assert_eq!(
+            decide_unattended(&p, PermTool::Shell, cmd),
+            Decision::Allow,
+            "{cmd}"
+        );
+    }
+    // a deny rule still reads the quoted text
+    assert_eq!(
+        decide(&p, PermTool::Shell, "echo 'a `b`' && sudo ls"),
+        Decision::Deny
+    );
+}
+
+#[test]
+fn substitution_a_shell_would_run_still_asks() {
+    let p = policy("default", &["Shell"], &[], &[]);
+    for cmd in [
+        "echo `id`",
+        "echo \"`id`\"",
+        "echo \"'`id`'\"",
+        "echo \"it's $(id) it's\"",
+        "echo 'a' `id` 'b'",
+        "echo \\'`id`\\'",
+        "echo 'open `id`",
+        // quotes mean something else in these places
+        "echo $'\\'' `id` '",
+        "cat <<EOF\n'$(id)'\nEOF",
+        "ls # don't\necho $(id) # it's",
+        // the quoted text is run by another shell
+        "bash -c 'echo `id`'",
+        "/bin/sh -c 'echo $(id)'",
+        "eval 'echo `id`'",
+        "ls | xargs -I{} sh -c 'echo `id`'",
+        "trap 'echo `id`' EXIT",
+    ] {
+        assert_eq!(decide(&p, PermTool::Shell, cmd), Decision::Ask, "{cmd}");
+    }
+}
