@@ -436,7 +436,7 @@ fn is_legacy_rule(text: &str) -> bool {
 /// Separators that chain shell commands; longest first so `&&` is not seen
 /// as two `&`.
 const SHELL_SEPARATORS: [&str; 6] = ["&&", "||", ";", "|", "&", "\n"];
-const SUBSTITUTION_MARKERS: [&str; 3] = ["$(", "`", "<("];
+const SUBSTITUTION_MARKERS: [&str; 4] = ["$(", "`", "<(", ">("];
 
 /// Commands that run their (quoted) arguments as shell code.
 const SHELL_RUNNERS: [&str; 11] = [
