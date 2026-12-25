@@ -87,6 +87,19 @@ pub enum ToolCall {
     },
 }
 
+/// The first tool call of a reply.
+#[derive(Debug)]
+pub struct FoundCall<'a> {
+    pub call: ToolCall,
+    /// False when the call itself is unfinished: no `</invoke>`, or an open
+    /// heredoc or quote. Such a call in a cut-off reply must not run.
+    pub closed: bool,
+    /// The reply after the call.
+    pub rest: &'a str,
+}
+
+const THINK_OPEN: &str = "<think>";
+const THINK_CLOSE: &str = "</think>";
 const TOOL_PREFIX: &str = "TOOL:";
 const DESC_SEP: &str = " | ";
 const INVOKE_OPEN: &str = "<invoke";
@@ -101,17 +114,61 @@ const PARAM_CLOSE_GLUED: &str = "</parameter name=\"";
 const PARAM_CLOSE_SPLIT: &str = "</parameter><parameter name=\"";
 /// `<invoke name="` — any such block offers a tool, even a broken one.
 const INVOKE_NAMED: &str = "<invoke name=\"";
+/// A model's own call format (Qwen, Hermes).
+const NATIVE_CALL: &str = "<tool_call>";
+const NATIVE_CALL_CLOSE: &str = "</tool_call>";
+const NATIVE_FUNCTION: &str = "<function=";
+const NATIVE_FUNCTION_CLOSE: &str = "</function>";
+const NATIVE_PARAM: &str = "<parameter=";
+const NATIVE_OPENS: [&str; 2] = [NATIVE_CALL, NATIVE_FUNCTION];
+const PARAM_OPEN: &str = "<parameter name=\"";
+const CODE_FENCE: &str = "```";
+const MARKDOWN_EXT: &str = ".md";
 /// Heredoc operator in a shell command: its body sits on the next lines.
 const HEREDOC: &str = "<<";
 /// A line ending like a sentence is prose, not a command.
 const SENTENCE_ENDS: &[char] = &['.', ':', '!', '?'];
+/// Markdown a model wraps around a call: code (longest first) and bold.
+const MARKUP: &[&str] = &["```", "`", "**"];
+/// A command line ending with one of these goes on on the next line.
+const LINE_JOINS: &[&str] = &["\\", "&&", "||", "|"];
+/// Shell blocks: first word → the word that closes them.
+const SHELL_BLOCKS: &[(&str, &str)] = &[
+    ("for", "done"),
+    ("while", "done"),
+    ("until", "done"),
+    ("if", "fi"),
+    ("case", "esac"),
+];
+/// Every kind a `TOOL:` line may name.
+const TOOL_KINDS: &[&str] = &[
+    TOOL_SEARCH,
+    TOOL_FETCH,
+    TOOL_SHELL,
+    TOOL_CARD_CREATE,
+    TOOL_CARD_RUN,
+    TOOL_CARD_AGENT,
+    TOOL_CARD_IMAGE,
+    TOOL_CARD_FIND,
+    TOOL_ROUTINE_CREATE,
+    TOOL_ROUTINE_CRON,
+    TOOL_ROUTINE_AGENT,
+    TOOL_ROUTINE_DELETE,
+    TOOL_ROUTINE_SHOW,
+    TOOL_ROUTINE_RUN,
+    TOOL_ROUTINE_EDIT,
+    TOOL_BOARD_LIST,
+    TOOL_AGENT_RUN,
+    TOOL_MCP,
+    TOOL_MEMORY,
+    TOOL_CODING,
+    TOOL_CODING_ALIAS,
+];
 /// A line starting with one of these continues the command before it.
 const CHAIN_STARTS: &[&str] = &["&&", "||", "|", ";"];
 /// `\n` / `\r\n` written as text (backslash + letter) in a one-line note.
 const ESCAPED_NL: &str = "\\n";
 const ESCAPED_CRLF: &str = "\\r\\n";
-/// Line continuation at the end of a shell line.
-const LINE_CONT: char = '\\';
 const XML_SEARCH: &str = "search";
 const XML_FETCH: &str = "fetch";
 const XML_SHELL: &str = "shell";
@@ -136,6 +193,9 @@ const XML_AGENT_RUN: &str = "agent_run";
 const XML_MCP: &str = "mcp";
 const XML_MEMORY: &str = "memory";
 const TOOL_MEMORY: &str = "MEMORY";
+/// Files belong in an `<invoke>` block; on a tool line see `parse_block_arg`.
+const TOOL_CODING: &str = "CODING";
+const TOOL_CODING_ALIAS: &str = "WRITE_FILE";
 const TOOL_SEARCH: &str = "SEARCH";
 const TOOL_FETCH: &str = "FETCH";
 const TOOL_SHELL: &str = "SHELL";
@@ -165,64 +225,96 @@ const IMAGE_CLEAR: &str = "clear";
 impl ToolCall {
     /// True when the reply offers a tool (TOOL: line or XML call) even if the
     /// line is malformed and would not parse — used to feed an error back to
-    /// the model instead of dead-ending on the raw line.
+    /// the model instead of dead-ending on the raw line. Prose that only
+    /// names the marker ("documented the TOOL: marker") offers nothing.
     pub fn offers(reply: &str) -> bool {
-        let visible = reply
-            .split_once("</think>")
-            .map(|(_, after)| after)
-            .unwrap_or(reply);
-        if Self::parse_xml(visible).is_some() || visible.contains(INVOKE_NAMED) {
-            return true;
-        }
-        !Self::tool_args(visible).is_empty()
+        let text = Self::visible(reply);
+        text.contains(INVOKE_NAMED)
+            || NATIVE_OPENS.iter().any(|open| text.contains(open))
+            || Self::find(reply).is_some()
+            || markers(text).any(|at| offers_kind(text, at))
     }
 
-    /// First tool call in the reply after the `</think>` block, if any. The
-    /// marker may sit mid-line after prose ("... sent. TOOL: SHELL ls") —
-    /// every word-boundary occurrence is tried until one parses.
+    /// First tool call in the reply after the `</think>` block, if any.
     pub fn parse(reply: &str) -> Option<Self> {
-        let visible = reply
-            .split_once("</think>")
-            .map(|(_, after)| after)
-            .unwrap_or(reply);
-        if let Some(call) = Self::parse_xml(visible) {
-            return Some(call);
-        }
-        Self::tool_args(visible)
-            .into_iter()
-            .find_map(Self::from_arg)
+        Self::find(reply).map(|found| found.call)
     }
 
-    /// Argument text after every word-boundary `TOOL:` occurrence, in order.
-    fn tool_args(visible: &str) -> Vec<&str> {
-        let lower = visible.to_lowercase();
-        let marker = TOOL_PREFIX.to_lowercase();
-        let bytes = visible.as_bytes();
-        lower
-            .match_indices(marker.as_str())
-            .filter(|(i, _)| {
-                // word boundary: not glued to a letter/digit before the
-                // marker — except the exact upper-case `TOOL:` a model
-                // glued to its prose ("…read the outputTOOL: SHELL ls")
-                i.checked_sub(1)
-                    .is_none_or(|p| !bytes[p].is_ascii_alphanumeric())
-                    || visible[*i..].starts_with(TOOL_PREFIX)
-            })
-            .map(|(i, _)| {
-                let rest = &visible[i + TOOL_PREFIX.len()..];
-                rest[..command_end(rest)].trim()
-            })
-            .collect()
+    /// The reply without its thinking; empty while the thinking never ended.
+    pub fn visible(reply: &str) -> &str {
+        match reply.split_once(THINK_CLOSE) {
+            Some((_, after)) => after,
+            None if reply.trim_start().starts_with(THINK_OPEN) => "",
+            None => reply,
+        }
+    }
+
+    /// First tool call of the reply and where it ends. The two forms are
+    /// read in the order they are written, so a call quoted inside another
+    /// one (a heredoc body, a file block) is never taken for a call. The
+    /// marker may sit mid-line after prose ("... sent. TOOL: SHELL ls").
+    pub fn find(reply: &str) -> Option<FoundCall<'_>> {
+        let text = Self::visible(reply);
+        let mut from = 0;
+        loop {
+            let (at, form) = next_form(&text[from..])?;
+            let at = from + at;
+            let (call, end, closed) = match form {
+                CallForm::Line => {
+                    let start = at + TOOL_PREFIX.len();
+                    let rest = &text[start..];
+                    if let Some((call, len, closed)) = Self::parse_block_arg(rest) {
+                        return Some(FoundCall {
+                            call,
+                            closed,
+                            rest: &rest[len..],
+                        });
+                    }
+                    let (mut len, closed) = command_end(rest);
+                    if let Some(end) = markup_end(&text[..at], &rest[..len]) {
+                        len = end;
+                    }
+                    let call = Self::from_arg(&rest[..len]);
+                    // not a call: only the marker is passed over
+                    let end = if call.is_some() { start + len } else { start };
+                    (call, end, closed)
+                }
+                CallForm::Native => {
+                    let block = native_block(&text[at..]);
+                    let call = Self::parse_native(block.text);
+                    (call, at + block.text.len(), block.closed)
+                }
+                CallForm::Invoke => {
+                    let block = invoke_block(&text[at..]);
+                    let call = Self::parse_xml(block.text);
+                    // prose that only names the tag hides nothing after it
+                    let len = match block.closed || block.text.starts_with(INVOKE_NAMED) {
+                        true => block.text.len(),
+                        false => INVOKE_OPEN.len(),
+                    };
+                    (call, at + len, block.closed)
+                }
+            };
+            if let Some(call) = call {
+                return Some(FoundCall {
+                    call,
+                    closed,
+                    rest: &text[end..],
+                });
+            }
+            from = end;
+        }
     }
 
     /// Builds a call from the text after `TOOL:` (kind + argument).
     fn from_arg(arg: &str) -> Option<Self> {
         let arg = arg.trim();
-        let (kind, arg) = match arg.split_once(' ') {
+        let (kind, arg) = match arg.split_once(char::is_whitespace) {
             Some((kind, arg)) => (kind, arg.trim()),
             None => (arg, ""),
         };
         match kind.to_uppercase().as_str() {
+            TOOL_SEARCH | TOOL_FETCH | TOOL_SHELL if arg.is_empty() => None,
             TOOL_SEARCH => Some(Self::Search(arg.to_string())),
             TOOL_FETCH => Some(Self::Fetch(arg.to_string())),
             TOOL_SHELL => Some(Self::Shell(arg.to_string())),
@@ -416,6 +508,79 @@ impl ToolCall {
         }
     }
 
+    /// The format a model was trained on, seen from Qwen when it forgets
+    /// ours: `<function=shell><parameter=command>ls</parameter></function>`,
+    /// the command right in the tag (`<function=SHELL ls`), or
+    /// `<tool_call>{"name": "shell", "arguments": {…}}</tool_call>`.
+    fn parse_native(block: &str) -> Option<Self> {
+        let Some((_, after)) = block.split_once(NATIVE_FUNCTION) else {
+            let json = block.strip_prefix(NATIVE_CALL)?.trim();
+            let json = json.strip_suffix(NATIVE_CALL_CLOSE).unwrap_or(json);
+            let value: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+            return Self::parse_named(
+                value.get("name")?.as_str()?,
+                &json_params(value.get("arguments")?)?,
+            );
+        };
+        let name_end = after.find(|c: char| c == '>' || c.is_whitespace())?;
+        let (name, body) = (&after[..name_end], &after[name_end..]);
+        if let Some(body) = body.strip_prefix('>') {
+            let mut params = String::new();
+            for part in body.split(NATIVE_PARAM).skip(1) {
+                let (key, value) = part.split_once('>')?;
+                params.push_str(&format!("{PARAM_OPEN}{key}\">{value}"));
+            }
+            return Self::parse_named(name, &params);
+        }
+        let ends = [PARAM_CLOSE, NATIVE_FUNCTION_CLOSE, NATIVE_CALL_CLOSE];
+        let end = ends.iter().filter_map(|e| body.find(e)).min();
+        let arg = body[..end.unwrap_or(body.len())].trim();
+        Self::from_arg(&format!("{name} {arg}"))
+    }
+
+    /// A tool line whose argument is not one line of text: JSON
+    /// (`TOOL: coding {"path": …}`), or a file as a code block under
+    /// `TOOL: coding <path>`. Returns the call, its length after `TOOL:` and
+    /// whether it is whole.
+    fn parse_block_arg(rest: &str) -> Option<(Self, usize, bool)> {
+        let kind = rest.split_whitespace().next()?;
+        let kind_end = rest.find(kind)? + kind.len();
+        let after = &rest[kind_end..];
+        let arg = after.trim_start();
+        let arg_at = rest.len() - arg.len();
+        if arg.starts_with('{') {
+            let mut values = serde_json::Deserializer::from_str(arg).into_iter();
+            let value: serde_json::Value = values.next()?.ok()?;
+            let call = Self::parse_named(kind, &json_params(&value)?)?;
+            return Some((call, arg_at + values.byte_offset(), true));
+        }
+        let kind = kind.to_lowercase();
+        if kind != XML_CODING && kind != XML_CODING_ALIAS {
+            return None;
+        }
+        let (path, body) = after.split_once('\n')?;
+        let path = path.trim().trim_matches(['`', '*']).to_string();
+        let code_at = body.find('\n').filter(|_| body.starts_with(CODE_FENCE))? + 1;
+        if path.is_empty() || path.contains(char::is_whitespace) {
+            return None;
+        }
+        let code = &body[code_at..];
+        let mut closes = fence_lines(code);
+        // a Markdown file holds code blocks of its own: its last fence closes
+        let close = match path.ends_with(MARKDOWN_EXT) {
+            true => closes.last(),
+            false => closes.next(),
+        };
+        let end = close.unwrap_or(code.len());
+        let used = rest.len() - code.len() + close.map_or(end, |at| at + CODE_FENCE.len());
+        let code = code[..end].trim_end_matches('\n').to_string();
+        Some((Self::Coding { path, code }, used, close.is_some()))
+    }
+
+    fn parse_named(name: &str, params: &str) -> Option<Self> {
+        Self::parse_xml(&format!("{INVOKE_NAMED}{name}\">{params}{INVOKE_CLOSE}"))
+    }
+
     /// `ROUTINE_CREATE <m h dom mon dow> <agent> <name> [| <instruction>]`.
     fn parse_routine_create(arg: &str) -> Option<Self> {
         let mut words = arg.split_whitespace();
@@ -519,37 +684,262 @@ pub fn unescape_one_line(text: &str) -> String {
     text.replace(ESCAPED_CRLF, "\n").replace(ESCAPED_NL, "\n")
 }
 
-/// End of the argument after `TOOL:`: the first line, except that a
-/// `SHELL` / `AGENT_RUN` command keeps its heredoc body (through the
-/// delimiter line) and lines joined by a trailing `\\`.
-fn command_end(rest: &str) -> usize {
-    let first_end = rest.find('\n').unwrap_or(rest.len());
-    let kind = rest[..first_end]
-        .split_whitespace()
+/// Every word-boundary `TOOL:` in `text`, in order.
+fn markers(text: &str) -> impl Iterator<Item = usize> + '_ {
+    // ASCII only, so byte offsets stay those of `text`
+    let lower = text.to_ascii_lowercase();
+    let marker = TOOL_PREFIX.to_ascii_lowercase();
+    let found: Vec<usize> = lower.match_indices(&marker).map(|(i, _)| i).collect();
+    found.into_iter().filter(move |i| {
+        // word boundary: not glued to a letter/digit before the marker —
+        // except the exact upper-case `TOOL:` a model glued to its prose
+        // ("…read the outputTOOL: SHELL ls")
+        i.checked_sub(1)
+            .is_none_or(|p| !text.as_bytes()[p].is_ascii_alphanumeric())
+            || text[*i..].starts_with(TOOL_PREFIX)
+    })
+}
+
+/// Whether the marker at `at` offers a tool: a known kind follows, or it
+/// opens its line and names something tool-shaped (`TOOL: GIT status`).
+fn offers_kind(text: &str, at: usize) -> bool {
+    let rest = &text[at + TOOL_PREFIX.len()..];
+    let kind = rest.split_whitespace().next().unwrap_or_default();
+    let kind = kind.trim_end_matches(['`', '*']);
+    let opens_line = text[..at]
+        .rsplit('\n')
         .next()
-        .unwrap_or_default()
-        .to_uppercase();
+        .is_none_or(|l| l.trim_matches(['`', '*', ' ', '\t']).is_empty());
+    TOOL_KINDS.iter().any(|k| k.eq_ignore_ascii_case(kind))
+        || (opens_line
+            && !kind.is_empty()
+            && kind.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+}
+
+/// Where the argument ends when the call is wrapped in Markdown
+/// (`` `TOOL: SHELL ls` ``, `**TOOL: SHELL ls**`): at the closing mark.
+fn markup_end(before: &str, arg: &str) -> Option<usize> {
+    let mark = MARKUP.iter().find(|m| before.ends_with(**m))?;
+    match *mark {
+        "**" => arg.trim_end().strip_suffix(mark).map(str::len),
+        code => arg.find(code),
+    }
+}
+
+/// A JSON object as `<parameter>` tags.
+fn json_params(value: &serde_json::Value) -> Option<String> {
+    let params = value.as_object()?.iter().map(|(k, v)| {
+        let v = v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        format!("{PARAM_OPEN}{k}\">{v}{PARAM_CLOSE}")
+    });
+    Some(params.collect())
+}
+
+/// Start of every line that is only a closing code fence.
+fn fence_lines(code: &str) -> impl Iterator<Item = usize> + '_ {
+    let mut at = 0;
+    code.split_inclusive('\n').filter_map(move |line| {
+        let start = at;
+        at += line.len();
+        (line.trim_end() == CODE_FENCE).then_some(start)
+    })
+}
+
+/// The ways a reply may write a tool call.
+#[derive(Clone, Copy)]
+enum CallForm {
+    /// `TOOL: KIND …`
+    Line,
+    /// `<invoke name="…">`
+    Invoke,
+    /// The model's own format, see `ToolCall::parse_native`.
+    Native,
+}
+
+/// The first call-shaped place in `text`.
+fn next_form(text: &str) -> Option<(usize, CallForm)> {
+    let native = NATIVE_OPENS.iter().filter_map(|open| text.find(open)).min();
+    [
+        (markers(text).next(), CallForm::Line),
+        (text.find(INVOKE_OPEN), CallForm::Invoke),
+        (native, CallForm::Native),
+    ]
+    .into_iter()
+    .filter_map(|(at, form)| Some((at?, form)))
+    .min_by_key(|(at, _)| *at)
+}
+
+/// A native call block up to its closing tag, else the rest of the text.
+fn native_block(text: &str) -> InvokeBlock<'_> {
+    let close = match text.starts_with(NATIVE_CALL) {
+        true => NATIVE_CALL_CLOSE,
+        false => NATIVE_FUNCTION_CLOSE,
+    };
+    let end = text.find(close).map(|i| i + close.len());
+    InvokeBlock {
+        text: &text[..end.unwrap_or(text.len())],
+        closed: end.is_some(),
+    }
+}
+
+/// Where a second marker is glued to the command (`rustc --versionTool:
+/// SHELL`): the model started its next call without a line break.
+fn glued_marker(line: &str) -> Option<usize> {
+    let lower = line.to_ascii_lowercase();
+    let marker = TOOL_PREFIX.to_ascii_lowercase();
+    lower.match_indices(&marker).map(|(i, _)| i).find(|i| {
+        let glued = line[..*i].ends_with(|c: char| c.is_alphanumeric());
+        let kind = line[i + marker.len()..].split_whitespace().next();
+        glued && kind.is_some_and(|k| TOOL_KINDS.contains(&k))
+    })
+}
+
+/// One `<invoke …>` block: up to its `</invoke>`, else the rest of the text.
+struct InvokeBlock<'a> {
+    text: &'a str,
+    closed: bool,
+}
+
+fn invoke_block(text: &str) -> InvokeBlock<'_> {
+    match text.find(INVOKE_CLOSE) {
+        Some(end) => InvokeBlock {
+            text: &text[..end + INVOKE_CLOSE.len()],
+            closed: true,
+        },
+        None => InvokeBlock {
+            text,
+            closed: false,
+        },
+    }
+}
+
+/// End of the argument after `TOOL:` and whether the command is whole. It is
+/// the first line, except that a `SHELL` / `AGENT_RUN` command keeps what
+/// belongs to it: a heredoc body, joined lines, an open quote, a block
+/// (`for … done`), or the command itself when it starts on the next line.
+fn command_end(rest: &str) -> (usize, bool) {
+    let first_end = line_end(rest, 0);
+    if let Some(end) = glued_marker(&rest[..first_end]) {
+        return (end, true);
+    }
+    let mut words = rest[..first_end].split_whitespace();
+    let kind = words.next().unwrap_or_default().to_uppercase();
     if kind != TOOL_SHELL && kind != TOOL_AGENT_RUN {
-        return first_end;
+        return (first_end, true);
     }
     let mut end = first_end;
-    // trailing-backslash continuation
-    while end < rest.len() && rest[..end].trim_end().ends_with(LINE_CONT) {
+    if words.next().is_none() {
+        let next = line_end(rest, end + 1);
+        if !starts_command(rest.get(end + 1..next).unwrap_or_default()) {
+            return (end, true);
+        }
+        end = next;
+    }
+    while end < rest.len() && joins_next(&rest[..end]) {
         end = line_end(rest, end + 1);
     }
-    let Some(delim) = heredoc_delim(&rest[..end]) else {
-        return end;
-    };
-    let mut at = end;
+    let quote = open_quote(&rest[..end], None);
+    if let Some(delim) = heredoc_delim(&rest[..end]) {
+        let mut at = end;
+        while at < rest.len() {
+            let next = line_end(rest, at + 1);
+            if rest[at + 1..next].trim() == delim {
+                // `--body "$(cat <<EOF … EOF` still has its `)"` to come
+                return match quote {
+                    Some(q) => quoted_end(rest, next, q).map_or((next, false), |e| (e, true)),
+                    None => (follow_up_commands(rest, next), true),
+                };
+            }
+            at = next;
+        }
+        // no closing delimiter: keep the first line only, bash says why
+        return (end, false);
+    }
+    if let Some(q) = quote {
+        // never closed: more likely an apostrophe than an argument
+        return quoted_end(rest, end, q).map_or((end, false), |e| (e, true));
+    }
+    block_end(rest, end)
+}
+
+/// The first line of a command written under a bare `TOOL: SHELL`.
+fn starts_command(line: &str) -> bool {
+    let line = line.trim();
+    !line.is_empty() && line.is_ascii() && !line.starts_with(['`', '<']) && !line.ends_with(SENTENCE_ENDS)
+}
+
+fn joins_next(command: &str) -> bool {
+    LINE_JOINS.iter().any(|j| command.trim_end().ends_with(j))
+}
+
+/// The quote still open at the end of `text`, when `open` was open at its
+/// start. An apostrophe inside a word (`it's`) opens nothing.
+fn open_quote(text: &str, open: Option<char>) -> Option<char> {
+    let mut open = open;
+    let mut before = ' ';
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (open, c) {
+            (None | Some('"'), '\\') => {
+                chars.next();
+            }
+            (None, '\'') if before.is_alphanumeric() => {}
+            (None, '\'' | '"') => open = Some(c),
+            (Some(q), c) if q == c => open = None,
+            _ => {}
+        }
+        before = c;
+    }
+    open
+}
+
+/// End of the line where the open quote `q` closes; `None` = never.
+fn quoted_end(rest: &str, from: usize, q: char) -> Option<usize> {
+    let mut at = from;
+    let mut open = Some(q);
     while at < rest.len() {
         let next = line_end(rest, at + 1);
-        if rest[at + 1..next].trim() == delim {
-            return follow_up_commands(rest, next);
+        open = open_quote(&rest[at + 1..next], open);
+        at = next;
+        if open.is_none() {
+            return Some(at);
+        }
+    }
+    None
+}
+
+/// End of a shell block opened on the first line (`for … do` → `done`); the
+/// command's own end when it opens none or closes it there.
+fn block_end(rest: &str, end: usize) -> (usize, bool) {
+    let command = rest[..end].split_whitespace().skip(1);
+    let words: Vec<&str> = command.flat_map(|w| w.split(';')).collect();
+    let Some((_, close)) = SHELL_BLOCKS.iter().find(|(open, _)| words.first() == Some(open)) else {
+        return (end, true);
+    };
+    if words.contains(close) {
+        return (end, true);
+    }
+    let first_word = |line: &str| {
+        line.trim_start()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // the last closing word before a blank line: blocks may be nested
+    let (mut at, mut closed) = (end, None);
+    while at < rest.len() {
+        let next = line_end(rest, at + 1);
+        let line = &rest[at + 1..next];
+        if line.trim().is_empty() {
+            break;
+        }
+        if first_word(line) == *close {
+            closed = Some(next);
         }
         at = next;
     }
-    // no closing delimiter: keep the first line only, bash says why
-    end
+    closed.map_or((end, false), |e| (e, true))
 }
 
 /// After a heredoc's delimiter, models often put the rest of the command on
@@ -615,9 +1005,16 @@ fn param_value<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     let Some((_, rest)) = body.split_once(tag.as_str()) else {
         return bare_tag_value(body, key);
     };
-    // Lenient close: a truncated reply may omit `</parameter>` — take the
-    // rest rather than dropping the whole call.
-    Some(rest.split_once(PARAM_CLOSE).map_or(rest, |(v, _)| v).trim())
+    // The real close is followed by the next tag or the block's end; one
+    // inside the value (a source line holding the tag) is not. Lenient: a
+    // truncated reply may omit it — take the rest, not nothing.
+    let ends = |at: &usize| {
+        let after = rest[at + PARAM_CLOSE.len()..].trim_start();
+        after.is_empty() || after.starts_with('<')
+    };
+    let mut closes = rest.match_indices(PARAM_CLOSE).map(|(i, _)| i);
+    let end = closes.clone().find(ends).or_else(|| closes.next());
+    Some(rest[..end.unwrap_or(rest.len())].trim())
 }
 
 /// GLM sometimes writes a parameter as its own tag: `<code>…</code>`

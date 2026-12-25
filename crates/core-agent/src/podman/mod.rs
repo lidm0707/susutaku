@@ -54,9 +54,11 @@ pub use image::{
     resolve as resolve_image,
 };
 pub use limits::{NetworkPolicy, NetworkPolicyChoice, SandboxConfig, SandboxLimits};
+pub use runner::command_report;
 pub use sandbox::{Role, Sandbox, run};
 pub use state::SANDBOX_PREFIX;
 pub use state::{SandboxDir, list_dirs, load_transcript, purge_dir, state_path};
+pub use util::clip_middle;
 pub use workspace_file::write_inside;
 
 pub(crate) const WORKSPACE_MOUNT: &str = "workspace";

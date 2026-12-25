@@ -269,13 +269,21 @@ susutaku/
   person did to start the next run. UI: `web_ui/src/features/cards/`
   (`history.ts` splits the events into rounds, `CardHistory.tsx` shows them
   with the approval box and the message box).
+  The loop itself is `backend/src/app/work_loop.rs` (`WorkLoop::drive`), with
+  model, tools and card events behind `LoopHost`. After any change to it, the
+  tool-call parser or output clipping run `cargo test -p backend --test
+  harness_bench` (scripted, ~3 s): **every case must pass**. A failure seen in
+  a real run becomes a case there first. `tests/harness_live.rs` (`--ignored`)
+  runs a real local model. History: `bench/harness-loop.md`.
   A sandbox run keeps going by itself until the agent gives its final
   summary: legs of `CARD_TOOL_ROUNDS` rounds, up to `CARD_LEGS_MAX` legs;
   between legs the agent writes a progress checkpoint (`CHECKPOINT_PROMPT`)
   that opens the transcript for the rest of the run, so pruned tool output
   costs nothing. Other stops: cancel, an approval wait, the same call with
-  the same result `REPEAT_MAX` times in a row (`RepeatGuard`, failed as
-  stuck), or every leg used (failed).
+  the same result `REPEAT_MAX` times in a row, alone or as a cycle of up to
+  `REPEAT_CYCLE_MAX` calls (`RepeatGuard`, failed as stuck; `sleep` waits get
+  `REPEAT_WAIT_MAX`), `MALFORMED_MAX` unreadable calls in a row, only empty
+  replies, or every leg used (all failed).
   Inference turns (`submit_retry`): ordinary failures retry
   `INFER_RETRY_MAX` times 2 s apart; a rate limit
   (`domain/valueobject/rate_limit.rs` `RateLimit`: HTTP 429/529, the claude

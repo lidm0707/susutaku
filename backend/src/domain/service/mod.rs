@@ -20,5 +20,5 @@ pub use permission::PermissionGate;
 pub use project::ProjectService;
 pub use resource::ResourceService;
 pub use skill::SkillService;
-pub use tool_call::ToolCall;
+pub use tool_call::{FoundCall, ToolCall};
 pub use workspace::WorkspaceService;

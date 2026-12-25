@@ -5,10 +5,7 @@ use task_rs::{NewAgentRunToken, TOKEN_PREFIX};
 
 #[tokio::test]
 async fn agent_token_roundtrip() {
-    let store = Store::connect(&format!(
-        "postgres://susutaku:susutaku@localhost:5434/{}",
-        std::env::var("TEST_DB_NAME").unwrap_or_else(|_| "susutaku".into())
-    ))
+    let store = Store::connect(Store::default_url())
     .await
     .expect("connect");
 
@@ -57,10 +54,7 @@ async fn agent_token_roundtrip() {
 
 #[tokio::test]
 async fn bad_token_is_rejected() {
-    let store = Store::connect(&format!(
-        "postgres://susutaku:susutaku@localhost:5434/{}",
-        std::env::var("TEST_DB_NAME").unwrap_or_else(|_| "susutaku".into())
-    ))
+    let store = Store::connect(Store::default_url())
     .await
     .expect("connect");
 

@@ -68,8 +68,8 @@ pub const NOTE_NO_BOARD: &str = "the board cannot be read in this run";
 pub const NOTE_CALL_CUT: &str = "your reply was cut off at the length limit before the tool call was complete, even after being continued: nothing was run. Send a smaller call (split a long file into several files).";
 /// Appended when a final answer is still cut after [`CONTINUE_MAX`] tries.
 pub const NOTE_CUT: &str = "\n\n[output cut off at the length limit]";
-const CONTINUE_HEAD: &str = "\n\n--- your answer so far (it was cut off at the length limit) ---\n";
-const CONTINUE_TAIL: &str = "\n\n--- continue exactly where it stopped: write only the rest, repeat nothing, no TOOL line ---\n";
+pub(crate) const CONTINUE_HEAD: &str = "\n\n--- your answer so far (it was cut off at the length limit) ---\n";
+pub(crate) const CONTINUE_TAIL: &str = "\n\n--- continue exactly where it stopped: write only the rest, repeat nothing, no TOOL line ---\n";
 pub const FILES_WRITTEN_HEAD: &str = "\n\n---\nfiles written this run (kept in the routine folder ";
 pub const EARLIER_RUNS_HEAD: &str = "--- your earlier runs of this routine, newest first (continue from them; do not start over) ---\n";
 pub const EARLIER_RUNS_TAIL: &str = "--- end of earlier runs ---\n\n";

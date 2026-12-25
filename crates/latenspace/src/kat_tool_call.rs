@@ -298,6 +298,11 @@ impl ToolPruner {
         self.ctx.render()
     }
 
+    /// Whether the entry is still in the transcript (false once evicted).
+    pub fn holds(&self, id: u64) -> bool {
+        self.ctx.contains(id)
+    }
+
     pub fn used_tokens(&self) -> usize {
         self.ctx.used_tokens()
     }

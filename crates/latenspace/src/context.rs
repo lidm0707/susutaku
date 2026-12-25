@@ -5,8 +5,8 @@
 //! (`cum_mass / max(1, age)`, the arXiv:2608.19920 normalized-H2O rule):
 //! admission tick at push, one mass unit observed per touch/render, and
 //! [`select_evict_into`] picks the lowest score among unpinned entries —
-//! cold-and-old first, ties by ascending index. Pinned entries are never
-//! evicted.
+//! cold-and-old first, ties by ascending index. Pinned entries and the
+//! newest one (not rendered yet, so it would score lowest) are never evicted.
 
 use katgpt_core::kv_eviction::{UsageRow, observe, score, select_evict};
 
@@ -153,10 +153,17 @@ impl Context {
         &self.entries
     }
 
+    /// Whether the entry is still held (false once evicted).
+    pub fn contains(&self, id: u64) -> bool {
+        self.ids.contains(&Some(id))
+    }
+
     fn enforce_budget(&mut self) {
         while self.used_tokens() > self.max_tokens && self.entries.len() > MIN_ENTRIES_KEPT {
             let tick = self.tick;
-            let pinned: Vec<bool> = self.entries.iter().map(Entry::is_pinned).collect();
+            let newest = self.entries.len() - 1;
+            let entries = self.entries.iter().enumerate();
+            let pinned: Vec<bool> = entries.map(|(i, e)| i == newest || e.pinned).collect();
             let scores: Vec<f32> = self.entries.iter().map(|e| e.uses(tick)).collect();
             let victims = select_evict(&scores, EVICT_BATCH, &pinned);
             let Some(&slot) = victims.first() else { break };
