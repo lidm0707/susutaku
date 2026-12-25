@@ -1,7 +1,7 @@
 //! File bridge between a sandbox and the wallet: the sandbox has no route to
-//! the backend (and often no network), but its work tree is a host folder
-//! mounted at `/workspace`. Every running agent session gets
-//! `/workspace/.wallet/`:
+//! the backend (and often no network), but its workspace (`workspace_in` its
+//! work tree) is a host folder mounted at `/workspace`. Every running agent
+//! session gets `/workspace/.wallet/`:
 //!
 //! - `config.json` (written here): agent, addresses per family, RPC URLs.
 //! - `req-<id>.json` (written by the sandbox): one [`SignRequest`].
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use chrono::Utc;
+use core_agent::podman::workspace_in;
 use serde_json::{Value, json};
 use task_rs::wallet::{
     Family, GrantContext, NewWalletRequest, REQUEST_TEXT_MAX, REQUEST_TTL_HOURS, RequestStatus, Scope,
@@ -29,7 +30,7 @@ use crate::app::events::{EventKind, publish};
 use crate::infra::postgres::Store;
 use crate::infra::postgres::wallet::NewSignature;
 
-/// Folder inside each work tree.
+/// Folder inside each workspace.
 pub const WALLET_DIR: &str = ".wallet";
 const CONFIG_FILE: &str = "config.json";
 const REQ_PREFIX: &str = "req-";
@@ -79,7 +80,7 @@ struct Session {
 /// Start the bridge loop.
 pub fn spawn(store: Store) {
     tokio::spawn(async move {
-        let mut configs: HashMap<String, String> = HashMap::new();
+        let mut configs: HashMap<PathBuf, String> = HashMap::new();
         let mut tick = tokio::time::interval(TICK);
         let mut n: u32 = 0;
         loop {
@@ -102,7 +103,9 @@ pub fn spawn(store: Store) {
     });
 }
 
-async fn scan(store: &Store, configs: &mut HashMap<String, String>) -> Result<(), String> {
+/// One round over the running sessions. `configs` holds what was written, per
+/// wallet folder: a new run of the same card has a new folder.
+pub async fn scan(store: &Store, configs: &mut HashMap<PathBuf, String>) -> Result<(), String> {
     let rows = store
         .list_sessions(&AgentSessionFilter { status: Some(SessionStatus::Running), limit: Some(SESSIONS_SCANNED) })
         .await
@@ -111,10 +114,14 @@ async fn scan(store: &Store, configs: &mut HashMap<String, String>) -> Result<()
     let rpc = super::rpc::rpc_urls();
     let mut live = Vec::new();
     for r in rows {
-        if r.work_tree.is_empty() || r.agent.is_empty() || !Path::new(&r.work_tree).is_dir() {
+        if r.work_tree.is_empty() || r.agent.is_empty() {
             continue;
         }
-        let s = Session { kind: r.kind, key: r.key, agent: r.agent, dir: Path::new(&r.work_tree).join(WALLET_DIR) };
+        let workspace = workspace_in(Path::new(&r.work_tree));
+        if !workspace.is_dir() {
+            continue;
+        }
+        let s = Session { kind: r.kind, key: r.key, agent: r.agent, dir: workspace.join(WALLET_DIR) };
         let addresses: serde_json::Map<String, Value> = wallets
             .iter()
             .filter(|w| w.agent == s.agent)
@@ -127,10 +134,10 @@ async fn scan(store: &Store, configs: &mut HashMap<String, String>) -> Result<()
             "rpc": rpc,
         })
         .to_string();
-        if configs.get(&s.key) != Some(&config) && write_config(&s.dir, &config) {
-            configs.insert(s.key.clone(), config);
+        if configs.get(&s.dir) != Some(&config) && write_config(&s.dir, &config) {
+            configs.insert(s.dir.clone(), config);
         }
-        live.push(s.key.clone());
+        live.push(s.dir.clone());
         for (client_id, path) in pending_files(&s.dir) {
             if let Err(e) = handle(store, &s, &client_id, &path).await {
                 tracing::warn!("wallet: {} {client_id}: {e}", s.key);
