@@ -51,6 +51,7 @@ import ZedPane from "../components/ZedPane.js";
 import { AskAgent, type AgentRequest } from "../features/agents/AskAgent.js";
 import { GitAccessPanel } from "../features/agents/GitAccessPanel.js";
 import { ProjectRepo } from "../components/ProjectRepo.js";
+import { newest_only } from "../features/cards/newest.js";
 import { CardHistory } from "../features/cards/CardHistory.js";
 import { toast } from "../ui/Toast.js";
 import { use_projects } from "../components/ProjectContext.tsx";
@@ -176,6 +177,9 @@ export default function Task() {
   const [startedIds, setStartedIds] = useState<number[]>([]);
   const [finishingId, setFinishingId] = useState<number | null>(null);
   const [activeRuns, setActiveRuns] = useState<ActiveRun[]>([]);
+  // loads overlap and may answer out of order
+  const [show_cards] = useState(() => newest_only<Card[]>(setCards));
+  const [show_runs] = useState(() => newest_only<ActiveRun[]>(setActiveRuns));
   const [addOpen, setAddOpen] = useState(false);
 
   async function handle(err: unknown) {
@@ -189,11 +193,11 @@ export default function Task() {
 
   useEffect(() => {
     if (project_id == null) {
-      setCards([]);
+      void show_cards(Promise.resolve([]));
       return;
     }
     refresh();
-    fetch_active_runs().then(setActiveRuns).catch(() => setActiveRuns([]));
+    show_runs(fetch_active_runs().catch(() => []));
   }, [project_id]);
 
   useEffect(() => {
@@ -201,7 +205,7 @@ export default function Task() {
     const reload = () => {
       if (document.visibilityState !== "visible") return;
       refresh();
-      fetch_active_runs().then(setActiveRuns).catch(() => {});
+      show_runs(fetch_active_runs()).catch(() => {});
     };
     // Events are skipped while the tab is hidden and lost while the socket is
     // down: catch up on both, or a finished run would show "running" forever.
@@ -285,7 +289,7 @@ export default function Task() {
 
   async function refresh() {
     try {
-      setCards(await fetch_tasks(project_id as number));
+      await show_cards(fetch_tasks(project_id as number));
     } catch (err) {
       handle(err);
     }
