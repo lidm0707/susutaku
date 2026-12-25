@@ -8,7 +8,10 @@ import { API, loginToken } from "./helpers";
 // against any authenticated stack — no mock model or sandbox needed.
 const RUN_TIMEOUT_MS = 15_000;
 
-type RunRecord = { status: string; note?: string | null };
+/// The finished run, as the run route answers it.
+type RunRecord = { status: string; output?: string | null };
+/// One row of the card's run history.
+type RunRow = { ok: boolean; summary: string };
 
 test.describe("card run", () => {
   test("a card without an agent fails its run; the run lands in history", async ({
@@ -47,21 +50,22 @@ test.describe("card run", () => {
     expect(res.ok()).toBeTruthy();
     const record = (await res.json()) as RunRecord;
     expect(record.status).toContain("fail");
-    expect(record.note ?? "").toContain("no agent");
+    expect(record.output ?? "").toContain("no agent");
 
     // The failed run shows up in the card's run history.
-    let runs: RunRecord[] = [];
+    let runs: RunRow[] = [];
     await expect
       .poll(
         async () => {
           const runsRes = await request.get(`/api/task/cards/${card.id}/runs`, { headers });
-          runs = runsRes.ok() ? ((await runsRes.json()) as RunRecord[]) : [];
+          runs = runsRes.ok() ? ((await runsRes.json()) as RunRow[]) : [];
           return runs.length;
         },
         { timeout: RUN_TIMEOUT_MS },
       )
       .toBeGreaterThan(0);
-    expect(runs[0].status).toContain("fail");
+    expect(runs[0].ok).toBe(false);
+    expect(runs[0].summary).toContain("no agent");
 
     await request.delete(`/api/workspaces/${ws.id}`, { headers });
   });
