@@ -12,6 +12,7 @@ pub mod routine_run;
 pub mod say_hi;
 pub mod schedule_work;
 pub mod task;
+pub mod work_loop;
 
 pub use board::BoardService;
 pub use chat::ChatUseCase;

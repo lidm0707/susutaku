@@ -573,8 +573,13 @@ CREATE TABLE IF NOT EXISTS card_threads (
 ];
 
 impl Store {
+    /// `DATABASE_URL` when set, else the dev database. Tests connect here,
+    /// so a throwaway database keeps them away from the dev data.
     pub fn default_url() -> &'static str {
-        DEFAULT_DATABASE_URL
+        static URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        URL.get_or_init(|| {
+            std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| DEFAULT_DATABASE_URL.into())
+        })
     }
 
     pub async fn connect(url: &str) -> Result<Self, StoreError> {
@@ -600,10 +605,10 @@ pub(crate) async fn rollback_tx(tx: DbTx) -> Result<(), StoreError> {
 }
 
 pub async fn connect() -> Store {
-    let url = std::env::var(DATABASE_URL_ENV).unwrap_or_else(|_| DEFAULT_DATABASE_URL.into());
+    let url = Store::default_url();
     let mut store = None;
     for attempt in 1..=CONNECT_RETRIES {
-        match Store::connect(&url).await {
+        match Store::connect(url).await {
             Ok(s) => {
                 store = Some(s);
                 break;

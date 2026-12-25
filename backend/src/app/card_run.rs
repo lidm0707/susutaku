@@ -7,7 +7,7 @@
 //! (the model runs shell commands and writes files via toolcalls); the
 //! terminal output lands on the card as a comment.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
@@ -24,9 +24,11 @@ use crate::domain::{CardMove, PendingCall, PermissionGate, ToolCall, ToolSet};
 use crate::infra::mem_notes::MemNotes;
 use crate::infra::{card_workspace, workspace_seed};
 use crate::port::outbound::{Inference, MemNoteStore, ModelEngines};
-use latenspace::{JsonStuck, ToolPruner, check_json, repair_prompt};
+use latenspace::{JsonStuck, check_json, repair_prompt};
 
+use super::routine_run::CUT_MARGIN_TOKENS;
 use super::task::TaskApp;
+use super::work_loop::{LoopEnd, LoopHost, ModelReply, ToolStep, WorkLoop};
 
 pub const RUN_KEY: &str = "run";
 pub const RUN_PROGRESS_KEY: &str = "progress";
@@ -73,6 +75,12 @@ pub const REPEAT_NOTE: &str = "you ran this exact call several times in a row wi
 pub const NOTE_STUCK: &str =
     "\n\nrun ended: the agent kept repeating the same call with the same result";
 
+pub const NOTE_MALFORMED_OUT: &str =
+    "\n\nrun ended: the agent kept sending tool calls that cannot be read";
+pub const NOTE_NO_ANSWER: &str = "\n\nrun ended: the agent kept sending empty replies";
+/// Unreadable tool calls in a row before the run is failed.
+pub const MALFORMED_MAX: usize = 5;
+
 /// What the work loop does before a round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundKind {
@@ -100,31 +108,66 @@ pub enum RepeatVerdict {
     Stuck,
 }
 
-/// Counts identical (call, result) pairs in a row.
+/// Longest cycle of calls watched for (`A B C D A B C D …`).
+pub const REPEAT_CYCLE_MAX: usize = 4;
+/// Waiting for something outside (`sleep 60; gh run view 7`) repeats by
+/// design: such a call may run this many times before it counts as stuck.
+pub const REPEAT_WAIT_MAX: usize = 20;
+const WAIT_WORD: &str = "sleep ";
+
+/// Spots a run going in circles: the same (call, result) again and again,
+/// alone or as a short cycle of calls.
 #[derive(Debug, Default)]
 pub struct RepeatGuard {
-    last: Option<(String, String)>,
-    streak: usize,
+    /// Newest last, only as many as the longest watched cycle needs.
+    seen: VecDeque<(String, String)>,
+    /// Per cycle length: calls in a row equal to the one a cycle earlier.
+    matched: [usize; REPEAT_CYCLE_MAX],
 }
 
 impl RepeatGuard {
-    pub fn observe(&mut self, label: &str, out: &str) -> RepeatVerdict {
-        let same = self
-            .last
-            .as_ref()
-            .is_some_and(|(l, o)| l == label && o == out);
-        if same {
-            self.streak += 1;
+    /// `call` must hold the whole call: a file written again with other
+    /// content is a new step.
+    pub fn observe(&mut self, call: &str, out: &str) -> RepeatVerdict {
+        let now = (call.to_owned(), without_timings(out));
+        let max = if call.contains(WAIT_WORD) {
+            REPEAT_WAIT_MAX
         } else {
-            self.last = Some((label.to_owned(), out.to_owned()));
-            self.streak = 1;
+            REPEAT_MAX
+        };
+        let mut verdict = RepeatVerdict::Fine;
+        for (i, matched) in self.matched.iter_mut().enumerate() {
+            let cycle = i + 1;
+            let before = self.seen.len().checked_sub(cycle);
+            let same = before.is_some_and(|at| self.seen[at] == now);
+            *matched = if same { *matched + 1 } else { 0 };
+            let calls = *matched + cycle;
+            if calls >= cycle * max {
+                verdict = RepeatVerdict::Stuck;
+            } else if same && calls == cycle * REPEAT_WARN && verdict == RepeatVerdict::Fine {
+                verdict = RepeatVerdict::Warn;
+            }
         }
-        match self.streak {
-            REPEAT_WARN => RepeatVerdict::Warn,
-            n if n >= REPEAT_MAX => RepeatVerdict::Stuck,
-            _ => RepeatVerdict::Fine,
+        self.seen.push_back(now);
+        if self.seen.len() > REPEAT_CYCLE_MAX {
+            self.seen.pop_front();
         }
+        verdict
     }
+}
+
+/// `out` with run times (`0.12s`, `3.4ms`) blanked: a test run that fails
+/// the same way takes a slightly different time each round.
+fn without_timings(out: &str) -> String {
+    let is_time = |word: &str| {
+        let word = word.trim_end_matches(['.', ',', ')', ';']);
+        let number = word.strip_suffix("ms").or_else(|| word.strip_suffix('s'));
+        number.is_some_and(|n| n.contains('.') && n.trim_start_matches('(').parse::<f64>().is_ok())
+    };
+    out.split(' ')
+        .map(|w| if is_time(w.trim_end()) { "" } else { w })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The checkpoint block that opens the transcript (empty before the first).
@@ -227,12 +270,20 @@ pub const NETWORK_ON: &str =
 /// image/video/HTML files are kept (see `app::artifact`); people view them
 /// on the card and the Artifacts page. Nothing else leaves the sandbox.
 pub const OUTPUT_FILES_HINT: &str = "OUTPUT FILES: save every result file people should see (png/jpg/gif/webp/svg images, mp4/webm videos up to 64 MB, html pages) inside the work tree. After the run they are kept and shown on this card and on the Artifacts page; everything else stays private to this card. In your final summary name each output file by its path. Never claim a file is in the cloud or behind a link you did not create.\n";
-pub const NOTE_EVIDENCE: &str = "\n\nlast reply:\n";
 pub const NOTE_TRANSCRIPT: &str = "\n\nlast steps:\n";
 pub const TRANSCRIPT_TAIL_MAX: usize = 2000;
 /// Token budget for the work-loop transcript: the kat pruner evicts cold,
 /// old tool outputs first instead of letting round 24 carry rounds 1..24.
-pub const TRANSCRIPT_BUDGET_TOKENS: usize = latenspace::kat_tool_call::PRUNER_DEFAULT_BUDGET;
+pub const TRANSCRIPT_BUDGET_MIN: usize = latenspace::kat_tool_call::PRUNER_DEFAULT_BUDGET;
+pub const TRANSCRIPT_BUDGET_MAX: usize = 16384;
+/// The transcript gets one part in this many of the agent's context limit.
+const TRANSCRIPT_CTX_SHARE: usize = 8;
+
+/// Transcript budget for an agent's context limit (tokens).
+pub fn transcript_budget(ctx_limit: i64) -> usize {
+    (usize::try_from(ctx_limit).unwrap_or_default() / TRANSCRIPT_CTX_SHARE)
+        .clamp(TRANSCRIPT_BUDGET_MIN, TRANSCRIPT_BUDGET_MAX)
+}
 pub const NOTE_ROUNDS_OUT: &str = "\n\nrun ended: out of tool rounds before the agent finished";
 /// Card agent_state key: calls a human approved once for the next run.
 pub const APPROVED_CALLS_KEY: &str = "approved_calls";
@@ -821,10 +872,10 @@ async fn infer(
     }
     let prompt = with_context(task_prompt(cfg, card, skills), context);
     match submit_retry(app, card.id, engine, None, cfg, prompt, INFER_MAX_TOKENS).await {
-        Ok(text) => RunRecord {
+        Ok(reply) => RunRecord {
             agent: agent.to_owned(),
             status: RunStatus::Ok,
-            output: Some(text),
+            output: Some(reply.text),
             finished_at: now_iso(),
             pending_approval: None,
             message: None,
@@ -994,7 +1045,7 @@ async fn submit(
     cfg: &AgentConfigRow,
     prompt: String,
     max_tokens: usize,
-) -> Result<String, String> {
+) -> Result<ModelReply, String> {
     let model = cfg.model.trim();
     let routed = engines
         .and_then(|e| e.engine_for(model))
@@ -1004,7 +1055,10 @@ async fn submit(
         .submit(prompt, max_tokens, false)
         .map_err(|e| e.to_string())?;
     match tokio::time::timeout(std::time::Duration::from_secs(INFER_TURN_TIMEOUT_SECS), rx).await {
-        Ok(Ok(Ok(reply))) => Ok(reply.text),
+        Ok(Ok(Ok(reply))) => Ok(ModelReply {
+            cut: reply.stats.decode_tokens.abs_diff(max_tokens) <= CUT_MARGIN_TOKENS,
+            text: reply.text,
+        }),
         // Surface the engine's own error — collapsing it into the generic
         // drop note hides the root cause (http failure, bad reply, …).
         Ok(Ok(Err(e))) => Err(e),
@@ -1043,16 +1097,16 @@ async fn submit_retry(
     cfg: &AgentConfigRow,
     prompt: String,
     max_tokens: usize,
-) -> Result<String, String> {
+) -> Result<ModelReply, String> {
     let mut failures = 0usize;
     let mut throttles = 0u32;
     let mut waited = std::time::Duration::ZERO;
     let budget = std::time::Duration::from_secs(RATE_LIMIT_WAIT_BUDGET_SECS);
     loop {
         let e = match submit(engine, engines, cfg, prompt.clone(), max_tokens).await {
-            Ok(text) => {
-                log_event(app, card_id, RUN_EVENT_GEN, &text).await;
-                return Ok(text);
+            Ok(reply) => {
+                log_event(app, card_id, RUN_EVENT_GEN, &reply.text).await;
+                return Ok(reply);
             }
             Err(e) => e,
         };
@@ -1393,28 +1447,18 @@ async fn execute_work(
     // Files touched from here on are this run's outputs (artifact scan) —
     // set after the copy and the clone, so those files are not.
     let started = std::time::SystemTime::now();
-    let mut transcript = ToolPruner::with_counter(
-        ToolPruner::new(TRANSCRIPT_BUDGET_TOKENS),
-        Box::new(modelless::policy::token_count),
-    );
-    let mut final_text = String::new();
-    let mut no_tool_replies = 0usize;
-    let mut acted = false;
-    let mut ran_out = true;
-    let mut stuck = false;
-    let mut checkpoint = String::new();
-    let mut repeats = RepeatGuard::default();
+    let mut work = WorkLoop::new(cfg.ctx_limit);
     if let Some(c) = ctx.context.filter(|c| !c.trim().is_empty()) {
-        append_tool(&mut transcript, CONTEXT_LABEL, c);
+        work.note(CONTEXT_LABEL, c);
     }
     if let Some(prev) = previous.as_deref() {
-        append_tool(&mut transcript, SESSION_CONTEXT_LABEL, prev);
+        work.note(SESSION_CONTEXT_LABEL, prev);
     }
     if kept {
-        append_tool(&mut transcript, KEPT_LABEL, KEPT_NOTE);
+        work.note(KEPT_LABEL, KEPT_NOTE);
     }
     if let Some(note) = seeded.as_deref() {
-        append_tool(&mut transcript, SEED_LABEL, note);
+        work.note(SEED_LABEL, note);
     }
     // An approved command is run here, as approved: a model asked to repeat
     // it words it a little differently and stops for approval again.
@@ -1439,174 +1483,143 @@ async fn execute_work(
             )
             .await;
             if let ToolStep::Output(out) = step {
-                acted = true;
-                append_tool(&mut transcript, &label, &out);
+                work.ran(&label, &out);
                 log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
                 log_event(app, card.id, RUN_EVENT_OUT, &out).await;
             }
         }
     }
-    for round in 0..CARD_ROUNDS_TOTAL {
-        if ctx.cancel.is_cancelled() {
-            ran_out = false;
-            break;
-        }
-        let memory = card_memory(card.project_id, &work_tree).await;
-        let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
-        if RoundKind::of(round) == RoundKind::Checkpoint {
-            // A failed or tool-shaped answer keeps the earlier checkpoint.
-            let mut ask = work_prompt(
-                &cfg,
-                card,
-                &seen,
-                &skills,
-                run.network,
-                &memory,
-                repo.as_ref(),
-            );
-            ask.push_str(CHECKPOINT_PROMPT);
-            if let Ok(note) =
-                submit_retry(app, card.id, engine, engines, &cfg, ask, WORK_MAX_TOKENS).await
-                && ToolCall::parse(&note).is_none()
-                && !note.trim().is_empty()
-            {
-                checkpoint = truncate(note.trim(), CHECKPOINT_MAX_CHARS);
-                log_event(
-                    app,
-                    card.id,
-                    RUN_EVENT_NOTE,
-                    &format!("{CHECKPOINT_EVENT}{checkpoint}"),
-                )
-                .await;
-            }
-            if ctx.cancel.is_cancelled() {
-                ran_out = false;
-                break;
-            }
-        }
-        let seen = format!("{}{}", checkpoint_block(&checkpoint), transcript.render());
-        let mut prompt = work_prompt(
-            &cfg,
-            card,
-            &seen,
-            &skills,
-            run.network,
-            &memory,
-            repo.as_ref(),
-        );
-        if acted {
-            prompt.push_str(NEXT_STEP);
-        }
-        let reply = match submit_retry(app, card.id, engine, engines, &cfg, prompt, WORK_MAX_TOKENS)
-            .await
-        {
-            Ok(text) => text,
-            Err(e) => {
-                teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
-                return fail(&agent, &format!("{NOTE_INFER_ERR}{e}"));
-            }
-        };
-        let step = match ToolCall::parse(&reply).or_else(|| lenient_tool(&reply)) {
-            Some(call) => WorkStep::Tool(call),
-            // A malformed tool offer gets one corrective turn. Prose after
-            // work was done is the answer and ends the run; prose instead of
-            // work gets a strict reminder, REMINDERS_MAX times at most.
-            None if ToolCall::offers(&reply) => WorkStep::Retry,
-            None if !is_final_answer(&reply, acted) && no_tool_replies < REMINDERS_MAX => {
-                no_tool_replies += 1;
-                append_tool(&mut transcript, REMINDER_LABEL, &reply);
-                append_tool(&mut transcript, REMINDER_LABEL, WORK_REMINDER);
-                continue;
-            }
-            None => {
-                final_text = reply;
-                ran_out = false;
-                break;
-            }
-        };
-        match step {
-            WorkStep::Tool(call) => {
-                let label = call_label(&call);
-                let out = match exec_tool(
-                    wt,
-                    &run,
-                    &work_tree,
-                    card.project_id,
-                    &policy,
-                    &grants,
-                    call,
-                )
-                .await
-                {
-                    ToolStep::Output(out) => out,
-                    ToolStep::NeedsApproval(pending) => {
-                        // Nobody is watching: park the run in review with the
-                        // exact call, and resume it once a human answers.
-                        let note = format!(
-                            "{NOTE_WAITING_APPROVAL}{} {}",
-                            pending.tool, pending.subject
-                        );
-                        log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
-                        teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
-                        return RunRecord {
-                            agent,
-                            status: RunStatus::NeedsApproval,
-                            output: Some(note),
-                            finished_at: now_iso(),
-                            pending_approval: Some(pending),
-                            message: None,
-                        };
-                    }
-                };
-                acted = true;
-                append_tool(&mut transcript, &label, &out);
-                log_event(app, card.id, RUN_EVENT_TOOL, &label).await;
-                log_event(app, card.id, RUN_EVENT_OUT, &out).await;
-                report_progress(app, card.id, round, &label, &out).await;
-                match repeats.observe(&label, &out) {
-                    RepeatVerdict::Fine => {}
-                    RepeatVerdict::Warn => append_tool(&mut transcript, REPEAT_LABEL, REPEAT_NOTE),
-                    RepeatVerdict::Stuck => {
-                        stuck = true;
-                        ran_out = false;
-                        break;
-                    }
-                }
-            }
-            WorkStep::Retry => {
-                let note = retry_note(&reply);
-                append_tool(&mut transcript, MALFORMED_LABEL, &note);
-                log_event(app, card.id, RUN_EVENT_NOTE, &note).await;
-            }
-            WorkStep::Final(_) => unreachable!("final handled during parse"),
-        }
+    let host = CardHost {
+        app,
+        card,
+        cfg: &cfg,
+        engine,
+        engines,
+        wt,
+        run: &run,
+        work_tree: &work_tree,
+        policy: &policy,
+        grants: &grants,
+        skills: &skills,
+        repo: repo.as_ref(),
+        cancel: ctx.cancel,
+    };
+    let end = work.drive(&host).await;
+    if let LoopEnd::Approval(pending) = &end {
+        log_event(app, card.id, RUN_EVENT_NOTE, &waiting_note(pending)).await;
     }
     let cancelled = ctx.cancel.is_cancelled();
     teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
     if cancelled {
         return fail(&agent, NOTE_RUN_CANCELLED);
     }
-    if ran_out || stuck {
-        // Out of rounds (every leg used) or looping on one call: the agent
-        // never declared itself done — a failed run, with the transcript
-        // tail as evidence of where it got stuck.
-        let why = if stuck { NOTE_STUCK } else { NOTE_ROUNDS_OUT };
-        return fail(
-            &agent,
-            &format!(
-                "{why}{NOTE_EVIDENCE}{}{NOTE_TRANSCRIPT}{}",
-                truncate(&final_text, TRANSCRIPT_TAIL_MAX),
-                tail(&transcript.render(), TRANSCRIPT_TAIL_MAX)
-            ),
-        );
+    // Out of rounds (every leg used) or looping on one call: the agent never
+    // declared itself done — a failed run, with the transcript tail as
+    // evidence of where it got stuck.
+    let mut gave_up = |why: &str| {
+        let steps = tail(&work.seen(), TRANSCRIPT_TAIL_MAX);
+        fail(&agent, &format!("{why}{NOTE_TRANSCRIPT}{steps}"))
+    };
+    match end {
+        LoopEnd::Final(text) => RunRecord {
+            agent,
+            status: RunStatus::Ok,
+            output: Some(text),
+            finished_at: now_iso(),
+            pending_approval: None,
+            message: None,
+        },
+        // Nobody is watching: park the run in review with the exact call,
+        // and resume it once a human answers.
+        LoopEnd::Approval(pending) => RunRecord {
+            agent,
+            status: RunStatus::NeedsApproval,
+            output: Some(waiting_note(&pending)),
+            finished_at: now_iso(),
+            pending_approval: Some(pending),
+            message: None,
+        },
+        LoopEnd::Cancelled => fail(&agent, NOTE_RUN_CANCELLED),
+        LoopEnd::Infer(e) => fail(&agent, &format!("{NOTE_INFER_ERR}{e}")),
+        LoopEnd::RoundsOut => gave_up(NOTE_ROUNDS_OUT),
+        LoopEnd::Stuck => gave_up(NOTE_STUCK),
+        LoopEnd::Malformed => gave_up(NOTE_MALFORMED_OUT),
+        LoopEnd::NoAnswer => gave_up(NOTE_NO_ANSWER),
     }
-    RunRecord {
-        agent,
-        status: RunStatus::Ok,
-        output: Some(final_text),
-        finished_at: now_iso(),
-        pending_approval: None,
-        message: None,
+}
+
+fn waiting_note(pending: &PendingCall) -> String {
+    format!("{NOTE_WAITING_APPROVAL}{} {}", pending.tool, pending.subject)
+}
+
+/// The work loop's outside for a card: its model, sandbox slot and events.
+struct CardHost<'a> {
+    app: &'a TaskApp,
+    card: &'a CardRow,
+    cfg: &'a AgentConfigRow,
+    engine: &'a Arc<dyn Inference>,
+    engines: Option<&'a dyn ModelEngines>,
+    wt: &'a WorkTree,
+    run: &'a SandboxRun,
+    work_tree: &'a Path,
+    policy: &'a Permissions,
+    grants: &'a [PendingCall],
+    skills: &'a [SkillRow],
+    repo: Option<&'a RepoUrl>,
+    cancel: &'a CancelFlag,
+}
+
+#[async_trait::async_trait]
+impl LoopHost for CardHost<'_> {
+    fn cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
+    }
+
+    async fn prompt(&self, seen: &str) -> String {
+        let memory = card_memory(self.card.project_id, self.work_tree).await;
+        work_prompt(
+            self.cfg,
+            self.card,
+            seen,
+            self.skills,
+            self.run.network,
+            &memory,
+            self.repo,
+        )
+    }
+
+    async fn infer(&self, prompt: String) -> Result<ModelReply, String> {
+        submit_retry(
+            self.app,
+            self.card.id,
+            self.engine,
+            self.engines,
+            self.cfg,
+            prompt,
+            WORK_MAX_TOKENS,
+        )
+        .await
+    }
+
+    async fn exec(&self, call: ToolCall) -> ToolStep {
+        exec_tool(
+            self.wt,
+            self.run,
+            self.work_tree,
+            self.card.project_id,
+            self.policy,
+            self.grants,
+            call,
+        )
+        .await
+    }
+
+    async fn event(&self, kind: &str, text: &str) {
+        log_event(self.app, self.card.id, kind, text).await;
+    }
+
+    async fn progress(&self, round: usize, label: &str, out: &str) {
+        report_progress(self.app, self.card.id, round, label, out).await;
     }
 }
 
@@ -1833,7 +1846,7 @@ async fn save_card_memory(
     .map_err(|_| "memory task panicked".to_string())?
 }
 
-fn call_label(call: &ToolCall) -> String {
+pub(crate) fn call_label(call: &ToolCall) -> String {
     match call {
         ToolCall::Shell(cmd) => format!("SHELL {cmd}"),
         ToolCall::AgentRun { cmd, .. } => format!("AGENT_RUN {cmd}"),
@@ -1846,15 +1859,9 @@ fn call_label(call: &ToolCall) -> String {
     }
 }
 
-/// One transcript turn into the kat pruner: cold, old tool outputs are
-/// evicted first once the token budget is exceeded.
-fn append_tool(transcript: &mut ToolPruner, label: &str, out: &str) {
-    transcript.append(label, &truncate(out, TOOL_OUTPUT_MAX));
-}
-
 /// Corrective feedback for a malformed tool offer: a stuck/invalid JSON call
 /// gets the specific kat repair prompt, anything else the generic reminder.
-fn retry_note(reply: &str) -> String {
+pub(crate) fn retry_note(reply: &str) -> String {
     match check_json(reply) {
         Ok(value) => {
             let bad = latenspace::kat_tool_call::global_policy().violations(&value);
@@ -1872,7 +1879,7 @@ fn retry_note(reply: &str) -> String {
     }
 }
 
-fn truncate(s: &str, max: usize) -> String {
+pub(crate) fn truncate(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
@@ -1886,20 +1893,33 @@ pub fn tail(s: &str, max: usize) -> String {
     chars[chars.len() - max..].iter().collect()
 }
 
-/// Recovery for models that drop the `TOOL: ` prefix: the first line that
-/// starts with a bare work verb is rewritten as a tool call and handed to
-/// the strict parser. AGENT_RUN becomes SHELL — in a card work run it is
-/// documented as an alias of the in-tree shell, not a remote agent run.
-/// Returns None when the strict parser would find the call itself or
-/// nothing looks like a tool line.
+/// Recovery for models that drop the `TOOL: ` prefix: a line that starts
+/// with a bare work verb, a shell code block, or a `$ ` prompt line becomes
+/// the call. AGENT_RUN becomes SHELL — in a card work run it is documented
+/// as an alias of the in-tree shell, not a remote agent run. Returns None
+/// when the strict parser would find the call itself or nothing looks like
+/// a tool line.
 pub fn lenient_tool(reply: &str) -> Option<ToolCall> {
     if ToolCall::offers(reply) {
         return None;
     }
-    bare_verb_line(reply)
+    let reply = ToolCall::visible(reply);
+    if let Some(line) = bare_verb_line(reply) {
+        return ToolCall::parse(&format!("{LENIENT_PREFIX}{line}"));
+    }
+    fenced_shell(reply)
         .or_else(|| prompt_dollar_line(reply))
-        .or_else(|| fenced_shell_line(reply))
-        .map(|line| ToolCall::parse(&format!("{LENIENT_PREFIX}{line}")))?
+        .map(ToolCall::Shell)
+}
+
+/// Whether a reply without a real tool line is an answer that only SHOWS
+/// commands ("run it with: …"): text follows the block, or a lot came
+/// before it. Only asked once the agent has done something.
+pub fn shows_commands(reply: &str) -> bool {
+    let text = ToolCall::visible(reply).trim();
+    bare_verb_line(text).is_none()
+        && (!text.ends_with(FENCE_MARK)
+            || text.find(FENCE_MARK).unwrap_or_default() > ANNOUNCE_MAX_CHARS)
 }
 
 fn bare_verb_line(reply: &str) -> Option<String> {
@@ -1920,35 +1940,35 @@ fn bare_verb_line(reply: &str) -> Option<String> {
 }
 
 fn prompt_dollar_line(reply: &str) -> Option<String> {
-    let line = reply.lines().map(str::trim_start).find_map(|l| {
-        l.strip_prefix("$ ")
-            .filter(|cmd| !cmd.trim().is_empty())
+    reply.lines().map(str::trim).find_map(|l| {
+        l.strip_prefix(PROMPT_SIGN)
+            .map(str::trim)
+            .filter(|cmd| !cmd.is_empty())
             .map(str::to_owned)
-    })?;
-    Some(format!("SHELL {line}"))
+    })
 }
 
 const SHELL_FENCE_TAGS: [&str; 3] = ["sh", "bash", "shell"];
-const FENCE: char = '`';
+const FENCE_MARK: &str = "```";
+const PROMPT_SIGN: &str = "$ ";
+/// Text before a code block up to this long announces the command in it.
+const ANNOUNCE_MAX_CHARS: usize = 200;
 
-fn fenced_shell_line(reply: &str) -> Option<String> {
-    let mut in_block = false;
-    for line in reply.lines() {
-        let t = line.trim();
-        if in_block {
-            if t.starts_with(FENCE) {
-                in_block = false;
-                continue;
-            }
-            let cmd = t.trim_start_matches("$ ").trim();
-            if !cmd.is_empty() {
-                return Some(format!("SHELL {cmd}"));
-            }
-        } else if let Some(t) = t.strip_prefix(FENCE) {
-            in_block = SHELL_FENCE_TAGS.contains(&t.trim());
-        }
-    }
-    None
+/// The first shell code block as one command. In a block that shows a
+/// terminal (`$ cmd` + output) only its first `$ ` line is a command.
+fn fenced_shell(reply: &str) -> Option<String> {
+    let mut lines = reply.lines();
+    lines.find(|l| {
+        l.trim()
+            .strip_prefix(FENCE_MARK)
+            .is_some_and(|tag| SHELL_FENCE_TAGS.contains(&tag.trim()))
+    })?;
+    let body: Vec<&str> = lines
+        .take_while(|l| !l.trim().starts_with(FENCE_MARK))
+        .collect();
+    let script = body.join("\n");
+    prompt_dollar_line(&script)
+        .or_else(|| (!script.trim().is_empty()).then(|| script.trim().to_owned()))
 }
 
 /// Runs one model tool call in the slot — after the permission gate. Card
@@ -2018,13 +2038,6 @@ fn gate_unattended(
             (!granted).then_some(ToolStep::NeedsApproval(pending))
         }
     }
-}
-
-/// What one tool call in a sandbox run produced.
-enum ToolStep {
-    Output(String),
-    /// The policy asks and no human approved this exact call yet.
-    NeedsApproval(PendingCall),
 }
 
 fn card_state(card: &CardRow) -> serde_json::Map<String, serde_json::Value> {
@@ -2181,7 +2194,7 @@ async fn infer_with_mcp(
         let prompt = format!("{base}{TEXT_SEP}{offer}{MCP_TEXT_HINT}{transcript}");
         let reply =
             match submit_retry(app, card.id, engine, None, cfg, prompt, INFER_MAX_TOKENS).await {
-                Ok(text) => text,
+                Ok(reply) => reply.text,
                 Err(e) => return fail(agent, &format!("{NOTE_INFER_ERR}{e}")),
             };
         let call = match ToolCall::parse(&reply) {

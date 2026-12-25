@@ -112,6 +112,11 @@ allow-list, `--network=none` by default, rlimits, timeout kill).
   container start **only if missing** (first start takes ~1–2 min for the
   apt steps inside the build). The entrypoint also relays the codex OAuth
   loopback callback (`socat` on the container IP :1455 → 127.0.0.1:1455).
+- The entrypoint clears podman's runtime state (`/run/libpod`, `/run/crun`,
+  the runroots) before its first podman command. `/run` is part of the
+  container's disk, so after a Docker/host reboot the old state is still
+  there and podman refuses to work ("current system boot ID differs from
+  cached boot ID"). Images and agent caches are not touched.
 - The compose volume `podman-storage` (`/var/lib/containers/storage`)
   persists podman's storage, so redeploys skip the rebuild.
 - The compose volume `work` (`/app/work`) persists agent work trees

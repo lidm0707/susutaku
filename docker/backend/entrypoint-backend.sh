@@ -62,7 +62,17 @@ ensure_sandbox_image() {
     podman image exists "$SANDBOX_IMAGE" || build_sandbox_image
 }
 
+# Podman's runtime state belongs to one boot, but `/run` is part of the
+# container's disk here: after a Docker/host reboot the same container starts
+# again with the old state and podman refuses every command ("current system
+# boot ID differs from cached boot ID"). No podman runs yet at this point, so
+# the state is always stale. Images and caches are in /var/lib/containers.
+clear_podman_runtime_state() {
+    rm -rf /run/libpod /run/crun /run/containers/storage /run/containers/storage-overlay
+}
+
 if command -v podman >/dev/null 2>&1; then
+    clear_podman_runtime_state
     STORAGE="${SUSUTAKU_PODMAN_STORAGE:-overlay}"
     write_storage_conf "$STORAGE"
     # Overlay must actually run a container here; otherwise fall back to vfs.

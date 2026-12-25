@@ -4,35 +4,49 @@ use std::io::Read;
 
 const CONTAINER_WORKSPACE: &str = "/workspace";
 const OUTPUT_HEADROOM: usize = 2;
+/// The start gets one part in this many, the end the rest.
+const HEAD_SHARE: usize = 3;
+const DROPPED_MARK: &str = "\n[… output left out …]\n";
 
+/// Reads what is there into `into`, which never grows far past `cap`: the
+/// start and the END are kept (the end says how a command went).
 pub(crate) fn drain<R: Read>(rd: &mut R, cap: usize, into: &mut Vec<u8>) {
     let mut buf = [0u8; 8192];
-    let mut dropped = false;
     loop {
         match rd.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if dropped {
-                    continue;
-                }
                 into.extend_from_slice(&buf[..n]);
                 if into.len() >= cap.saturating_mul(OUTPUT_HEADROOM) {
-                    dropped = true;
+                    let half = cap / OUTPUT_HEADROOM;
+                    let tail = into.len() - half;
+                    into.splice(half..tail, DROPPED_MARK.bytes());
                 }
             }
         }
     }
 }
 
-pub(crate) fn truncate_bytes(text: &mut String, max_bytes: usize) {
+/// `text` within `max_bytes` (plus a short mark), cut in the MIDDLE: a
+/// command's first lines say what ran, its last lines how it ended.
+pub fn clip_middle(text: &str, max_bytes: usize) -> String {
     if text.len() <= max_bytes {
-        return;
+        return text.to_owned();
     }
-    let mut cut = max_bytes;
-    while cut > 0 && !text.is_char_boundary(cut) {
-        cut -= 1;
+    let mut head = max_bytes / HEAD_SHARE;
+    while !text.is_char_boundary(head) {
+        head -= 1;
     }
-    text.truncate(cut);
+    let mut tail = text.len() - (max_bytes - head);
+    while !text.is_char_boundary(tail) {
+        tail += 1;
+    }
+    let left_out = tail - head;
+    format!(
+        "{}\n[… {left_out} bytes left out …]\n{}",
+        &text[..head],
+        &text[tail..]
+    )
 }
 
 /// Map the stored relative cwd to its path inside the container.

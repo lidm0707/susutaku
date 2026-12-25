@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use super::limits::{NetworkPolicyChoice, SandboxLimits};
-use super::util::{cwd_mount_path, drain, truncate_bytes};
+use super::util::{clip_middle, cwd_mount_path, drain};
 
 const PODMAN_BIN: &str = "podman";
 const RUN_NAME_PREFIX: &str = "susutaku-run";
@@ -27,6 +27,9 @@ const SESSION_NAME_PREFIX: &str = "susutaku-sess";
 const SESSION_LABEL: &str = "susutaku.session";
 const CONTAINER_WORKSPACE: &str = "/workspace";
 const ERR_REPORT_CAP: usize = 4096;
+/// Exit code podman uses when podman itself failed, not the command.
+const PODMAN_FAILED: i32 = 125;
+const NO_OUTPUT: &str = "(no output)";
 const POLL_INTERVAL_MS: u64 = 20;
 /// Session PID 1: idles until the container is removed.
 const SESSION_IDLE_CMD: [&str; 2] = ["sleep", "infinity"];
@@ -253,29 +256,41 @@ fn timed_out(limits: &SandboxLimits) -> Error {
 /// command failing (a probe, `grep` with no match), not podman — so stdout
 /// is reported too.
 fn finish(c: Collected, limits: &SandboxLimits, image: &str) -> Result<String, Error> {
-    if !c.status.success() {
-        let mut msg = String::from_utf8_lossy(&c.err).into_owned();
-        let out_text = String::from_utf8_lossy(&c.out).into_owned();
+    let code = (!c.status.success()).then(|| c.status.code().unwrap_or(-1));
+    command_report(code, &c.out, &c.err, limits.max_output_bytes, image).map_err(Error::other)
+}
+
+/// The text the agent gets for a finished command; `failed` = its non-zero
+/// exit code.
+pub fn command_report(
+    failed: Option<i32>,
+    out: &[u8],
+    err: &[u8],
+    max_output_bytes: usize,
+    image: &str,
+) -> Result<String, String> {
+    if let Some(code) = failed {
+        let mut msg = String::from_utf8_lossy(err).into_owned();
+        let out_text = String::from_utf8_lossy(out).into_owned();
         if !out_text.trim().is_empty() {
             msg.push_str(&out_text);
         }
-        truncate_bytes(&mut msg, ERR_REPORT_CAP);
         if msg.trim().is_empty() {
-            // No output at all — only then is a missing podman/image likely.
-            msg = format!(
-                "podman exited with {} (missing `{PODMAN_BIN}` or image `{image}`?)",
-                c.status
-            );
+            // Only podman's own failure hints at a missing podman/image; any
+            // other code is a quiet command (`test -f x`, `grep -q`).
+            msg = match code {
+                PODMAN_FAILED => format!(
+                    "podman exited with exit status: {code} (missing `{PODMAN_BIN}` or image `{image}`?)"
+                ),
+                _ => NO_OUTPUT.to_owned(),
+            };
         }
-        return Err(Error::other(format!(
-            "<error> {}\ncommand exited with {}",
-            msg.trim_end(),
-            c.status.code().unwrap_or(-1)
-        )));
+        return Err(format!(
+            "<error> {}\ncommand exited with {code}",
+            clip_middle(msg.trim_end(), ERR_REPORT_CAP)
+        ));
     }
-    let mut text = String::from_utf8_lossy(&c.out).into_owned();
-    truncate_bytes(&mut text, limits.max_output_bytes);
-    Ok(text)
+    Ok(clip_middle(&String::from_utf8_lossy(out), max_output_bytes))
 }
 
 /// Run one command in a fresh container. `workspace` is the host-side
@@ -359,8 +374,7 @@ pub(crate) fn start_session(
     let out = command.stdin(Stdio::null()).output()?;
     if !out.status.success() {
         force_remove(&name);
-        let mut msg = String::from_utf8_lossy(&out.stderr).into_owned();
-        truncate_bytes(&mut msg, ERR_REPORT_CAP);
+        let msg = clip_middle(&String::from_utf8_lossy(&out.stderr), ERR_REPORT_CAP);
         return Err(Error::other(format!(
             "session container did not start: {}",
             msg.trim()
