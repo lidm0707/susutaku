@@ -326,7 +326,7 @@ export function clear_token(): void {
 }
 
 export interface BoardEvent {
-  kind: "card" | "cron" | "attachment" | "notification" | "artifact" | "wallet";
+  kind: "card" | "cron" | "attachment" | "notification" | "artifact" | "wallet" | "experience";
 }
 
 const WS_RECONNECT_MS = 5000;
@@ -2487,4 +2487,164 @@ export function to_base_units(value: string, decimals: number): string | null {
 /// Native coin of a chain string.
 export function native_unit(chain: string): { unit: string; decimals: number } {
   return chain.startsWith("solana") ? { unit: "SOL", decimals: 9 } : { unit: "ETH", decimals: 18 };
+}
+
+// ── Experience: what card runs taught, and what follows from it ──
+
+/// One agent with one model over the days asked for.
+export interface AgentExperience {
+  agent: string;
+  /// "" for runs recorded before the model was kept.
+  model: string;
+  runs: number;
+  ok: number;
+  /// Failed by the agent's own doing.
+  failed: number;
+  /// Stopped to wait for an approval.
+  parked: number;
+  cancelled: number;
+  /// Model unreachable, setup failed, denied: says nothing about the agent.
+  other: number;
+  avg_rounds: number | null;
+  avg_secs: number | null;
+  last_run: string | null;
+  /// Chance that the next run succeeds, 0..1 (0.5 before any run).
+  expected: number;
+  /// How many runs' worth of evidence `expected` stands on.
+  evidence: number;
+  asked: number;
+  denied: number;
+}
+
+export async function fetch_experience(days: number, project_id?: number | null): Promise<AgentExperience[]> {
+  const query = new URLSearchParams({ days: String(days) });
+  if (project_id != null) query.set("project_id", String(project_id));
+  return (await api(`/api/experience/agents?${query}`)).json();
+}
+
+export interface DrivePull {
+  drive: "priority" | "deadline" | "position" | "experience";
+  pull: number;
+}
+
+/// A waiting card and why it stands where it does.
+export interface NextCard {
+  card_id: number;
+  project_id: number | null;
+  title: string;
+  agent: string | null;
+  score: number;
+  pulls: DrivePull[];
+  /// Autopilot may take it: an agent is pinned.
+  runnable: boolean;
+}
+
+export async function fetch_next_cards(project_id?: number | null): Promise<NextCard[]> {
+  const query = project_id != null ? `?project_id=${project_id}` : "";
+  return (await api(`/api/experience/next${query}`)).json();
+}
+
+export interface ModelSuggestion {
+  agent: string;
+  current: string;
+  current_expected: number;
+  suggested: string;
+  suggested_expected: number;
+  chance: number;
+}
+
+export interface RuleSuggestion {
+  agent: string;
+  rule: string;
+  times: number;
+  tool: string;
+  subject: string;
+}
+
+export interface ExperienceSuggestions {
+  models: ModelSuggestion[];
+  rules: RuleSuggestion[];
+}
+
+export async function fetch_suggestions(): Promise<ExperienceSuggestions> {
+  return (await api("/api/experience/suggestions")).json();
+}
+
+/// Add a suggested rule to the agent's allow rules (editor+).
+export async function apply_suggested_rule(agent: string, rule: string): Promise<void> {
+  await api("/api/experience/suggestions/rule", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ agent, rule }),
+  });
+}
+
+export type LessonStatus = "proposed" | "accepted" | "rejected";
+
+export interface Lesson {
+  id: number;
+  agent: string;
+  card_id: number | null;
+  text: string;
+  status: LessonStatus;
+  created_at: string;
+  answered_at: string | null;
+}
+
+export async function fetch_lessons(status: LessonStatus): Promise<Lesson[]> {
+  return (await api(`/api/lessons?status=${status}`)).json();
+}
+
+/// Accept or reject a lesson (editor+); `text` rewords it.
+export async function answer_lesson(id: number, decision: "accept" | "reject", text?: string): Promise<Lesson> {
+  const res = await api(`/api/lessons/${id}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(text == null ? { decision } : { decision, text }),
+  });
+  return res.json();
+}
+
+export interface AutopilotSetting {
+  enabled: boolean;
+  max_per_day: number;
+  /// Set while autopilot waits after failed runs; saving the setting ends it.
+  paused_until?: string | null;
+}
+
+export async function fetch_autopilot(): Promise<AutopilotSetting> {
+  return (await api("/api/settings/autopilot")).json();
+}
+
+/// Owner only.
+export async function save_autopilot(setting: AutopilotSetting): Promise<AutopilotSetting> {
+  const res = await api("/api/settings/autopilot", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled: setting.enabled, max_per_day: setting.max_per_day }),
+  });
+  return res.json();
+}
+
+/// What driving the work loop again from a run's tape gave.
+export interface TapeReplay {
+  end: string;
+  recorded: string;
+  expected: string;
+  passed: boolean;
+  diverged: string | null;
+  steps_used: number;
+  steps_total: number;
+  answer: string | null;
+}
+
+/// Replay the newest recorded run of a task; 404 when none was recorded.
+export async function replay_task_tape(id: number): Promise<TapeReplay> {
+  return (await api(`/api/tasks/${id}/tape/replay`, { method: "POST" })).json();
+}
+
+/// The newest tape of a task as a JSON string, ready to save as a bench case.
+export async function fetch_task_tape(id: number): Promise<string> {
+  const tape = await (await api(`/api/tasks/${id}/tape`)).json();
+  return JSON.stringify(tape, null, 2);
 }

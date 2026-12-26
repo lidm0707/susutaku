@@ -107,12 +107,16 @@ impl Store {
     }
 
     pub async fn remove_agent(&self, id: i64) -> Result<(), StoreError> {
-        let res = sqlx::query!(r#"DELETE FROM agent_settings WHERE id = $1"#, id)
-            .execute(&self.pool)
-            .await?;
-        if res.rows_affected() == 0 {
-            return Err(StoreError::NoSuchAgent);
-        }
+        let gone = sqlx::query!(
+            r#"DELETE FROM agent_settings WHERE id = $1 RETURNING name"#,
+            id
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(StoreError::NoSuchAgent)?;
+        // Its lessons were written for it: a later agent of the same name
+        // starts without them.
+        self.forget_lessons(&gone.name).await?;
         Ok(())
     }
 }

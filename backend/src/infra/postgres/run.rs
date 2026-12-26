@@ -16,14 +16,20 @@ impl Store {
         let mut tx = self.begin().await?;
         let row = sqlx::query_as!(
             NewId,
-            r#"INSERT INTO run_records (card_id, "trigger", agent, ok, summary, finished_at)
-               VALUES ($1, $2, $3, $4, $5, now())
+            r#"INSERT INTO run_records
+                   (card_id, "trigger", agent, ok, summary, finished_at,
+                    model, rounds, end_kind, started_at)
+               VALUES ($1, $2, $3, $4, $5, now(), $6, $7, $8, COALESCE($9, now()))
                RETURNING id AS "id: i64""#,
             r.card_id,
             r.trigger.as_str(),
             r.agent.as_str(),
             r.ok,
             r.summary.as_str(),
+            r.facts.model.as_str(),
+            r.facts.rounds,
+            r.facts.end.as_str(),
+            r.started_at,
         )
         .fetch_one(&mut *tx)
         .await?;

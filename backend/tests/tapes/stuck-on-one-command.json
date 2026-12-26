@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "ctx_limit": 128000,
+  "steps": [
+    {
+      "step": "reply",
+      "text": "TOOL: SHELL cargo test",
+      "cut": false
+    },
+    {
+      "step": "tool",
+      "call": "Shell(\"cargo test\")",
+      "out": "error[E0308]: mismatched types in src/lib.rs:42"
+    },
+    {
+      "step": "reply",
+      "text": "TOOL: SHELL cargo test",
+      "cut": false
+    },
+    {
+      "step": "tool",
+      "call": "Shell(\"cargo test\")",
+      "out": "error[E0308]: mismatched types in src/lib.rs:42"
+    },
+    {
+      "step": "reply",
+      "text": "TOOL: SHELL cargo test",
+      "cut": false
+    },
+    {
+      "step": "tool",
+      "call": "Shell(\"cargo test\")",
+      "out": "error[E0308]: mismatched types in src/lib.rs:42"
+    },
+    {
+      "step": "reply",
+      "text": "TOOL: SHELL cargo test",
+      "cut": false
+    },
+    {
+      "step": "tool",
+      "call": "Shell(\"cargo test\")",
+      "out": "error[E0308]: mismatched types in src/lib.rs:42"
+    },
+    {
+      "step": "reply",
+      "text": "TOOL: SHELL cargo test",
+      "cut": false
+    },
+    {
+      "step": "tool",
+      "call": "Shell(\"cargo test\")",
+      "out": "error[E0308]: mismatched types in src/lib.rs:42"
+    },
+    {
+      "step": "reply",
+      "text": "TOOL: SHELL cargo test",
+      "cut": false
+    },
+    {
+      "step": "tool",
+      "call": "Shell(\"cargo test\")",
+      "out": "error[E0308]: mismatched types in src/lib.rs:42"
+    }
+  ],
+  "end": "stuck",
+  "note": "KEEP: the same failing command six times in a row ends the run as stuck (REPEAT_MAX)"
+}

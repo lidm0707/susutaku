@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  TrendingUp,
   Wallet,
 } from "lucide-react";
 import { use_workspaces } from "./WorkspaceContext.tsx";
@@ -48,6 +49,7 @@ const ITEMS = [
   { to: "/routines", title: "routines", Icon: CalendarClock },
   { to: "/approvals", title: "approvals", Icon: ShieldCheck },
   { to: "/agents", title: "agents", Icon: Bot },
+  { to: "/experience", title: "experience", Icon: TrendingUp },
   { to: "/artifacts", title: "artifacts", Icon: Sparkles },
   { to: "/files", title: "files", Icon: Folder },
   { to: "/wallet", title: "wallet", Icon: Wallet },

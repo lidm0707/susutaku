@@ -20,6 +20,7 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::ReceiverStream;
 use utoipa::OpenApi;
 
+mod experience;
 mod wallet;
 
 use crate::app::task::TaskApp;
@@ -501,6 +502,7 @@ fn task_router(state: TaskStore) -> Router {
             delete(detach_agent_skill),
         )
         .merge(wallet::routes())
+        .merge(experience::routes())
         .with_state(state)
 }
 
@@ -3015,6 +3017,10 @@ async fn remove_card(
     let root = std::path::Path::new(crate::infra::card_workspace::CARDS_ROOT);
     if let Err(e) = crate::infra::card_workspace::forget(root, id) {
         tracing::warn!(card = id, error = %e, "files of a deleted card not removed");
+    }
+    let tapes = std::path::Path::new(crate::infra::run_tapes::TAPES_ROOT);
+    if let Err(e) = crate::infra::run_tapes::forget(tapes, id) {
+        tracing::warn!(card = id, error = %e, "tapes of a deleted card not removed");
     }
     crate::app::events::publish(crate::app::events::EventKind::Card);
     Ok("ok")

@@ -21,6 +21,8 @@ pub const RUN_STATUS_ERROR: &str = "error";
 /// What fired a run; recorded on every `run_records` row.
 pub const TRIGGER_MANUAL: &str = "manual";
 pub const TRIGGER_CRON: &str = "cron";
+/// The scheduler took the card by itself (see `modelless::drive`).
+pub const TRIGGER_AUTOPILOT: &str = "autopilot";
 
 /// Runner preference kinds, as exposed by the API.
 pub const RUNNER_HUMAN: &str = "human";
@@ -135,6 +137,11 @@ impl RunStatus {
             RunStatus::Finished => RUN_STATUS_FINISHED,
             RunStatus::Error => RUN_STATUS_ERROR,
         }
+    }
+
+    /// A run holds the card right now.
+    pub const fn is_in_flight(self) -> bool {
+        matches!(self, RunStatus::Queued | RunStatus::Running)
     }
 
     pub fn parse(raw: &str) -> Self {

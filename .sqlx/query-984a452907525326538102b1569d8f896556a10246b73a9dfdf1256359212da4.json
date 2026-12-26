@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT agent AS \"agent!\", model AS \"model!\", ok AS \"ok!\" FROM (\n                   SELECT id, agent, model, ok FROM run_records\n                   WHERE agent <> '' AND (ok OR end_kind = ANY($1))\n                   ORDER BY id DESC LIMIT $2\n               ) newest ORDER BY id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "model!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "ok!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "984a452907525326538102b1569d8f896556a10246b73a9dfdf1256359212da4"
+}

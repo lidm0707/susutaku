@@ -64,6 +64,23 @@ pub enum LoopEnd {
     NoAnswer,
 }
 
+impl LoopEnd {
+    /// The same end as it is recorded with the run.
+    pub const fn kind(&self) -> task_rs::RunEnd {
+        use task_rs::RunEnd;
+        match self {
+            Self::Final(_) => RunEnd::Final,
+            Self::Cancelled => RunEnd::Cancelled,
+            Self::Infer(_) => RunEnd::Infer,
+            Self::Approval(_) => RunEnd::Approval,
+            Self::RoundsOut => RunEnd::RoundsOut,
+            Self::Stuck => RunEnd::Stuck,
+            Self::Malformed => RunEnd::Malformed,
+            Self::NoAnswer => RunEnd::NoAnswer,
+        }
+    }
+}
+
 /// What the loop needs from the outside.
 #[async_trait]
 pub trait LoopHost: Send + Sync {

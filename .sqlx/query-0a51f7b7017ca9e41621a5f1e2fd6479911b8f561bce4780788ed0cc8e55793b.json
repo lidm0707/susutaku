@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT agent AS \"agent!\", suggested_rule AS \"rule!\", count(*) AS \"times!\",\n                      (array_agg(tool ORDER BY id DESC))[1] AS \"tool!\",\n                      (array_agg(subject ORDER BY id DESC))[1] AS \"subject!\"\n               FROM approval_requests\n               WHERE status = $3 AND agent IS NOT NULL AND suggested_rule IS NOT NULL\n                 AND created_at >= now() - make_interval(days => $1)\n               GROUP BY agent, suggested_rule\n               HAVING count(*) >= $2\n               ORDER BY count(*) DESC, agent, suggested_rule",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "rule!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "times!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "tool!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "subject!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0a51f7b7017ca9e41621a5f1e2fd6479911b8f561bce4780788ed0cc8e55793b"
+}

@@ -21,6 +21,7 @@ pub mod podman;
 pub mod postgres;
 pub mod providers;
 pub mod provider_quota;
+pub mod run_tapes;
 pub mod sandbox_image;
 pub mod search;
 pub mod settings;

@@ -189,12 +189,17 @@ pub struct RunEventRow {
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(Debug, Clone, Default)]
 pub struct RunRecordNew {
     pub card_id: i64,
     pub trigger: String,
     pub agent: String,
     pub ok: bool,
     pub summary: String,
+    /// How the run ended, its model and its turns.
+    pub facts: crate::RunFacts,
+    /// When the run began; `None` = now (a run recorded after the fact).
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub fn validate_card_json(labels: Option<&str>, checklist: Option<&str>) -> Result<(), StoreError> {
