@@ -16,6 +16,7 @@ import {
   replay_task_tape,
   save_autopilot,
   type AgentExperience,
+  type BoardEvent,
   type AutopilotSetting,
   type ExperienceSuggestions,
   type Lesson,
@@ -30,6 +31,31 @@ const LESSON_VIEWS: LessonStatus[] = ["proposed", "accepted", "rejected"];
 const NO_SUGGESTIONS: ExperienceSuggestions = { models: [], rules: [] };
 /// A pull this small is left out of a card's "why" line.
 const PULL_SHOWN_FROM = 0.05;
+/// A live run sends card events in bursts: one load per burst.
+const REFRESH_WAIT_MS = 1500;
+
+/// Load now, then after board events of `kind` (and after a reconnect): at
+/// most one load per `REFRESH_WAIT_MS`, however many events arrive.
+function use_refresh_on(kind: BoardEvent["kind"], refresh: () => void) {
+  useEffect(() => {
+    refresh();
+    let timer: number | null = null;
+    const later = () => {
+      if (timer != null) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        refresh();
+      }, REFRESH_WAIT_MS);
+    };
+    const close = connect_events((e) => {
+      if (e.kind === kind) later();
+    }, later);
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+      close();
+    };
+  }, [kind, refresh]);
+}
 
 function percent(part: number): string {
   return `${Math.round(part * 100)}%`;
@@ -107,14 +133,11 @@ function Agents({ rows }: { rows: AgentExperience[] }) {
 function Autopilot() {
   const [setting, set_setting] = useState<AutopilotSetting | null>(null);
 
-  useEffect(() => {
-    const load = () => void fetch_autopilot().then(set_setting).catch(() => {});
-    load();
-    // a finished run may start or end a pause
-    return connect_events((e) => {
-      if (e.kind === "card") load();
-    }, load);
+  const load = useCallback(() => {
+    fetch_autopilot().then(set_setting).catch(() => {});
   }, []);
+  // a finished run may start or end a pause
+  use_refresh_on("card", load);
 
   async function save(next: AutopilotSetting) {
     try {
@@ -230,12 +253,7 @@ function Lessons() {
     fetch_lessons(view).then(set_lessons).catch(() => {});
   }, [view]);
 
-  useEffect(() => {
-    refresh();
-    return connect_events((e) => {
-      if (e.kind === "experience") refresh();
-    }, refresh);
-  }, [refresh]);
+  use_refresh_on("experience", refresh);
 
   async function answer(id: number, decision: "accept" | "reject") {
     try {
@@ -364,12 +382,7 @@ export default function Experience() {
     fetch_suggestions().then(set_suggested).catch(() => {});
   }, [days]);
 
-  useEffect(() => {
-    refresh();
-    return connect_events((e) => {
-      if (e.kind === "card") refresh();
-    }, refresh);
-  }, [refresh]);
+  use_refresh_on("card", refresh);
 
   return (
     <main className="chat task-page attachments-page experience-page">
