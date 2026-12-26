@@ -45,6 +45,7 @@ async fn running_cards_lists_only_in_flight() {
             agent: "qa-agent".to_owned(),
             ok: true,
             summary: "done".to_owned(),
+            ..RunRecordNew::default()
         })
         .await
         .expect("record run");

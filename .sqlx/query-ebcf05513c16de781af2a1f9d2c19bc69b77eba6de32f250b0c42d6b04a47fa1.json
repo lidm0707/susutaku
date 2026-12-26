@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.agent AS \"agent!\", r.model AS \"model!\",\n                      count(*) AS \"runs!\",\n                      count(*) FILTER (WHERE r.ok) AS \"ok!\",\n                      count(*) FILTER (WHERE NOT r.ok AND r.end_kind = ANY($3)) AS \"failed!\",\n                      count(*) FILTER (WHERE r.end_kind = $4) AS \"parked!\",\n                      count(*) FILTER (WHERE r.end_kind = $5) AS \"cancelled!\",\n                      count(*) FILTER (WHERE NOT r.ok AND r.end_kind <> ALL($3)\n                                       AND r.end_kind NOT IN ($4, $5)) AS \"other!\",\n                      (avg(r.rounds) FILTER (WHERE r.rounds > 0))::float8 AS avg_rounds,\n                      (avg(extract(epoch FROM r.finished_at - r.started_at))\n                          FILTER (WHERE r.finished_at > r.started_at))::float8 AS avg_secs,\n                      max(r.finished_at) AS last_run\n               FROM run_records r JOIN task_cards c ON c.id = r.card_id\n               WHERE r.started_at >= now() - make_interval(days => $1)\n                 AND ($2::bigint IS NULL OR c.project_id = $2)\n                 AND r.agent <> ''\n               GROUP BY r.agent, r.model\n               ORDER BY r.agent, count(*) DESC, r.model",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "model!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "runs!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "ok!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "failed!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "parked!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "cancelled!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "other!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "avg_rounds",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 9,
+        "name": "avg_secs",
+        "type_info": "Float8"
+      },
+      {
+        "ordinal": 10,
+        "name": "last_run",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int8",
+        "TextArray",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ebcf05513c16de781af2a1f9d2c19bc69b77eba6de32f250b0c42d6b04a47fa1"
+}

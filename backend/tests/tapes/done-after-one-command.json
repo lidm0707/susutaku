@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "ctx_limit": 128000,
+  "steps": [
+    { "step": "reply", "text": "TOOL: SHELL ls", "cut": false },
+    { "step": "tool", "call": "Shell(\"ls\")", "out": "Cargo.toml\nsrc" },
+    { "step": "reply", "text": "Done: the work tree holds Cargo.toml and src.", "cut": false }
+  ],
+  "end": "final",
+  "note": "KEEP: the shortest run that works — one command, then the summary"
+}

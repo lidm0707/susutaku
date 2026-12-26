@@ -8004,3 +8004,86 @@ section:first-child > .inbox-h {
   max-height: 18rem;
   overflow: auto;
 }
+
+/* experience page: agents' numbers, next cards, suggestions, lessons */
+.experience-page {
+  /* the page is longer than the window: let it grow so the dock's
+     clearance comes after the last section */
+  height: auto;
+  min-height: 100dvh;
+}
+.experience-page header {
+  justify-content: flex-start;
+}
+.experience-page header .artifacts-filters {
+  margin: 0 0 0 auto;
+}
+.experience-page section {
+  margin-bottom: 1.5rem;
+}
+.experience-page h2 {
+  font-size: 0.9rem;
+  margin: 0 0 0.5rem;
+}
+.experience-table td:last-child {
+  white-space: normal;
+}
+.experience-table td:nth-child(n + 3),
+.experience-table th:nth-child(n + 3) {
+  font-variant-numeric: tabular-nums;
+}
+.experience-autopilot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.85rem;
+  color: #bbb;
+}
+.experience-autopilot [role="status"] {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #e0b45c;
+}
+.experience-autopilot input[type="number"] {
+  width: 4.5rem;
+}
+.experience-next,
+.experience-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  font-size: 0.85rem;
+}
+.experience-next li,
+.experience-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid #2a2a32;
+}
+.experience-next .sub {
+  margin-left: auto;
+  text-align: right;
+}
+.experience-score {
+  min-width: 2rem;
+  color: #888;
+  font-variant-numeric: tabular-nums;
+}
+.experience-list li {
+  align-items: center;
+}
+.experience-list p {
+  flex: 1;
+  margin: 0;
+  line-height: 1.45;
+}
+.experience-page .jail-reset {
+  padding: 0 0 0.5rem;
+}

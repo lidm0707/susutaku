@@ -11,7 +11,9 @@ pub mod attachment;
 pub mod board;
 pub mod card;
 pub mod chat;
+pub mod experience;
 pub mod github;
+pub mod lesson;
 pub mod notification;
 pub mod permission;
 pub mod repo_url;
@@ -51,15 +53,27 @@ pub use card::{
     Card, CardId, PRIORITY_CRITICAL, PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL, Priority,
     RUN_STATUS_ERROR, RUN_STATUS_FINISHED, RUN_STATUS_IDLE, RUN_STATUS_QUEUED, RUN_STATUS_RUNNING,
     RUNNER_HUMAN, RUNNER_PINNED, RunStatus, Runner, STATUS_CONFLICT, STATUS_DONE, STATUS_FAILED,
-    STATUS_IN_PROGRESS, STATUS_REVIEW, STATUS_TODO, TRIGGER_CRON, TRIGGER_MANUAL, TaskStatus,
+    STATUS_IN_PROGRESS, STATUS_REVIEW, STATUS_TODO, TRIGGER_AUTOPILOT, TRIGGER_CRON, TRIGGER_MANUAL,
+    TaskStatus,
     transition_allowed,
 };
 pub use chat::{
     ChatMessageRow, ChatThreadRow, HISTORY_CUT_MARK, HISTORY_HEADER, HISTORY_MAX_CHARS,
     HISTORY_MSG_MAX_CHARS, ROLE_ASSISTANT, ROLE_USER, history_block,
 };
+pub use experience::{
+    AUTOPILOT_FAILS_MAX, AUTOPILOT_PAUSE_MINS, AgentStatRow, ApprovalCountRow,
+    EXPERIENCE_DAYS_DEFAULT, EXPERIENCE_DAYS_MAX, MODEL_SUGGEST_CHANCE,
+    MODEL_SUGGEST_MIN_EVIDENCE, NEXT_LIST_DEFAULT, NEXT_LIST_MAX, OUTCOMES_MAX, RULE_SUGGEST_DAYS,
+    RULE_SUGGEST_MIN, RUN_END_UNKNOWN, RuleUseRow, RunEnd, RunFacts, RunOutcomeRow, RunTailRow,
+    autopilot_resumes,
+};
 pub use github::{
     DEVICE_GRANT_TYPE, DevicePoll, GITHUB_SCOPES, GitEnv, GithubIdentity, SLOW_DOWN_STEP_SECS,
+};
+pub use lesson::{
+    LESSON_LIST_DEFAULT, LESSON_LIST_MAX, LESSON_MAX_CHARS, LESSON_NONE, LESSON_PROMPT,
+    LESSONS_IN_PROMPT, LESSONS_PENDING_MAX, LessonRow, LessonStatus, clean_lesson, lessons_block,
 };
 pub use notification::{
     NOTIFICATION_LIST_DEFAULT, NOTIFICATION_LIST_MAX, NOTIFICATION_SUMMARY_MAX_CHARS,

@@ -20,6 +20,8 @@ pub enum EventKind {
     Artifact,
     /// A wallet request was filed, answered or signed (Wallet page).
     Wallet,
+    /// A lesson was proposed or answered (Experience page).
+    Experience,
 }
 
 #[derive(Debug, Clone, Serialize)]

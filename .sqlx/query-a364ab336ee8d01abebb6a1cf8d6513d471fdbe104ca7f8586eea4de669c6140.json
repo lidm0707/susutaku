@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO agent_lessons (agent, card_id, text)\n               SELECT $1, $2, $3\n               WHERE NOT EXISTS (\n                   SELECT 1 FROM agent_lessons WHERE agent = $1 AND lower(text) = lower($3))\n               RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a364ab336ee8d01abebb6a1cf8d6513d471fdbe104ca7f8586eea4de669c6140"
+}

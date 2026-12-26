@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT agent AS \"agent!\", count(*) AS \"asked!\",\n                      count(*) FILTER (WHERE status = $3) AS \"denied!\"\n               FROM approval_requests\n               WHERE source = $2 AND agent IS NOT NULL\n                 AND created_at >= now() - make_interval(days => $1)\n               GROUP BY agent",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "asked!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "denied!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "a74fa4b0967a0bc102ce3fcb6054dbce1e85173958a72634b8028becd7708961"
+}

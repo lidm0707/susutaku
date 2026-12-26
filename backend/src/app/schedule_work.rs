@@ -101,10 +101,41 @@ pub fn spawn(
                 web: web.as_ref(),
             };
             run_due(&app, runners, &state).await;
+            start_next_card(&app, engine.clone(), engines.clone(), wt.clone()).await;
         }
     });
     handle
 }
+
+/// Autopilot: start the best waiting card in a task of its own, so a long
+/// card run never holds the routines back. Off unless the owner turned it
+/// on (`infra::settings::autopilot`).
+async fn start_next_card(
+    app: &Arc<TaskApp>,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Option<Arc<dyn ModelEngines>>,
+    wt: Option<Arc<WorkTree>>,
+) {
+    let Some(card_id) = super::experience::autopilot_pick(app).await else {
+        return;
+    };
+    let store = Arc::clone(&app.store);
+    let note = format!("autopilot started task {card_id}");
+    if let Err(e) = store.record_activity(AUTOPILOT_ACTIVITY, &note).await {
+        tracing::warn!(card_id, error = %e, "activity log write failed");
+    }
+    tokio::spawn(async move {
+        let trigger = task_rs::TRIGGER_AUTOPILOT;
+        let run = super::card_run::run_card_detached(
+            store, engine, engines, card_id, trigger, wt, None,
+        );
+        if let Err(e) = run.await {
+            tracing::warn!(card_id, error = %e, "autopilot run failed");
+        }
+    });
+}
+
+const AUTOPILOT_ACTIVITY: &str = "run";
 
 pub fn unix_now() -> u64 {
     SystemTime::now()

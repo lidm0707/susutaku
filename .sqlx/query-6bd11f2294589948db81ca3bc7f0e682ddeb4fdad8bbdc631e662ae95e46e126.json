@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO run_records\n                   (card_id, \"trigger\", agent, ok, summary, finished_at,\n                    model, rounds, end_kind, started_at)\n               VALUES ($1, $2, $3, $4, $5, now(), $6, $7, $8, COALESCE($9, now()))\n               RETURNING id AS \"id: i64\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id: i64",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "6bd11f2294589948db81ca3bc7f0e682ddeb4fdad8bbdc631e662ae95e46e126"
+}

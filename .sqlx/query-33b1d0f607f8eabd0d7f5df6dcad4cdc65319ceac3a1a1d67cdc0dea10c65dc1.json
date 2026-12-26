@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_lessons\n               SET status = $2, text = COALESCE($3, text), answered_at = now()\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "33b1d0f607f8eabd0d7f5df6dcad4cdc65319ceac3a1a1d67cdc0dea10c65dc1"
+}

@@ -5,6 +5,8 @@ edition.workspace = true
 
 [dependencies]
 katgpt-tokenizer = { workspace = true }
+katgpt-core = { workspace = true }
+fastrand = { workspace = true }
 
 [lints]
 workspace = true

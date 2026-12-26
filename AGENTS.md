@@ -25,7 +25,8 @@ susutaku/
 │   ├── agent_3th_cli/         ← claude_cli · codex_cli (CLI integrations)
 │   ├── cloud_model_api/       ← zai_api · ai_interface_layer (cloud model HTTP APIs)
 │   ├── latenspace/            ← latent context store (token-budgeted context entries)
-│   ├── modelless/             ← engine-free language kit (English verb corpus + katgpt BPE)
+│   ├── modelless/             ← engine-free kit: English verb corpus + katgpt BPE,
+│   │                            belief (Beta arm) + drives (card ranking)
 │   ├── mcp-client/            ← MCP client (stdio + Streamable HTTP): list / call tools
 ├── web_ui/                    ← React TS UI (vite): pages/, components/, ui/, api/
 ├── playwright/                ← e2e suite (tests/, fixtures, mock-model server)
@@ -45,7 +46,8 @@ susutaku/
 ├── .sqlx/                     ← sqlx query metadata (offline compile)
 ├── bench/                     ← benchmark summaries (coverage, model perf)
 ├── docs/                      ← workflow docs (attachments, playwright, docker,
-│                                podman sandbox, remote clients, thread envs)
+│                                podman sandbox, remote clients, thread envs,
+│                                experience)
 ├── attachments/               ← uploaded file storage
 ```
 
@@ -79,7 +81,8 @@ susutaku/
 - `crates/agent_3th_cli/` — third-party CLI integrations (`claude_cli`, `codex_cli`)
 - `crates/cloud_model_api/` — cloud model HTTP APIs (`zai_api`, `ai_interface_layer`)
 - `crates/latenspace` — latent context: token-budgeted `Context` entries
-- `crates/modelless` — engine-free language kit: English verb corpus + katgpt BPE engine
+- `crates/modelless` — engine-free kit: English verb corpus + katgpt BPE engine;
+  `belief` (expected success, katgpt-core's Beta arm) and `drive` (card ranking)
 - `attachments/` — file attachment storage (see `docs/attachments.md`);
   per-card attachment links live in the `card_attachments` table
 - `web_ui/` — UI assets (`web_ui` includes a Task board page backed by `crates/task-rs` + Postgres)
@@ -309,6 +312,41 @@ susutaku/
   card's changes back. They come before the project's clone, which is
   skipped when that chat already cloned the repository, and only on the
   card's first run: later runs go on with the card's own files.
+
+## Experience (what a run teaches)
+
+- Details: `docs/experience.md`. Only card runs are counted.
+- Every run row keeps `model`, `rounds`, a real `started_at` and `end_kind`
+  (`task_rs::RunEnd`; `LoopEnd::kind` maps the loop's end). `own_fault`
+  ends (out of rounds, stuck, unreadable calls, empty replies) count against
+  the agent; approvals, cancels and outages (`outage`: model unreachable,
+  setup, aborted) count as neither. SQL: `infra/postgres/experience.rs`.
+- `GET /api/experience/agents?days=&project_id=`: numbers per agent + model
+  with `expected` = `modelless::belief::Belief` (katgpt-core
+  `BayesianFilterArm`, older runs fade). Math lives in `crates/modelless`,
+  never in `task-rs`.
+- Lessons (`agent_lessons`, `app/lesson.rs`): after an `own_fault` run one
+  extra model turn proposes a lesson. It reaches prompts **only once a person
+  accepted it** (model text from tool output is never trusted directly).
+  `GET /api/lessons`, `POST /api/lessons/{id}` (editor+).
+- Run tapes (`app/run_tape.rs`, `infra/run_tapes.rs`, `work/tapes/<card>/`):
+  a `Recorder` around the card's `LoopHost` keeps a sandbox run; `replay`
+  drives `WorkLoop` again from the tape. `GET /api/tasks/{id}/tape`,
+  `POST /api/tasks/{id}/tape/replay`. A failure seen in a real run can become
+  a case by saving its tape in `backend/tests/tapes/` (`cargo test -p backend
+  --test run_tape`: every case must pass, like `harness_bench`).
+- Suggestions (`app/experience.rs`): a clearly better model for an agent, and
+  a rule allowed once `RULE_SUGGEST_MIN` times. Suggestions only — applying a
+  rule (`POST /api/experience/suggestions/rule`, editor+) goes through
+  `approval::save_allow_rule`; nothing changes an agent by itself.
+- Next cards: `GET /api/experience/next` ranks todo cards by
+  `modelless::drive::Drive` (priority, deadline, position, experience).
+  Autopilot (`setting.json` `autopilot`, `GET/PUT /api/settings/autopilot`,
+  owner, **off by default**): the scheduler tick starts the top card with a
+  pinned agent when no card run is live (trigger `autopilot`, `max_per_day`).
+  It pauses after an outage or `AUTOPILOT_FAILS_MAX` own failures in a row
+  (`task_rs::autopilot_resumes`); saving the setting ends the pause.
+- UI: `/experience` (`web_ui/src/pages/Experience.tsx`).
 
 ## Agent permissions (Claude Code-style)
 

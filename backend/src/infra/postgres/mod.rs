@@ -6,7 +6,9 @@
 //! `attachment` = card_attachments,
 //! `notification` = notifications, `artifact` = artifacts,
 //! `agent_session` = agent_sessions, `approval` = approval_requests,
-//! `wallet` = wallets + wallet_requests + wallet_grants + wallet_signatures.
+//! `wallet` = wallets + wallet_requests + wallet_grants + wallet_signatures,
+//! `experience` = what is read back from run_records + approval_requests,
+//! `lesson` = agent_lessons.
 
 pub mod activity;
 pub mod agent;
@@ -19,6 +21,8 @@ pub mod card;
 pub mod card_thread;
 pub mod chat;
 pub mod comment;
+pub mod experience;
+pub mod lesson;
 pub mod notification;
 pub mod resource;
 pub mod routine;
@@ -569,6 +573,48 @@ CREATE TABLE IF NOT EXISTS card_threads (
     thread_id  BIGINT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
     linked_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+"#,
+    // What a run adds for the Experience page (task_rs::RunFacts).
+    r#"
+ALTER TABLE run_records ADD COLUMN IF NOT EXISTS model TEXT NOT NULL DEFAULT '';
+"#,
+    r#"
+ALTER TABLE run_records ADD COLUMN IF NOT EXISTS rounds INT NOT NULL DEFAULT 0;
+"#,
+    r#"
+ALTER TABLE run_records ADD COLUMN IF NOT EXISTS end_kind TEXT NOT NULL DEFAULT '';
+"#,
+    // Rows written before `end_kind` (or by an older backend on the same
+    // database) say how they ended only in their summary.
+    r#"
+UPDATE run_records SET end_kind = CASE
+    WHEN summary LIKE 'waiting for approval: %' THEN 'approval'
+    WHEN summary LIKE 'approval denied: %' THEN 'denied'
+    WHEN summary = 'run cancelled by user' THEN 'cancelled'
+    WHEN summary LIKE 'inference failed: %' THEN 'infer'
+    WHEN summary LIKE 'run stopped unexpectedly: %' THEN 'aborted'
+    WHEN ok THEN 'final'
+    ELSE 'unknown' END
+WHERE end_kind = '';
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS run_records_started_idx ON run_records (started_at);
+"#,
+    // Lessons an agent proposed after a run it failed by itself; only
+    // accepted ones reach a prompt (see task_rs::lesson).
+    r#"
+CREATE TABLE IF NOT EXISTS agent_lessons (
+    id          BIGSERIAL PRIMARY KEY,
+    agent       TEXT NOT NULL,
+    card_id     BIGINT REFERENCES task_cards(id) ON DELETE SET NULL,
+    text        TEXT NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'proposed',
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    answered_at TIMESTAMPTZ
+);
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS agent_lessons_agent_idx ON agent_lessons (agent, status, id DESC);
 "#,
 ];
 

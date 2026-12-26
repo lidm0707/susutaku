@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT end_kind, COALESCE(finished_at, started_at) AS \"ended_at!\"\n               FROM run_records WHERE \"trigger\" = $1 ORDER BY id DESC LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "end_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "ended_at!",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "292a3cfe7d89eba33327e728537401ef7f99bce0486181ce919cb139494c6498"
+}
