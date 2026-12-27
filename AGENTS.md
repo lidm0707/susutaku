@@ -215,7 +215,9 @@ susutaku/
   `script_agent`): the prompt opens with a routine context block (unattended run, where the output
   goes, current time); the agent may call `TOOL: SEARCH` / `TOOL: FETCH` /
   `TOOL: MCP` (max `ROUTINE_TOOL_ROUNDS`) through the `PermissionGate`,
-  unattended. A call the policy only **asks** about parks the run instead of
+  unattended. A reply whose last line is a bare `SEARCH <query>` or
+  `FETCH <url>` (no `TOOL:`) is run as that call (`bare_call`).
+  A call the policy only **asks** about parks the run instead of
   being skipped (see "Approval rounds"), so `Fetch` and every
   `Mcp(server:tool)` still need an allow rule to run unattended. No shell or
   browser exists there, and the context block says so (`CONTEXT_TOOLS`).
@@ -491,6 +493,8 @@ susutaku/
   (1 h / 24 h / until the task is done, caps on signs and native value,
   allowed targets), revocable. Risky requests (unlimited approvals,
   `setApprovalForAll`, SetAuthority, permits, deploys) always ask.
+- An approval starts the card's next run by itself (`app/wallet_resume.rs`),
+  after its live run if there is one; chats are not resumed.
 - API `/api/wallet/*` (owner decides; any role reads). Details:
   `docs/wallet-signing.md`.
 
@@ -537,6 +541,13 @@ susutaku/
 - Semantic layout: use landmarks/elements for their meaning (`main`, `header`,
   `nav`, `section`, `form`, `article`) and ARIA (`role="dialog"`,
   `aria-modal`, labels) — not div soup.
+- susutaku's voice (`src/features/voice/`): short lines pre-rendered to
+  `public/voice/<en|th>/<line>.mp3`, no speech service at run time. `player.ts`
+  owns the ONE audio element (never two lines at once, one open tab speaks,
+  a line the browser blocks is dropped); on/off, volume and language are kept
+  in the browser (Settings → voice, profile). The words live in `lines.ts` and
+  must equal the audio.
+- Deleting anything a person made asks first (`window.confirm`).
 - Minimal design: no decorative chrome, few colors, small icon set
   (`lucide-react`), sparse borders/shadows.
 

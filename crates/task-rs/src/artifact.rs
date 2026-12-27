@@ -13,6 +13,8 @@ pub const ARTIFACT_MAX_PER_RUN: usize = 16;
 /// Default and maximum page size for listing.
 pub const ARTIFACT_LIST_DEFAULT: i64 = 60;
 pub const ARTIFACT_LIST_MAX: i64 = 200;
+/// Most artifacts one bulk delete removes (a full list page).
+pub const ARTIFACT_DELETE_MAX: usize = 200;
 
 /// File types worth showing inline. Anything else is not an artifact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

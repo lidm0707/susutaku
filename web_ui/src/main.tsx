@@ -17,6 +17,7 @@ import Wallet from "./pages/Wallet.tsx";
 import Files from "./pages/Files.tsx";
 import { get_token, set_query_param } from "./lib.js";
 import { Toaster } from "./ui/Toast.jsx";
+import VoiceCaption from "./features/voice/VoiceCaption.tsx";
 import SideNav from "./components/SideNav.tsx";
 import { WorkspaceProvider } from "./components/WorkspaceContext.tsx";
 import { ProjectProvider } from "./components/ProjectContext.tsx";
@@ -99,6 +100,7 @@ function App() {
         />
         <ChatModal open={chat_open} on_close={() => { set_chat_open(false); set_query_param(CHAT_PARAM, null); }} />
         </ProjectProvider>
+      <VoiceCaption />
       <Toaster />
     </WorkspaceProvider>
   );

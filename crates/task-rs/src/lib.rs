@@ -43,9 +43,9 @@ pub use approval::{
     ApprovalRow, ApprovalSource, ApprovalStatus,
 };
 pub use artifact::{
-    ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES, ARTIFACT_MAX_PER_RUN,
-    ARTIFACT_VIDEO_MAX_BYTES, ArtifactDisplay, ArtifactFilter, ArtifactMedia, ArtifactNew,
-    ArtifactRow, ArtifactSource,
+    ARTIFACT_DELETE_MAX, ARTIFACT_LIST_DEFAULT, ARTIFACT_LIST_MAX, ARTIFACT_MAX_BYTES,
+    ARTIFACT_MAX_PER_RUN, ARTIFACT_VIDEO_MAX_BYTES, ArtifactDisplay, ArtifactFilter, ArtifactMedia,
+    ArtifactNew, ArtifactRow, ArtifactSource,
 };
 pub use attachment::AttachmentLinkRow;
 pub use board::{Board, BoardError, Column};

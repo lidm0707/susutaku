@@ -74,7 +74,7 @@ async function rawChatEcho(request: APIRequestContext, text: string): Promise<st
 
 async function openChatModal(page: import("@playwright/test").Page) {
   await page.goto("/task");
-  const fab = page.locator("button[aria-label='open chat']");
+  const fab = page.locator("button[aria-label='toggle chat']");
   await expect(fab).toBeVisible();
   await fab.click();
   const dialog = page.locator('[role="dialog"]');
@@ -117,6 +117,6 @@ test.describe("chat modal", () => {
     // Close button dismisses the modal and the fab comes back.
     await dialog.locator('button[aria-label="close"]').click();
     await expect(page.locator('[role="dialog"]')).toBeHidden();
-    await expect(page.locator("button[aria-label='open chat']")).toBeVisible();
+    await expect(page.locator("button[aria-label='toggle chat']")).toBeVisible();
   });
 });

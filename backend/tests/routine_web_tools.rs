@@ -557,3 +557,86 @@ async fn a_broken_invoke_block_is_never_the_output() {
     assert_eq!(run.output, ANSWER);
     assert!(script.prompt(1).contains(NOTE_TOOL_MALFORMED));
 }
+
+/// Seen in real runs of a daily job hunt (GLM): a plan, then the call
+/// without its `TOOL:` marker. Ten runs in a row "finished" with this text.
+const BARE_AFTER_PLAN: &str = "**Goal:** daily job hunt\n\nPlan: 1) check the RSS 2) write the report\n\nFETCH https://rust.dev/jobs/rss";
+
+#[tokio::test]
+async fn a_call_without_its_marker_is_run() {
+    let policy = Permissions::from_stored(Some(ALLOW_FETCH));
+    for (reply, searches, fetches) in [
+        (BARE_AFTER_PLAN, 0, 1),
+        ("FETCH https://quantum.jobs/rss", 0, 1),
+        ("`FETCH https://quantum.jobs/rss`", 0, 1),
+        ("```\nFETCH https://quantum.jobs/rss\n```", 0, 1),
+        ("SEARCH Rust developer salary Thailand 2026", 1, 0),
+    ] {
+        let (script, engine) = Scripted::engine(&[reply, ANSWER]);
+        let (counting, tools) = web();
+        let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
+        let run = run_with_tools(&engine, Some(&tools), &offer, &policy, "task".to_owned()).await;
+        assert_eq!(run.output, ANSWER, "{reply}");
+        assert_eq!(
+            counting.searches.load(Ordering::SeqCst),
+            searches,
+            "{reply}"
+        );
+        assert_eq!(counting.fetches.load(Ordering::SeqCst), fetches, "{reply}");
+        assert_eq!(script.calls(), 2, "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn a_call_without_its_marker_still_passes_the_gate() {
+    let (script, engine) = Scripted::engine(&[BARE_AFTER_PLAN, ANSWER]);
+    let (counting, tools) = web();
+    let offer = offered_web(
+        Some(&tools),
+        &ToolSet::all(),
+        &Permissions::from_stored(Some(ALLOW_FETCH)),
+    );
+    let run = run_with_tools(
+        &engine,
+        Some(&tools),
+        &offer,
+        &Permissions::default(),
+        "task".to_owned(),
+    )
+    .await;
+    assert_eq!(run.output, ANSWER);
+    assert_eq!(counting.fetches.load(Ordering::SeqCst), 0);
+    assert!(script.prompt(1).contains(NOTE_NEEDS_APPROVAL));
+}
+
+#[tokio::test]
+async fn an_answer_that_only_names_a_tool_stays_the_answer() {
+    let policy = Permissions::from_stored(Some(ALLOW_FETCH));
+    for reply in [
+        "FETCH https://rust.dev/jobs/rss returned 3 jobs:\n- A\n- B",
+        "Two jobs found.\nFETCH failed on the third page",
+        "Next step: search for quantum jobs",
+        "Search the board tomorrow",
+        "Sources used:\nSEARCH",
+    ] {
+        let (script, engine) = Scripted::engine(&[reply]);
+        let (counting, tools) = web();
+        let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
+        let run = run_with_tools(&engine, Some(&tools), &offer, &policy, "task".to_owned()).await;
+        assert_eq!(run.output, reply);
+        assert_eq!(script.calls(), 1, "{reply}");
+        assert_eq!(counting.fetches.load(Ordering::SeqCst), 0, "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn a_run_that_ends_on_a_call_without_its_marker_fails() {
+    let (script, engine) = Scripted::engine(&[BARE_AFTER_PLAN]);
+    let (_, tools) = web();
+    let policy = Permissions::from_stored(Some(ALLOW_FETCH));
+    let offer = offered_web(Some(&tools), &ToolSet::all(), &policy);
+    let run = run_with_tools(&engine, Some(&tools), &offer, &policy, "task".to_owned()).await;
+    assert_eq!(run.status, RoutineRunStatus::Failed);
+    assert_eq!(run.output, NOTE_ROUNDS_OUT);
+    assert_eq!(script.calls(), ROUTINE_TOOL_ROUNDS + 1);
+}

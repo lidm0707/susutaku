@@ -2706,6 +2706,13 @@ button {
 }
 
 .task-title-link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-family: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -6397,11 +6404,7 @@ select.agent-multi {
   white-space: pre-wrap;
   word-break: break-all;
 }
-.approval-reason {
-  margin: 0 0 0.5rem;
-  font-size: 0.72rem;
-  color: #888;
-}
+
 .approval-actions {
   display: flex;
   flex-wrap: wrap;
@@ -7041,6 +7044,39 @@ section:first-child > .inbox-h {
   padding: 0.45rem 0.6rem;
   color: #c8c8d0;
   font-size: 0.8rem;
+}
+.artifact-row.pickable {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.artifact-row.pickable .artifact-row-main {
+  flex: 1;
+  min-width: 0;
+}
+.artifact-row.pickable input[type="checkbox"],
+.artifacts-bulk input[type="checkbox"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  cursor: pointer;
+}
+/* fixed height: the delete button showing up must not move the list */
+.artifacts-bulk {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-height: 2.2rem;
+  margin-bottom: 0.4rem;
+  font-size: 0.8rem;
+  color: #aaa;
+}
+.artifacts-bulk label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  cursor: pointer;
 }
 .artifact-row-main:hover {
   border-color: #3b3b46;
@@ -8086,4 +8122,208 @@ section:first-child > .inbox-h {
 }
 .experience-page .jail-reset {
   padding: 0 0 0.5rem;
+}
+
+/* --- susutaku's voice --- */
+
+.voice-settings {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.9rem;
+  max-width: 40rem;
+}
+
+.voice-settings > label,
+.voice-settings fieldset label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.voice-settings fieldset {
+  display: flex;
+  gap: 1.2rem;
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+
+.voice-settings legend {
+  margin-bottom: 0.35rem;
+  color: #8a8a94;
+  font-size: 0.8rem;
+}
+
+.voice-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.voice-lines li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 11rem) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.voice-lines li.speaking q {
+  color: #7fb2ff;
+}
+
+.voice-when {
+  color: #8a8a94;
+  font-size: 0.8rem;
+}
+
+.voice-caption {
+  position: fixed;
+  left: 50%;
+  bottom: 4.6rem;
+  transform: translateX(-50%);
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100vw - 2rem);
+  padding: 0.4rem 0.9rem 0.4rem 0.45rem;
+  border: 1px solid #2c2c36;
+  border-radius: 999px;
+  background: #1a1a21;
+  color: #e6e6ea;
+  font-size: 0.85rem;
+  pointer-events: none;
+}
+
+.voice-caption img {
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+@media (max-width: 720px) {
+  .voice-caption {
+    bottom: 7.8rem;
+  }
+
+  .voice-lines li {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .voice-lines q {
+    grid-column: 2;
+  }
+}
+
+.voice-settings button {
+  border: 1px solid #333;
+  background: #1c1c22;
+  font-size: 0.85rem;
+}
+
+.voice-lines button {
+  padding: 0.4rem 0.6rem;
+}
+
+/* readable over the mascot art */
+.voice-settings {
+  padding: 1rem;
+  border: 1px solid #2a2a32;
+  border-radius: 10px;
+  background: #16161b;
+}
+
+/* --- readability --- */
+
+/* what people write is prose, often Thai: monospace pulls Thai vowels apart */
+.task-detail input,
+.task-detail select,
+.task-detail textarea,
+.modal-form textarea,
+.agents-page textarea,
+.ask-agent textarea,
+.chat-input textarea,
+textarea.chat-input {
+  font-family: inherit;
+}
+
+/* page tabs and lists do not stick to the title */
+.approvals-page > header,
+.wallet-page > header,
+.artifacts-page > header,
+.routines-page > header,
+.agents-page > header,
+.attachments-page > header {
+  margin-bottom: 0.75rem;
+}
+
+.task-card-top {
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+/* the scope button sits on the mascot art: give it its own disc */
+.dock-out-left .dock-profile-btn {
+  border: 1px solid #2a2a33;
+  border-radius: 999px;
+  background: #16161c;
+}
+
+@media (max-width: 720px) {
+  .chat > header {
+    flex-wrap: wrap;
+  }
+
+  /* one task: its title on a line of its own, then the labels and buttons */
+  .task-list .task-card {
+    flex-wrap: wrap;
+  }
+
+  .task-list .task-title {
+    order: -1;
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+
+  .task-list .task-card-actions {
+    margin-left: auto;
+  }
+
+  /* columns keep a readable width and scroll sideways */
+  .task {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: 78vw;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+  }
+
+  .task-col {
+    scroll-snap-align: start;
+  }
+
+  .routine-row {
+    flex-wrap: wrap;
+  }
+
+  .routine-main {
+    flex: 1 0 100%;
+    flex-wrap: wrap;
+  }
+
+  .files-actions {
+    flex-wrap: wrap;
+  }
+}
+
+.approval-prompt .approval-actions {
+  margin-top: 0.35rem;
 }

@@ -288,6 +288,7 @@ export default function McpConnections() {
   }
 
   async function remove(name: string) {
+    if (!window.confirm(`remove the connection ${name}?`)) return;
     try {
       setServers(await remove_mcp_server(name));
       toast(`removed ${name}`, "success");

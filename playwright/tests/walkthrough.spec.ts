@@ -27,14 +27,14 @@ test.describe("walkthrough", () => {
     await expect(page.locator('[role="dialog"]')).toBeHidden();
 
     // 3. chat modal via fab
-    const fab = page.locator("button[aria-label='open chat']");
+    const fab = page.locator("button[aria-label='toggle chat']");
     await fab.click();
     const chat = page.locator('[role="dialog"]');
     await expect(chat).toBeVisible();
     await shot(page, "03-chat-modal");
     // 4. send a message (web search off -> plain reply or error bubble)
     await chat.locator('select[title="web search mode"]').selectOption("off").catch(() => {});
-    const input = chat.getByPlaceholder(/type a message/);
+    const input = chat.getByPlaceholder(/message the agent/i);
     if (await input.count()) {
       await input.fill("hello from walkthrough");
       await shot(page, "04-chat-typed");
@@ -46,9 +46,9 @@ test.describe("walkthrough", () => {
     await expect(page.locator('[role="dialog"]')).toBeHidden();
 
     // 5. machines modal (dock button opens a Modal, not a popover)
-    await page.click('button[title="machines"]');
+    await page.click('button[title="runtime"]');
     const machines = page.locator('[role="dialog"]').filter({
-      has: page.locator("h2", { hasText: "machines" }),
+      has: page.locator("h2", { hasText: "runtime" }),
     });
     await expect(machines).toBeVisible();
     await shot(page, "06-machines");

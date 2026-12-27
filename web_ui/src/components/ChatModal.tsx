@@ -1220,7 +1220,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
       on_close={on_close}
       title={
         <>
-          <img className="title-icon" src="/susutaku_jibi.png" alt="" />
+          <img className="title-icon" src="/susutaku_icon.png" alt="" />
           susutaku
           <span className="sub">{sub}</span>
           <button
