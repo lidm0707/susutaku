@@ -215,7 +215,9 @@ susutaku/
   `script_agent`): the prompt opens with a routine context block (unattended run, where the output
   goes, current time); the agent may call `TOOL: SEARCH` / `TOOL: FETCH` /
   `TOOL: MCP` (max `ROUTINE_TOOL_ROUNDS`) through the `PermissionGate`,
-  unattended. A call the policy only **asks** about parks the run instead of
+  unattended. A reply whose last line is a bare `SEARCH <query>` or
+  `FETCH <url>` (no `TOOL:`) is run as that call (`bare_call`).
+  A call the policy only **asks** about parks the run instead of
   being skipped (see "Approval rounds"), so `Fetch` and every
   `Mcp(server:tool)` still need an allow rule to run unattended. No shell or
   browser exists there, and the context block says so (`CONTEXT_TOOLS`).

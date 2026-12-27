@@ -900,14 +900,45 @@ enum Step {
     CutCall,
 }
 
+/// Tools a reply may call without the `TOOL:` marker ([`bare_call`]).
+const BARE_SEARCH: &str = "SEARCH";
+const BARE_FETCH: &str = "FETCH";
+const URL_SCHEMES: [&str; 2] = ["https://", "http://"];
+/// Markdown a model wraps around its last line.
+const LINE_MARKUP: [char; 2] = ['`', '*'];
+
+/// Recovery for models that drop the `TOOL:` marker: a reply whose LAST line
+/// is `SEARCH <query>` or `FETCH <url>` (upper case, nothing after the URL)
+/// waits for that call. Text after such a line makes it part of an answer.
+pub fn bare_call(reply: &str) -> Option<ToolCall> {
+    if ToolCall::offers(reply) {
+        return None;
+    }
+    let markup = |c: char| c.is_whitespace() || LINE_MARKUP.contains(&c);
+    let text = ToolCall::visible(reply).trim_end_matches(markup);
+    let line = text.lines().next_back()?.trim_start_matches(markup);
+    let (verb, arg) = line.split_once(' ')?;
+    let arg = arg.trim();
+    match verb {
+        BARE_SEARCH if !arg.is_empty() => Some(ToolCall::Search(arg.to_owned())),
+        BARE_FETCH if is_url(arg) => Some(ToolCall::Fetch(arg.to_owned())),
+        _ => None,
+    }
+}
+
+fn is_url(arg: &str) -> bool {
+    !arg.contains(char::is_whitespace) && URL_SCHEMES.iter().any(|s| arg.starts_with(s))
+}
+
 fn next_step(reply: Reply, offer: &WebOffer) -> Step {
-    if !offer.any() || !ToolCall::offers(&reply.text) {
+    let bare = bare_call(&reply.text);
+    if !offer.any() || (bare.is_none() && !ToolCall::offers(&reply.text)) {
         return Step::Final(reply);
     }
     if reply.cut {
         return Step::CutCall;
     }
-    match ToolCall::parse(&reply.text) {
+    match bare.or_else(|| ToolCall::parse(&reply.text)) {
         Some(call) if offer.allows(&call) => Step::Call(call),
         Some(_) => Step::Unavailable,
         None => Step::Malformed,
@@ -986,7 +1017,7 @@ pub async fn run_loop(
     // Rounds used up: one last reply that must be the answer.
     let base = format!("{prompt}{transcript}{FINAL_NOW}");
     match infer(engine, base.clone()).await {
-        Ok(reply) if !ToolCall::offers(&reply.text) => {
+        Ok(reply) if !ToolCall::offers(&reply.text) && bare_call(&reply.text).is_none() => {
             let text = complete(engine, &base, reply).await;
             done(with_files(text, tools.folder, &written))
         }
