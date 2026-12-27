@@ -119,6 +119,15 @@ impl Store {
             .await?;
         Ok(res.rows_affected() > 0)
     }
+
+    /// Remove every listed artifact in one statement; ids that are already
+    /// gone are skipped. Returns how many rows were removed.
+    pub async fn delete_artifacts(&self, ids: &[i64]) -> Result<u64, StoreError> {
+        let res = sqlx::query!(r#"DELETE FROM artifacts WHERE id = ANY($1)"#, ids)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
 }
 
 #[async_trait]

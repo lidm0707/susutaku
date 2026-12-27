@@ -443,6 +443,7 @@ fn task_router(state: TaskStore) -> Router {
             get(agent_session_context),
         )
         .route("/api/artifacts", get(list_artifacts))
+        .route("/api/artifacts/delete", post(delete_artifacts))
         .route("/api/artifacts/{id}", delete(delete_artifact))
         .route("/api/artifacts/{id}/raw", get(artifact_raw))
         .route(
@@ -4939,6 +4940,46 @@ async fn delete_artifact(
     Ok("ok")
 }
 
+#[derive(Deserialize, utoipa::ToSchema)]
+struct ArtifactsDeleteBody {
+    ids: Vec<i64>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct ArtifactsDeletedDto {
+    /// Rows really removed; ids already gone are not counted.
+    deleted: u64,
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/artifacts/delete",
+    request_body = ArtifactsDeleteBody,
+    responses((status = 200, body = ArtifactsDeletedDto), (status = 400, body = str), (status = 403, body = str))
+)]
+async fn delete_artifacts(
+    State(state): State<TaskStore>,
+    user: AuthUser,
+    Json(body): Json<ArtifactsDeleteBody>,
+) -> Result<Json<ArtifactsDeletedDto>, ApiError> {
+    require_edit(&user)?;
+    if body.ids.is_empty() || body.ids.len() > task_rs::ARTIFACT_DELETE_MAX {
+        return Err(ApiError::bad_request(format!(
+            "pick 1 to {} artifacts",
+            task_rs::ARTIFACT_DELETE_MAX
+        )));
+    }
+    let deleted = state
+        .store
+        .delete_artifacts(&body.ids)
+        .await
+        .map_err(store_err)?;
+    if deleted > 0 {
+        crate::app::events::publish(crate::app::events::EventKind::Artifact);
+    }
+    Ok(Json(ArtifactsDeletedDto { deleted }))
+}
+
 // ---- Files: the workspace directory the backend runs in (see `infra::files`) ----
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -6367,6 +6408,7 @@ struct StoredOutcome {
         list_artifacts,
         artifact_raw,
         delete_artifact,
+        delete_artifacts,
         list_files,
         file_raw,
         create_file_dir,

@@ -2134,6 +2134,16 @@ export async function delete_artifact(id: number): Promise<void> {
   await api(`/api/artifacts/${id}`, { method: "DELETE" });
 }
 
+/// Delete several artifacts at once; returns how many were really removed.
+export async function delete_artifacts(ids: number[]): Promise<number> {
+  const res = await api("/api/artifacts/delete", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  });
+  return ((await res.json()) as { deleted: number }).deleted;
+}
+
 // ── Files: the workspace directory the backend runs in (same tree as OS + IDE) ──
 
 export interface FileEntry {
