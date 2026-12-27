@@ -29,6 +29,7 @@ import {
   answer_card_approval,
   send_card_message,
   type ApprovalDecision,
+  is_resuming,
   run_of,
   fetch_active_runs,
   finish_manager_agent,
@@ -339,7 +340,10 @@ export default function Task() {
     }
   }
 
-  async function del(id: number) {
+  async function del(card: Card) {
+    const what = `delete task #${card.id} "${card.title}"? its history and the agent's files go too, this cannot be undone`;
+    if (!window.confirm(what)) return;
+    const id = card.id;
     setError("");
     try {
       await remove_card(id);
@@ -884,6 +888,7 @@ export default function Task() {
       <header>
         <h1>task</h1>
         <span className="sub">
+          {project ? `${project.name} · ` : ""}
           {cards.length} task{cards.length === 1 ? "" : "s"}
           {!showDone && byColumn.done.length > 0 && ` · ${byColumn.done.length} done hidden`}
         </span>
@@ -1002,23 +1007,18 @@ export default function Task() {
                     >
                       <Bot size={13} />
                     </button>
-                    <button onClick={() => del(card.id)} title="delete card">
+                    <button onClick={() => del(card)} title="delete card">
                       <Trash2 size={13} />
                     </button>
                   </span>
                 </div>
-                <span className="task-title task-title-link" onClick={() => open_detail(card)} title="open card">
+                <button type="button" className="task-title task-title-link" onClick={() => open_detail(card)} title="open card">
                   {card.title}
-                </span>
+                </button>
                 <CardMeta card={card} />
                 {card.description && (
                   <span className="task-desc" title={card.description}>
                     {card.description}
-                  </span>
-                )}
-                {card.agent_name && (
-                  <span className="task-agent">
-                    <Bot size={11} /> {card.agent_name}
                   </span>
                 )}
                 {card.assignee && (
@@ -1027,13 +1027,12 @@ export default function Task() {
                   </span>
                 )}
                 {card_chips(card)}
-                <CardMeta card={card} />
                 <RunBadge run={run_of(card)} card={card} on_open={() => open_detail(card)} />
                 <span className="task-move">
-                  <button onClick={() => shift(card, -1)} disabled={card.column_id === COLUMNS[0].id}>
+                  <button onClick={() => shift(card, -1)} title="move to the previous column" disabled={card.column_id === COLUMNS[0].id}>
                     <ArrowLeft size={13} />
                   </button>
-                  <button onClick={() => shift(card, 1)} disabled={card.column_id === COLUMNS[COLUMNS.length - 1].id}>
+                  <button onClick={() => shift(card, 1)} title="move to the next column" disabled={card.column_id === COLUMNS[COLUMNS.length - 1].id}>
                     <ArrowRight size={13} />
                   </button>
                 </span>
@@ -1044,6 +1043,15 @@ export default function Task() {
         </section>
       ) : (
         <section className="task-list">
+          {listCards.length === 0 && (
+            <p className="empty">
+              {project_id == null
+                ? "no project open — pick or create one with the layers button in the dock"
+                : cards.length > 0
+                  ? "every task here is done — the eye button shows them"
+                  : "no tasks in this project yet — tell an agent what to do above, or switch project with the layers button in the dock"}
+            </p>
+          )}
           {listCards.map((card) => {
             const col = COLUMNS.find((c) => c.id === card.column_id);
             return (
@@ -1060,9 +1068,9 @@ export default function Task() {
               >
                 <span className={`task-prio prio-${card.priority}`}>{card.priority}</span>
                 <span className="task-list-col">{col?.title}</span>
-                <span className="task-title task-title-link" onClick={() => open_detail(card)} title="open card">
+                <button type="button" className="task-title task-title-link" onClick={() => open_detail(card)} title="open card">
                   {card.title}
-                </span>
+                </button>
                 <CardMeta card={card} />
                 {card_chips(card)}
                 <RunBadge run={run_of(card)} card={card} on_open={() => open_detail(card)} />
@@ -1097,16 +1105,17 @@ export default function Task() {
                   >
                     <Bot size={13} />
                   </button>
-                  <button onClick={() => del(card.id)} title="delete card">
+                  <button onClick={() => del(card)} title="delete card">
                     <Trash2 size={13} />
                   </button>
                 </span>
                 <span className="task-move">
-                  <button onClick={() => shift(card, -1)} disabled={card.column_id === COLUMNS[0].id}>
+                  <button onClick={() => shift(card, -1)} title="move to the previous column" disabled={card.column_id === COLUMNS[0].id}>
                     <ArrowLeft size={13} />
                   </button>
                   <button
                     onClick={() => shift(card, 1)}
+                    title="move to the next column"
                     disabled={card.column_id === COLUMNS[COLUMNS.length - 1].id}
                   >
                     <ArrowRight size={13} />
@@ -1374,7 +1383,7 @@ export default function Task() {
                   >
                     {is_running(detail) ? <Loader2 size={13} className="spin" /> : <Play size={13} />} run now
                   </button>
-                  {detail.run_status === "failed" && (
+                  {run_of(detail)?.status === "failed" && (
                     <button
                       type="button"
                       className="task-run-inline"
@@ -1389,17 +1398,19 @@ export default function Task() {
                       )}{' '}retry with context
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="task-run-inline"
-                    onClick={async () => {
-                      await cancel_card_run(detail.id).catch(() => {});
-                      await refresh();
-                    }}
-                    title="interrupt the in-flight run at the next tool round"
-                  >
-                    <XCircle size={13} /> stop run
-                  </button>
+                  {(is_running(detail) || detail.run_status === "running") && (
+                    <button
+                      type="button"
+                      className="task-run-inline"
+                      onClick={async () => {
+                        await cancel_card_run(detail.id).catch(() => {});
+                        await refresh();
+                      }}
+                      title="interrupt the in-flight run at the next tool round"
+                    >
+                      <XCircle size={13} /> stop run
+                    </button>
+                  )}
                 </>
               )}
               {detail?.agent_name && (
@@ -1584,6 +1595,13 @@ function RunBadge({
 }) {
   // A live run wins over the previous run's record: a run resumed after an
   // approval kept showing "needs approval" until it finished.
+  if (is_resuming(card)) {
+    return (
+      <button className="run-badge run-ok" onClick={on_open}>
+        <Loader2 size={11} className="spin" /> continuing
+      </button>
+    );
+  }
   if (!run || card.run_status === "running") {
     // Live/failed state straight off the run record fields (no run log yet).
     if (card.run_status === "running" || card.run_status === "error") {

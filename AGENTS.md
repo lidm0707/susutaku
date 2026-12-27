@@ -541,6 +541,13 @@ susutaku/
 - Semantic layout: use landmarks/elements for their meaning (`main`, `header`,
   `nav`, `section`, `form`, `article`) and ARIA (`role="dialog"`,
   `aria-modal`, labels) — not div soup.
+- susutaku's voice (`src/features/voice/`): short lines pre-rendered to
+  `public/voice/<en|th>/<line>.mp3`, no speech service at run time. `player.ts`
+  owns the ONE audio element (never two lines at once, one open tab speaks,
+  a line the browser blocks is dropped); on/off, volume and language are kept
+  in the browser (Settings → voice, profile). The words live in `lines.ts` and
+  must equal the audio.
+- Deleting anything a person made asks first (`window.confirm`).
 - Minimal design: no decorative chrome, few colors, small icon set
   (`lucide-react`), sparse borders/shadows.
 

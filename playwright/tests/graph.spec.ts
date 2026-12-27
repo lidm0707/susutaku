@@ -1,6 +1,6 @@
 import { type Page } from "@playwright/test";
 import { expect, test } from "./fixtures";
-import { API, loginToken } from "./helpers";
+import { API, loginToken, mockChatReply } from "./helpers";
 
 // Graph rendering in the chat modal: an assistant reply with a ```plot fence
 // must render as a 2D canvas
@@ -61,20 +61,17 @@ test.describe("chat plot fence renders a graph", () => {
     const agentName = await seedAgent(request);
     // Intercept the chat call: the reply carries the plot fence, so the test
     // does not depend on any model actually speaking ```plot.
-    await page.route("**/api/chat", (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ reply: PLOT_REPLY }),
-      })
-    );
+    await mockChatReply(page, PLOT_REPLY);
 
     await page.goto("/task");
-    await page.click("button[aria-label='open chat']");
+    // the first thread list replaces what is shown: send only after it
+    const threads = page.waitForResponse(/\/api\/chat\/threads\?/);
+    await page.click("button[aria-label='toggle chat']");
+    await threads;
     const dialog = page.locator('[role="dialog"]');
     await expect(dialog).toBeVisible();
     await selectAgent(page, agentName);
-    await dialog.getByPlaceholder(/type a message/).fill("plot x/2");
+    await dialog.getByPlaceholder(/message the agent/i).fill("plot x/2");
     await dialog.locator('form button[type="submit"]').click();
 
     const plot = dialog.locator(".msg-plot");

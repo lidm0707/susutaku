@@ -27,6 +27,7 @@ import ClaudeLogin from "../components/ClaudeLogin.tsx";
 import McpConnections from "../features/connections/McpConnections.tsx";
 import SearchEngineSettings from "../features/search/SearchEngineSettings.tsx";
 import SandboxLimitsSettings from "../features/sandbox/SandboxLimitsSettings.tsx";
+import VoiceSettings from "../features/voice/VoiceSettings.tsx";
 import DefaultAgentSettings from "../features/agents/DefaultAgentSettings.tsx";
 import {
   fetch_users,
@@ -70,7 +71,8 @@ type Tab =
   | "envvars"
   | "connections"
   | "search"
-  | "sandbox";
+  | "sandbox"
+  | "voice";
 
 const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4.5v"] as const;
 
@@ -82,6 +84,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "search", label: "web search" },
   { id: "sandbox", label: "sandbox" },
   { id: "alerts", label: "alerts" },
+  { id: "voice", label: "voice" },
   { id: "timezone", label: "timezone" },
   { id: "users", label: "users" },
   { id: "envvars", label: "env vars" },
@@ -120,6 +123,7 @@ export default function Settings() {
         {tab === "agent" && <DefaultAgentSettings />}
         {tab === "providers" && <ProvidersTab />}
         {tab === "alerts" && <AlertsTab />}
+        {tab === "voice" && <VoiceSettings />}
         {tab === "timezone" && <TimezoneTab />}
         {tab === "users" && <UsersTab />}
         {tab === "envvars" && <EnvVarsTab />}
@@ -1151,6 +1155,7 @@ function EnvVarsTab() {
   }
 
   async function remove(v: EnvVar) {
+    if (!window.confirm(`remove ${v.name}? its value cannot be brought back`)) return;
     setStatus("");
     setError("");
     try {

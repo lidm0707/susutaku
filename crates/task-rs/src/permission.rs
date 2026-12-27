@@ -369,22 +369,26 @@ impl Permissions {
                 return Verdict::rule(Decision::Ask, rule);
             }
         }
+        let matched: Option<Vec<&Rule>> = segments
+            .iter()
+            .map(|seg| first_match(&self.allow, PermTool::Shell, seg))
+            .collect();
+        let covered = matched.and_then(|rules| rules.first().copied());
         let substitution = has_substitution(req.subject);
-        if !substitution && !segments.is_empty() {
-            let matched: Option<Vec<&Rule>> = segments
-                .iter()
-                .map(|seg| first_match(&self.allow, PermTool::Shell, seg))
-                .collect();
-            if let Some(rules) = matched
-                && let Some(first) = rules.first()
-            {
-                return Verdict::rule(Decision::Allow, first);
-            }
+        if let Some(first) = covered
+            && !substitution
+        {
+            return Verdict::rule(Decision::Allow, first);
         }
-        Verdict::mode(
-            self.mode.fallback(PermTool::Shell, req.unattended),
-            self.mode,
-        )
+        let fallback = self.mode.fallback(PermTool::Shell, req.unattended);
+        // only the substitution kept the allow rules from applying: say so
+        if covered.is_some() && fallback == Decision::Ask {
+            return Verdict {
+                decision: fallback,
+                reason: SHELL_SUBSTITUTION.to_owned(),
+            };
+        }
+        Verdict::mode(fallback, self.mode)
     }
 }
 
@@ -402,7 +406,8 @@ pub struct Request<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
     pub decision: Decision,
-    /// The matching rule's text, or `mode:<mode>` when nothing matched.
+    /// The matching rule's text, `mode:<mode>` when nothing matched, or
+    /// [`SHELL_SUBSTITUTION`].
     pub reason: String,
 }
 
@@ -717,6 +722,8 @@ const USER_DENIED: &str = "user:denied";
 const USER_TIMEOUT: &str = "user:timeout";
 const USER_ALLOWED: &str = "user:allowed";
 const MODE_PREFIX: &str = "mode:";
+/// The allow rules cover the command, but its substitution hides what runs.
+const SHELL_SUBSTITUTION: &str = "shell:substitution";
 
 /// The verdict in plain words, for people: why a call runs, asks or is
 /// blocked. `reason` is a [`Verdict::reason`] (rule text, `mode:<mode>`, or
@@ -732,6 +739,7 @@ pub fn explain(decision: Decision, reason: &str, tool: PermTool) -> String {
         USER_DENIED => "You denied this call.".to_owned(),
         USER_TIMEOUT => "Nobody answered in time, so it did not run.".to_owned(),
         USER_ALLOWED => "You approved this call.".to_owned(),
+        SHELL_SUBSTITUTION => "The rules allow Shell, but this command has a command substitution (`$(…)`, backticks, `<(…)` or `>(…)`). What it runs cannot be checked against the rules, so it asks first.".to_owned(),
         r if r.starts_with(HARD_PREFIX) => "Blocked by a built-in safety rule.".to_owned(),
         r => match (
             r.strip_prefix(MODE_PREFIX).and_then(PermissionMode::parse),

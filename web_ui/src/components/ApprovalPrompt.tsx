@@ -47,8 +47,7 @@ export default function ApprovalPrompt({
         <strong>{call.tool}</strong>
       </p>
       <pre className="approval-subject">{call.subject}</pre>
-      <p className="approval-why">{call.why || "This call needs your approval."}</p>
-      <p className="approval-reason" title="the rule or mode that asked">{call.reason}</p>
+      <p className="approval-why" title={call.reason}>{call.why || "This call needs your approval."}</p>
       <div className="approval-actions">
         <button type="button" disabled={busy} onClick={() => answer("allow_once")}>
           Allow once

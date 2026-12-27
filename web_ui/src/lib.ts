@@ -167,6 +167,14 @@ export function run_of(card: Card): CardRun | null {
   return run && typeof run === "object" ? (run as CardRun) : null;
 }
 
+/// An answer was just given and the run that goes on with it has not started
+/// yet: the parked run is gone from the card, `run_status` still says error.
+export function is_resuming(card: Card): boolean {
+  if (!card.agent_state || typeof card.agent_state !== "object" || run_of(card)) return false;
+  const calls = (card.agent_state as Record<string, unknown>).approved_calls;
+  return card.run_status !== "running" && Array.isArray(calls) && calls.length > 0;
+}
+
 export interface RunProgress {
   round: number;
   rounds: number;
@@ -388,7 +396,9 @@ async function api(path: string, opts: RequestInit = {}, silent = false): Promis
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(`${API_BASE}${path}`, { ...opts, headers });
   if (!res.ok) {
-    if (res.status === 401) {
+    // a late answer to a request from before the login says nothing about
+    // the token in use now: it must not log the user out again
+    if (res.status === 401 && get_token() === token) {
       clear_token();
       window.dispatchEvent(new Event("susutaku:unauthorized"));
     }
@@ -1325,8 +1335,8 @@ export interface ActiveRun {
   progress: { round: number; rounds: number; last_tool: string; rate_limited?: boolean } | null;
 }
 
-export async function fetch_active_runs(): Promise<ActiveRun[]> {
-  return (await api(`/api/runs/active`)).json();
+export async function fetch_active_runs(silent = false): Promise<ActiveRun[]> {
+  return (await api(`/api/runs/active`, {}, silent)).json();
 }
 
 export async function create_card(

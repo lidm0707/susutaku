@@ -276,6 +276,34 @@ fn explanations_are_plain_language() {
 }
 
 #[test]
+fn a_substitution_is_named_as_the_reason_to_ask() {
+    use task_rs::permission::explain;
+    let why = |p: &Permissions, cmd: &str| {
+        let v = p.decide(&PermRequest {
+            tool: PermTool::Shell,
+            subject: cmd,
+            unattended: true,
+        });
+        assert_eq!(v.decision, Decision::Ask, "{cmd}");
+        explain(v.decision, &v.reason, PermTool::Shell)
+    };
+    let all = policy("default", &["Shell"], &[], &[]);
+    for cmd in ["echo $(date)", "echo `date`", "diff <(ls) x", "cd a && echo $(date)"] {
+        let text = why(&all, cmd);
+        assert!(text.contains("command substitution"), "{cmd}: {text}");
+        assert!(!text.contains("No rule allows"), "{cmd}: {text}");
+    }
+    // no rule covers it: the missing rule is still the reason
+    let none = policy("default", &[], &[], &[]);
+    assert!(why(&none, "echo $(date)").contains("No rule allows Shell"));
+    let cargo = policy("default", &["Shell(cargo *)"], &[], &[]);
+    assert!(why(&cargo, "echo $(date)").contains("No rule allows Shell"));
+    // an ask rule still names itself
+    let ask = policy("default", &["Shell"], &["Shell(git *)"], &[]);
+    assert!(why(&ask, "git log $(date)").contains("ask rule Shell(git *)"));
+}
+
+#[test]
 fn own_memory_is_a_work_tree_edit_shared_memory_is_not() {
     let accept = policy("acceptEdits", &[], &[], &[]);
     // own notes stay in the temporary work tree, like Coding

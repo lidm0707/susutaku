@@ -502,6 +502,7 @@ export default function AgentSettings() {
   }
 
   async function del_skill(id: number) {
+    if (!window.confirm("delete this skill? this cannot be undone")) return;
     try {
       await remove_skill(id);
       setAgentSkills((cur) => cur.filter((s) => s.id !== id));
@@ -567,6 +568,7 @@ export default function AgentSettings() {
 
   async function del() {
     if (selected == null || selected === "new") return;
+    if (!window.confirm("delete this agent and its settings? this cannot be undone")) return;
     setError("");
     try {
       await remove_agent(selected);

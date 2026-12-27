@@ -18,7 +18,7 @@ test.describe("chat dock resize", () => {
     login,
   }) => {
     await page.goto("/task");
-    await page.click('button[aria-label="open chat"]');
+    await page.click('button[aria-label="toggle chat"]');
     const dialog = page.locator('[role="dialog"]');
     await expect(dialog).toBeVisible();
 
@@ -42,7 +42,7 @@ test.describe("chat dock resize", () => {
 
     // Width survives a reload (read back from localStorage on mount).
     await page.reload();
-    await page.click('button[aria-label="open chat"]');
+    await page.click('button[aria-label="toggle chat"]');
     await page.waitForTimeout(400);
     const persisted = await dock_width(page);
     expect(Math.abs(persisted - after)).toBeLessThanOrEqual(2);
