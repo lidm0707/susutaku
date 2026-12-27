@@ -132,7 +132,8 @@ export default function Routines() {
     }
   }
 
-  async function remove(id: number) {
+  async function remove({ id, name }: Routine) {
+    if (!window.confirm(`delete routine "${name}"? its run history and kept files go too, this cannot be undone`)) return;
     try {
       await delete_routine(id);
       setRoutines((cur) => (cur ?? []).filter((r) => r.id !== id));
@@ -231,7 +232,7 @@ export default function Routines() {
               >
                 <Pencil size={12} />
               </IconButton>
-              <IconButton title="delete" className="danger" onClick={() => remove(r.id)}>
+              <IconButton title="delete" className="danger" onClick={() => remove(r)}>
                 <Trash2 size={12} />
               </IconButton>
             </div>

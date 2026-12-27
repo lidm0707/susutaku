@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Navigate, useNavigate } from "react-router-dom";
 import { KeyRound, LogIn, UserPlus } from "lucide-react";
 import { change_password, fetch_bootstrap, get_token, login, register_user } from "../lib.js";
+import { say } from "../features/voice/player.ts";
 import { toast } from "../ui/Toast.jsx";
 
 type Mode = "login" | "change" | "setup";
@@ -30,6 +31,12 @@ export default function Login() {
     return <Navigate to={`/chat${window.location.search}`} replace />;
   }
 
+  /// Logged in. The click on the button lets the browser play the greeting.
+  function enter() {
+    say("greeting");
+    nav(`/chat${window.location.search}`);
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -43,7 +50,7 @@ export default function Login() {
           setError("this account must set a new password first");
           return;
         }
-        nav(`/chat${window.location.search}`);
+        enter();
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
@@ -56,7 +63,7 @@ export default function Login() {
     if (mode === "change") {
       try {
         await change_password(password, newPassword);
-        nav(`/chat${window.location.search}`);
+        enter();
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
@@ -73,7 +80,7 @@ export default function Login() {
         setError("this account must set a new password first");
         return;
       }
-      nav(`/chat${window.location.search}`);
+      enter();
       return;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -97,7 +104,7 @@ export default function Login() {
     <main className="chat login-page">
       <header>
         <h1>
-          <img className="title-icon" src="/susutaku_jibi.png" alt="" />
+          <img className="title-icon" src="/susutaku_icon.png" alt="" />
           {headline}
         </h1>
         <span className="sub">{subline}</span>

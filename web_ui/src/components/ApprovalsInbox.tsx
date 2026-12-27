@@ -10,6 +10,7 @@ import {
   connect_events,
   fetch_inbox,
   fetch_notifications,
+  get_token,
   read_all_notifications,
   read_notification,
   type FinishNote,
@@ -26,6 +27,8 @@ export interface Inbox {
   /// Finished card and routine runs, newest first.
   notes: FinishNote[];
   unread: number;
+  /// False until the first answer from the backend.
+  ready: boolean;
   refresh: () => Promise<void>;
 }
 
@@ -34,13 +37,17 @@ export interface Inbox {
 export function use_inbox(): Inbox {
   const [items, set_items] = useState<InboxItem[]>([]);
   const [notes, set_notes] = useState<FinishNote[]>([]);
+  const [ready, set_ready] = useState(false);
   async function refresh() {
+    if (!get_token()) return;
+    // a failed poll keeps what is shown: "nothing waiting" would be a lie
     const [i, n] = await Promise.all([
-      fetch_inbox().catch(() => []),
-      fetch_notifications().catch(() => []),
+      fetch_inbox().catch(() => null),
+      fetch_notifications().catch(() => null),
     ]);
-    set_items(i);
-    set_notes(n);
+    if (i) set_items(i);
+    if (n) set_notes(n);
+    if (i && n) set_ready(true);
   }
   useEffect(() => {
     void refresh();
@@ -54,7 +61,7 @@ export function use_inbox(): Inbox {
     };
   }, []);
   const unread = notes.filter((n) => !n.read).length;
-  return { items, notes, unread, refresh };
+  return { items, notes, unread, ready, refresh };
 }
 
 function NoteSource({ note }: { note: FinishNote }) {

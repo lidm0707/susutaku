@@ -1,3 +1,5 @@
+import { VoiceSwitch } from "../features/voice/VoiceSettings.js";
+import { use_voice_events } from "../features/voice/use_voice.js";
 import { useEffect, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
@@ -117,6 +119,7 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
   const [quota_open, set_quota_open] = useState(false);
   const [inbox_open, set_inbox_open] = useState(false);
   const inbox = use_inbox();
+  use_voice_events(inbox);
   const inbox_count = inbox.items.length + inbox.unread;
   const [latest_activity, set_latest_activity] = useState(0);
   const [seen_activity, set_seen_activity] = useState(read_seen_activity_id);
@@ -384,6 +387,7 @@ function ProfileModal({
   return (
     <Modal open={open} title="profile" on_close={on_close}>
       <section className="profile-actions" aria-label="account actions">
+        <VoiceSwitch />
         <button onClick={on_change_password}>
           <KeyRound size={14} /> change password
         </button>
