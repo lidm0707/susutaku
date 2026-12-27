@@ -7042,6 +7042,39 @@ section:first-child > .inbox-h {
   color: #c8c8d0;
   font-size: 0.8rem;
 }
+.artifact-row.pickable {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.artifact-row.pickable .artifact-row-main {
+  flex: 1;
+  min-width: 0;
+}
+.artifact-row.pickable input[type="checkbox"],
+.artifacts-bulk input[type="checkbox"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  cursor: pointer;
+}
+/* fixed height: the delete button showing up must not move the list */
+.artifacts-bulk {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  min-height: 2.2rem;
+  margin-bottom: 0.4rem;
+  font-size: 0.8rem;
+  color: #aaa;
+}
+.artifacts-bulk label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  cursor: pointer;
+}
 .artifact-row-main:hover {
   border-color: #3b3b46;
 }

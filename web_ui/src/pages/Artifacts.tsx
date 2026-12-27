@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Clapperboard, Code2, Image, KanbanSquare, MessageSquareText, Sparkles, Trash2 } from "lucide-react";
 import {
@@ -6,6 +6,7 @@ import {
   PARAM_PROJECT,
   connect_events,
   delete_artifact,
+  delete_artifacts,
   fetch_artifacts,
   type ArtifactItem,
   type ArtifactKind,
@@ -18,6 +19,9 @@ import { toast } from "../ui/Toast.js";
 
 type Scope = "project" | "all";
 type KindFilter = ArtifactKind | "any";
+
+/// Rows asked for: the most the backend lists, and the most one bulk delete takes.
+const LIST_LIMIT = 200;
 
 const KIND_FILTERS: { id: KindFilter; label: string }[] = [
   { id: "any", label: "all" },
@@ -52,10 +56,14 @@ export default function Artifacts() {
   const [kind, set_kind] = useState<KindFilter>("any");
   const [items, set_items] = useState<ArtifactItem[] | null>(null);
   const [open, set_open] = useState<ArtifactItem | null>(null);
+  const [picked, set_picked] = useState<ReadonlySet<number>>(new Set());
+  const [deleting, set_deleting] = useState(false);
+  /// Row ticked last: shift-click ticks everything from there.
+  const anchor = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     const pid = scope === "project" ? project_id : null;
-    set_items(await fetch_artifacts({ project_id: pid }).catch(() => []));
+    set_items(await fetch_artifacts({ project_id: pid, limit: LIST_LIMIT }).catch(() => []));
   }, [scope, project_id]);
 
   useEffect(() => {
@@ -78,6 +86,40 @@ export default function Artifacts() {
   }
 
   const shown = (items ?? []).filter((a) => kind === "any" || a.kind === kind);
+  // only rows on screen count: a filter never hides something about to be deleted
+  const selected = shown.filter((a) => picked.has(a.id));
+  const all_selected = shown.length > 0 && selected.length === shown.length;
+
+  function pick(id: number, on: boolean, range: boolean) {
+    const at = shown.findIndex((a) => a.id === id);
+    const from = range ? shown.findIndex((a) => a.id === anchor.current) : -1;
+    const rows = from < 0 ? [shown[at]] : shown.slice(Math.min(from, at), Math.max(from, at) + 1);
+    const next = new Set(selected.map((a) => a.id));
+    for (const a of rows) {
+      if (on) next.add(a.id);
+      else next.delete(a.id);
+    }
+    anchor.current = id;
+    set_picked(next);
+  }
+
+  async function remove_selected() {
+    const ids = selected.map((a) => a.id);
+    const what = ids.length === 1 ? selected[0].name : `${ids.length} artifacts`;
+    if (!window.confirm(`delete ${what}? this cannot be undone`)) return;
+    set_deleting(true);
+    try {
+      const deleted = await delete_artifacts(ids);
+      set_picked(new Set());
+      toast(`${deleted} artifact${deleted === 1 ? "" : "s"} deleted`, "success");
+      await load();
+    } catch {
+      /* api() already toasted */
+    } finally {
+      set_deleting(false);
+    }
+  }
+
   const project_name = (id: number | null) => projects.find((p) => p.id === id)?.name;
 
   return (
@@ -105,6 +147,27 @@ export default function Artifacts() {
         </div>
       </nav>
 
+      {shown.length > 0 && (
+        <div className="artifacts-bulk" role="group" aria-label="bulk actions">
+          <label>
+            <input
+              type="checkbox"
+              checked={all_selected}
+              ref={(el) => {
+                if (el) el.indeterminate = selected.length > 0 && !all_selected;
+              }}
+              onChange={() => set_picked(all_selected ? new Set() : new Set(shown.map((a) => a.id)))}
+            />
+            {selected.length > 0 ? `${selected.length} selected` : "select all"}
+          </label>
+          {selected.length > 0 && (
+            <Button variant="danger" disabled={deleting} onClick={() => void remove_selected()}>
+              <Trash2 size={13} /> {deleting ? "deleting…" : `delete ${selected.length}`}
+            </Button>
+          )}
+        </div>
+      )}
+
       <section className="log artifacts-list" aria-label="artifacts">
         {items === null && <p className="empty">loading…</p>}
         {items !== null && shown.length === 0 && (
@@ -117,7 +180,14 @@ export default function Artifacts() {
           </div>
         )}
         {shown.map((a) => (
-          <article key={a.id} className="artifact-row">
+          <article key={a.id} className="artifact-row pickable">
+            <input
+              type="checkbox"
+              aria-label={`select ${a.name}`}
+              title="shift-click selects a range"
+              checked={picked.has(a.id)}
+              onChange={(e) => pick(a.id, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey)}
+            />
             <button type="button" className="artifact-row-main" onClick={() => set_open(a)}>
               <KindIcon kind={a.kind} />
               <span className="artifact-row-name">{a.name}</span>
