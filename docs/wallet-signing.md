@@ -48,6 +48,12 @@ behind **raw payload**.
   per agent + task (or chat) + chain. Revoke it on the **grants** tab;
   the next request asks again.
 
+After an approval the task goes on by itself: a new run starts and collects
+the signature (`backend/src/app/wallet_resume.rs`). If the task is still
+running it waits for that run to end, and starts nothing when that run already
+got the signature or stopped on another approval. A chat is not resumed: tell
+the agent there to try again.
+
 **Risky requests always ask** — a grant never covers them, and the page
 refuses to give one from them: unlimited token approvals,
 `setApprovalForAll`, SPL `SetAuthority`, contract deploys, and typed-data

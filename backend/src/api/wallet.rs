@@ -203,8 +203,28 @@ async fn answer_request(
     }
     tracing::info!("wallet: request {id} {} by {by}", status.as_str());
     publish(EventKind::Wallet);
+    if status == RequestStatus::Approved && req.card_id.is_some() {
+        resume_in_background(state.clone(), id);
+    }
     let request = store.wallet_request_get(id).await.map_err(store_err)?.ok_or_else(|| ApiError::not_found("gone"))?;
     Ok(Json(AnswerView { request, grant_id }))
+}
+
+/// The card goes on by itself; the owner's click does not wait for its run.
+fn resume_in_background(state: TaskStore, request_id: i64) {
+    tokio::spawn(async move {
+        let resumed = crate::app::wallet_resume::resume_card(
+            state.app.store.clone(),
+            state.engine.clone(),
+            state.engines.clone(),
+            state.wt.clone(),
+            request_id,
+        )
+        .await;
+        if let Err(e) = resumed {
+            tracing::warn!(error = %e, request = request_id, "run after a wallet approval failed");
+        }
+    });
 }
 
 async fn list_grants(

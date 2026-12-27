@@ -493,6 +493,8 @@ susutaku/
   (1 h / 24 h / until the task is done, caps on signs and native value,
   allowed targets), revocable. Risky requests (unlimited approvals,
   `setApprovalForAll`, SetAuthority, permits, deploys) always ask.
+- An approval starts the card's next run by itself (`app/wallet_resume.rs`),
+  after its live run if there is one; chats are not resumed.
 - API `/api/wallet/*` (owner decides; any role reads). Details:
   `docs/wallet-signing.md`.
 
