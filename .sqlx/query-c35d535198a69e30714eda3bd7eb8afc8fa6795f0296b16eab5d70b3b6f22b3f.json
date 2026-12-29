@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO card_loops (card_id, type_id, refs) VALUES ($1, $2, $3)\n               ON CONFLICT (card_id) DO UPDATE SET type_id = $2, refs = $3, scored = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c35d535198a69e30714eda3bd7eb8afc8fa6795f0296b16eab5d70b3b6f22b3f"
+}

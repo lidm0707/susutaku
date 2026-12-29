@@ -1,13 +1,14 @@
 import type { CardRun, RunEvent } from "../../lib.js";
 
 /// How one round (a run and what started it) stands.
-export type RoundState = "running" | "waiting" | "asked" | "ok" | "failed" | "ended";
+export type RoundState = "running" | "waiting" | "asked" | "ok" | "low" | "failed" | "ended";
 
 export const ROUND_LABEL: Record<RoundState, string> = {
   running: "running",
   waiting: "waiting for you",
   asked: "asked you",
   ok: "passed",
+  low: "score too low",
   failed: "failed",
   ended: "ended",
 };
@@ -25,6 +26,18 @@ const RUN_STATE: Record<CardRun["status"], RoundState> = {
   failed: "failed",
   needs_approval: "waiting",
 };
+
+const KIND_SCORE = "score";
+/// "45/100 (needs 80), round 1 of 3" (backend `app/score_loop.rs`).
+const SCORE_HEAD = /^(\d+)\/\d+ \(needs (\d+)\)/;
+
+/// The run went well but its work was not scored good enough.
+function scored_low(events: RunEvent[]): boolean {
+  const score = events.filter((e) => e.kind === KIND_SCORE).pop();
+  if (!score) return false;
+  const m = SCORE_HEAD.exec(score.text);
+  return m == null || Number(m[1]) < Number(m[2]);
+}
 
 const KIND_RUN = "run";
 /// What a person did to start the next run.
@@ -65,6 +78,7 @@ export function rounds_of(events: RunEvent[], live: boolean, run: CardRun | null
     const last = i === groups.length - 1;
     const end = group.filter(is_end).pop();
     let state = end ? END_STATE[end.kind] : "ended";
+    if (state === "ok" && scored_low(group)) state = "low";
     if (last && live) state = "running";
     // an older question was answered, or dropped for a new message
     else if (!last && state === "waiting") state = "asked";

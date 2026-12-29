@@ -12,6 +12,7 @@ import Attachments from "./pages/Attachments.jsx";
 import Routines from "./pages/Routines.tsx";
 import Approvals from "./pages/Approvals.tsx";
 import Experience from "./pages/Experience.tsx";
+import Loops from "./pages/Loops.tsx";
 import Artifacts from "./pages/Artifacts.tsx";
 import Wallet from "./pages/Wallet.tsx";
 import Files from "./pages/Files.tsx";
@@ -77,6 +78,7 @@ function App() {
         <Route path="/task" element={<RequireAuth><Task /></RequireAuth>} />
         <Route path="/routine" element={<Navigate to="/routines" replace />} />
         <Route path="/routines" element={<RequireAuth><Routines /></RequireAuth>} />
+        <Route path="/loops" element={<RequireAuth><Loops /></RequireAuth>} />
         <Route path="/approvals" element={<RequireAuth><Approvals /></RequireAuth>} />
         <Route path="/experience" element={<RequireAuth><Experience /></RequireAuth>} />
         <Route path="/attachments" element={<RequireAuth><Attachments /></RequireAuth>} />

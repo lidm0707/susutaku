@@ -7720,6 +7720,9 @@ section:first-child > .inbox-h {
   color: #e07a7a;
 }
 
+.card-history .round-low svg,
+.card-history .round-low .card-round-state,
+.card-history .run-ev-icon.round-low,
 .card-history .round-waiting svg,
 .card-history .round-waiting .card-round-state,
 .card-history .run-ev-icon.round-waiting,
@@ -8326,4 +8329,35 @@ textarea.chat-input {
 
 .approval-prompt .approval-actions {
   margin-top: 0.35rem;
+}
+
+/* --- scored loops --- */
+
+.loop-add {
+  margin-left: auto;
+}
+.loop-criteria {
+  color: #999;
+  white-space: pre-line;
+}
+.loop-scores {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: 0.78rem;
+}
+.loop-scores summary {
+  cursor: pointer;
+}
+.loop-scores p {
+  margin: 0.3rem 0 0.6rem;
+  color: #aaa;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.loop-passed {
+  color: #7bd88f;
+}
+.loop-low {
+  color: #e0b45c;
 }

@@ -125,10 +125,24 @@ pub enum PermissionMode {
     /// Everything runs unless a deny/ask rule matches. Never applies to
     /// unattended runs (routines, scheduled cards): they fall back to Default.
     Bypass,
+    /// Everything runs without asking, unattended runs included, except the
+    /// calls [`auto_asks`] names. Rules still win; internet still needs a
+    /// `Network` allow rule.
+    Auto,
+    /// Like Auto, but nothing ever waits for a person: whatever would ask
+    /// (an ask rule too) is skipped and the agent goes on without it.
+    AutoSkip,
 }
 
 impl PermissionMode {
-    pub const ALL: [Self; 4] = [Self::Default, Self::AcceptEdits, Self::Plan, Self::Bypass];
+    pub const ALL: [Self; 6] = [
+        Self::Default,
+        Self::AcceptEdits,
+        Self::Auto,
+        Self::AutoSkip,
+        Self::Plan,
+        Self::Bypass,
+    ];
 
     pub const fn as_str(&self) -> &'static str {
         match self {
@@ -136,7 +150,19 @@ impl PermissionMode {
             Self::AcceptEdits => "acceptEdits",
             Self::Plan => "plan",
             Self::Bypass => "bypassPermissions",
+            Self::Auto => "auto",
+            Self::AutoSkip => "autoSkip",
         }
+    }
+
+    /// Modes that run nearly everything without asking: only the owner may
+    /// put an agent in one.
+    pub const fn is_owner_only(&self) -> bool {
+        matches!(self, Self::Bypass | Self::Auto | Self::AutoSkip)
+    }
+
+    const fn runs_substitutions(&self) -> bool {
+        matches!(self, Self::Auto | Self::AutoSkip)
     }
 
     pub fn parse(s: &str) -> Option<Self> {
@@ -146,14 +172,68 @@ impl PermissionMode {
             .find(|m| m.as_str().eq_ignore_ascii_case(s))
     }
 
-    fn fallback(&self, tool: PermTool, unattended: bool) -> Decision {
+    fn fallback(&self, tool: PermTool, subject: &str, unattended: bool) -> Decision {
         match (self, unattended) {
             (Self::Bypass, false) => Decision::Allow,
+            (Self::Auto | Self::AutoSkip, _) if auto_asks(tool, subject) => Decision::Ask,
+            (Self::Auto | Self::AutoSkip, _) => Decision::Allow,
             (Self::Plan, _) if !tool.is_read_only() => Decision::Deny,
             (Self::AcceptEdits, _) if tool.is_work_tree_edit() => Decision::Allow,
             _ if tool.is_read_only() => Decision::Allow,
             _ => Decision::Ask,
         }
+    }
+}
+
+/// Rule subject of the board op that deletes a routine.
+pub const OP_ROUTINE_DELETE: &str = "ROUTINE_DELETE";
+
+/// Shell commands `auto` still asks about: what cannot be undone outside the
+/// sandbox (forced pushes, remote deletion) and what would print a token.
+/// Damage inside the sandbox is not listed: it only hits the run's own files.
+/// A best-effort net, not a wall — an agent that must never do these needs
+/// deny rules and a token without the rights.
+const AUTO_ASK_SHELL: [&str; 16] = [
+    "*git *push*--force*",
+    "*git *push* -f*",
+    "*git *push* +*",
+    "*git *push*--delete*",
+    "*git *push* -d *",
+    "*git *push*--mirror*",
+    "*gh repo delete*",
+    "*gh api*DELETE*",
+    "*gh auth token*",
+    "*gh auth status*--show-token*",
+    "*gh auth status* -t*",
+    "*GH_TOKEN*",
+    "*GITHUB_TOKEN*",
+    "*/environ*",
+    "printenv*",
+    "env",
+];
+
+/// Calls `auto` does not run by itself: tools on connected services (they act
+/// on a person's outside accounts), deleting a routine, sandbox internet, and
+/// [`AUTO_ASK_SHELL`]. An allow rule lets each of them run.
+fn auto_asks(tool: PermTool, subject: &str) -> bool {
+    match tool {
+        PermTool::Mcp | PermTool::Network => true,
+        PermTool::Routine => subject.trim() == OP_ROUTINE_DELETE,
+        PermTool::Shell => {
+            // commands inside `$(…)`, backticks and `(…)` count as their own
+            let flat = subject.replace(['(', ')', '`'], "\n");
+            shell_segments(&flat)
+                .iter()
+                .any(|seg| AUTO_ASK_SHELL.iter().any(|p| glob_match(p, seg)))
+        }
+        PermTool::Search
+        | PermTool::Fetch
+        | PermTool::Coding
+        | PermTool::Board
+        | PermTool::Card
+        | PermTool::Agent
+        | PermTool::Memory
+        | PermTool::MemoryShare => false,
     }
 }
 
@@ -330,6 +410,15 @@ impl Permissions {
     }
 
     pub fn decide(&self, req: &Request<'_>) -> Verdict {
+        let verdict = self.by_rules(req);
+        match (verdict.decision, self.mode) {
+            (Decision::Ask, PermissionMode::AutoSkip) => Verdict::mode(Decision::Deny, self.mode),
+            _ => verdict,
+        }
+    }
+
+    /// The rules, then the mode's fallback.
+    fn by_rules(&self, req: &Request<'_>) -> Verdict {
         if req.tool == PermTool::Shell {
             return self.decide_shell(req);
         }
@@ -345,7 +434,10 @@ impl Permissions {
         if let Some(rule) = first_match(&self.allow, req.tool, req.subject) {
             return Verdict::rule(Decision::Allow, rule);
         }
-        Verdict::mode(self.mode.fallback(req.tool, req.unattended), self.mode)
+        Verdict::mode(
+            self.mode.fallback(req.tool, req.subject, req.unattended),
+            self.mode,
+        )
     }
 
     /// Shell commands are judged per segment (`a && b; c | d`): any segment
@@ -380,9 +472,12 @@ impl Permissions {
         {
             return Verdict::rule(Decision::Allow, first);
         }
-        let fallback = self.mode.fallback(PermTool::Shell, req.unattended);
+        let fallback = self
+            .mode
+            .fallback(PermTool::Shell, req.subject, req.unattended);
         // only the substitution kept the allow rules from applying: say so
-        if covered.is_some() && fallback == Decision::Ask {
+        // (auto runs substitutions, so there the command itself is the reason)
+        if covered.is_some() && fallback == Decision::Ask && !self.mode.runs_substitutions() {
             return Verdict {
                 decision: fallback,
                 reason: SHELL_SUBSTITUTION.to_owned(),
@@ -722,6 +817,8 @@ const USER_DENIED: &str = "user:denied";
 const USER_TIMEOUT: &str = "user:timeout";
 const USER_ALLOWED: &str = "user:allowed";
 const MODE_PREFIX: &str = "mode:";
+/// [`Verdict::reason`] of a call a never-asking agent skipped.
+pub const REASON_SKIPPED: &str = "mode:autoSkip";
 /// The allow rules cover the command, but its substitution hides what runs.
 const SHELL_SUBSTITUTION: &str = "shell:substitution";
 
@@ -748,14 +845,26 @@ pub fn explain(decision: Decision, reason: &str, tool: PermTool) -> String {
             (Some(PermissionMode::Plan), Decision::Deny) => {
                 format!("Plan mode: this agent may only read, so {t} is blocked.")
             }
+            (Some(PermissionMode::AutoSkip), Decision::Deny) => {
+                format!("This agent never asks, so this {t} call is skipped. An allow rule lets it run (and an ask rule on it has to go).")
+            }
             (Some(_), Decision::Ask) if tool == PermTool::Network => {
                 "Sandbox internet needs an explicit `Network` allow rule.".to_owned()
             }
+            (Some(PermissionMode::Auto), Decision::Ask) => match tool {
+                PermTool::Mcp => "Auto mode still asks before using a connected service. An allow rule lets it run.".to_owned(),
+                _ => "Auto mode still asks before a call that cannot be undone or that could show a token.".to_owned(),
+            },
             (Some(_), Decision::Ask) => {
                 format!("No rule allows {t} for this agent yet, so it asks first.")
             }
             (Some(_), Decision::Allow) if tool.is_work_tree_edit() => {
                 format!("{t} only changes the agent's own work tree, so it runs without asking.")
+            }
+            (Some(mode @ (PermissionMode::Auto | PermissionMode::AutoSkip | PermissionMode::Bypass)), Decision::Allow)
+                if !tool.is_read_only() =>
+            {
+                format!("This agent's {} mode runs {t} without asking.", mode.as_str())
             }
             (Some(_), Decision::Allow) => format!("{t} is read-only, so it runs without asking."),
             (Some(_), Decision::Deny) => format!("{t} is not allowed for this agent."),

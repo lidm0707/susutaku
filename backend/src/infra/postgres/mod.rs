@@ -8,7 +8,8 @@
 //! `agent_session` = agent_sessions, `approval` = approval_requests,
 //! `wallet` = wallets + wallet_requests + wallet_grants + wallet_signatures,
 //! `experience` = what is read back from run_records + approval_requests,
-//! `lesson` = agent_lessons.
+//! `lesson` = agent_lessons,
+//! `score_loop` = loop_types + card_loops + loop_scores.
 
 pub mod activity;
 pub mod agent;
@@ -28,6 +29,7 @@ pub mod resource;
 pub mod routine;
 pub mod run;
 pub mod run_event;
+pub mod score_loop;
 pub mod skill;
 pub mod user;
 pub mod wallet;
@@ -615,6 +617,42 @@ CREATE TABLE IF NOT EXISTS agent_lessons (
 "#,
     r#"
 CREATE INDEX IF NOT EXISTS agent_lessons_agent_idx ON agent_lessons (agent, status, id DESC);
+"#,
+    // Scored tasks: a card with a type runs until a judge's score passes
+    // (see task_rs::score_loop).
+    r#"
+CREATE TABLE IF NOT EXISTS loop_types (
+    id         BIGSERIAL PRIMARY KEY,
+    name       TEXT NOT NULL,
+    criteria   TEXT NOT NULL,
+    pass_score INT NOT NULL,
+    max_rounds INT NOT NULL,
+    judge      TEXT,
+    refs       TEXT[] NOT NULL DEFAULT '{}'
+);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS card_loops (
+    card_id BIGINT PRIMARY KEY REFERENCES task_cards(id) ON DELETE CASCADE,
+    type_id BIGINT NOT NULL REFERENCES loop_types(id) ON DELETE CASCADE,
+    refs    TEXT[] NOT NULL DEFAULT '{}',
+    scored  INT NOT NULL DEFAULT 0
+);
+"#,
+    r#"
+CREATE TABLE IF NOT EXISTS loop_scores (
+    id         BIGSERIAL PRIMARY KEY,
+    card_id    BIGINT NOT NULL REFERENCES task_cards(id) ON DELETE CASCADE,
+    round      INT NOT NULL,
+    score      INT NOT NULL,
+    pass_score INT NOT NULL,
+    judge      TEXT NOT NULL,
+    feedback   TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+"#,
+    r#"
+CREATE INDEX IF NOT EXISTS loop_scores_card_idx ON loop_scores (card_id, id DESC);
 "#,
 ];
 

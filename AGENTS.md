@@ -350,6 +350,15 @@ susutaku/
   (`task_rs::autopilot_resumes`); saving the setting ends the pause.
 - UI: `/experience` (`web_ui/src/pages/Experience.tsx`).
 
+## Scored loops
+
+- Details: `docs/score-loop.md`. A card with a loop type (`loop_types`,
+  `card_loops`) is judged after every ok run (`app/score_loop.rs`); below the
+  pass score `run_claimed` runs it again with the feedback, under the same
+  `RunClaim`, up to `max_rounds`. It always ends in review, never in done.
+- The judge is a card run with `Purpose::Judge`: same files, its own policy,
+  no file writes, no approvals, no artifacts, comment or tape. Not a run row.
+
 ## Agent permissions (Claude Code-style)
 
 - Policy per agent: `agent_settings.permissions` JSON `{mode, allow, ask, deny}`;
@@ -358,7 +367,12 @@ susutaku/
   `Card(CARD_RUN)`, `Agent(builder)`.
 - Order: **deny wins**, then ask, then allow; unmatched → mode default.
   Modes: `default` (read-only tools run, rest ask), `acceptEdits`, `plan`
-  (read-only only), `bypassPermissions` (owner-only; never for unattended runs —
+  (read-only only), `auto` (owner-only; everything runs without asking, card
+  runs and routines included, except what `auto_asks` names: `Mcp`,
+  `ROUTINE_DELETE`, and shell commands that force-push, delete on the remote
+  or print a token), `autoSkip` (owner-only; like `auto`, but whatever would
+  ask, ask rules included, is skipped with `NOTE_SKIPPED` so the agent never
+  waits for a person), `bypassPermissions` (owner-only; never for unattended runs —
   card runs and routines fall back to `default`).
 - UI presets (`PERMISSION_PRESETS` in `web_ui/src/features/agents/AgentSettings.tsx`):
   `read-only`, `researcher`, `coder`, `github`, `yolo`. The card's git access

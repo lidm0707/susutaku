@@ -4,7 +4,7 @@
 //! each tool call, and which tools are offered to the model.
 
 use backend::domain::service::permission::{
-    NOTE_NEEDS_APPROVAL, REASON_PATH_ESCAPE, REASON_SCHEME, REASON_SSRF,
+    NOTE_NEEDS_APPROVAL, NOTE_SKIPPED, REASON_PATH_ESCAPE, REASON_SCHEME, REASON_SSRF,
 };
 use backend::domain::{PermissionGate, ToolCall, ToolKind, ToolSet};
 use task_rs::{Decision, Permissions, PermissionsDoc};
@@ -42,6 +42,23 @@ fn internal_fetch_is_denied_even_in_bypass_mode() {
         false,
     );
     assert_eq!(v.reason, REASON_SCHEME);
+}
+
+#[test]
+fn auto_mode_cannot_lift_a_hard_deny() {
+    let auto = policy("auto", &[], &[]);
+    let fetch = |url: &str| PermissionGate::check(&auto, &ToolCall::Fetch(url.into()), true);
+    assert_eq!(fetch("http://127.0.0.1:8991/").reason, REASON_SSRF);
+    assert_eq!(fetch("https://docs.rs/serde").decision, Decision::Allow);
+}
+
+#[test]
+fn a_skipped_call_tells_the_model_to_go_on() {
+    let p = policy("autoSkip", &[], &[]);
+    let call = ToolCall::Shell("git push --force".into());
+    let v = PermissionGate::check(&p, &call, true);
+    assert_eq!(v.decision, Decision::Deny);
+    assert!(PermissionGate::note(&v).starts_with(NOTE_SKIPPED));
 }
 
 #[test]

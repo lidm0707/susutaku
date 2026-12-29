@@ -23,6 +23,8 @@ pub const TRIGGER_MANUAL: &str = "manual";
 pub const TRIGGER_CRON: &str = "cron";
 /// The scheduler took the card by itself (see `modelless::drive`).
 pub const TRIGGER_AUTOPILOT: &str = "autopilot";
+/// A scored card goes on after a round below its pass score.
+pub const TRIGGER_LOOP: &str = "loop";
 
 /// Runner preference kinds, as exposed by the API.
 pub const RUNNER_HUMAN: &str = "human";

@@ -1,0 +1,56 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, name, criteria, pass_score, max_rounds, judge, refs\n               FROM loop_types ORDER BY lower(name), id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "criteria",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "pass_score",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "max_rounds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "judge",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "refs",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "76cebe2831a3c322a2959db0e88d7adcaf259b4acd1c5d9ad87fb103f41a88bf"
+}

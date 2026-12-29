@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE loop_types\n               SET name = $2, criteria = $3, pass_score = $4, max_rounds = $5, judge = $6, refs = $7\n               WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Text",
+        "Int4",
+        "Int4",
+        "Text",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "33b27bfcc5a1ee365fd565583ddd0b4f7c185721d8fab9981d5617eb98d34b7d"
+}
