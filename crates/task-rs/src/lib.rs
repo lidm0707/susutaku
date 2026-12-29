@@ -19,6 +19,7 @@ pub mod permission;
 pub mod repo_url;
 pub mod resource;
 pub mod routine;
+pub mod score_loop;
 pub mod skill;
 pub mod store;
 pub mod user;
@@ -53,8 +54,8 @@ pub use card::{
     Card, CardId, PRIORITY_CRITICAL, PRIORITY_HIGH, PRIORITY_LOW, PRIORITY_NORMAL, Priority,
     RUN_STATUS_ERROR, RUN_STATUS_FINISHED, RUN_STATUS_IDLE, RUN_STATUS_QUEUED, RUN_STATUS_RUNNING,
     RUNNER_HUMAN, RUNNER_PINNED, RunStatus, Runner, STATUS_CONFLICT, STATUS_DONE, STATUS_FAILED,
-    STATUS_IN_PROGRESS, STATUS_REVIEW, STATUS_TODO, TRIGGER_AUTOPILOT, TRIGGER_CRON, TRIGGER_MANUAL,
-    TaskStatus,
+    STATUS_IN_PROGRESS, STATUS_REVIEW, STATUS_TODO, TRIGGER_AUTOPILOT, TRIGGER_CRON, TRIGGER_LOOP,
+    TRIGGER_MANUAL, TaskStatus,
     transition_allowed,
 };
 pub use chat::{
@@ -92,6 +93,10 @@ pub use routine::{
     SCRIPT_HEREDOC_END, SCRIPT_RUST_BIN, SCRIPT_RUST_EDITION, ScriptLang, extract_html,
     parse_discord_mentions, routine_finish_message, routine_summary, text_without_html,
     validate_routine_script,
+};
+pub use score_loop::{
+    CardLoop, LOOP_SCORES_SHOWN, LoopScoreRow, LoopStep, LoopType, LoopTypeDraft, Score,
+    clean_refs, read_score,
 };
 pub use skill::{NewSkill, SkillRow};
 pub use store::{

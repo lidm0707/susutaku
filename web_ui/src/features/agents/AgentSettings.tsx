@@ -98,10 +98,12 @@ const EMPTY = {
   perm_deny: "",
 };
 
-const PERMISSION_MODES = ["default", "acceptEdits", "plan", "bypassPermissions"] as const;
+const PERMISSION_MODES = ["default", "acceptEdits", "auto", "autoSkip", "plan", "bypassPermissions"] as const;
 const PERMISSION_MODE_LABELS: Record<(typeof PERMISSION_MODES)[number], string> = {
   default: "default — read-only tools run, the rest need approval",
   acceptEdits: "accept edits — file writes run too",
+  auto: "auto — runs without asking, unattended runs too; risky calls and connected services still ask (owner only)",
+  autoSkip: "auto, never asks — like auto, but skips what would ask and works on to the end (owner only)",
   plan: "plan — read-only tools only",
   bypassPermissions: "bypass — run everything not denied (owner only)",
 };
@@ -854,7 +856,7 @@ export default function AgentSettings() {
                 </p>
               )}
               <p className="agent-tool-hint">
-                deny wins, then ask, then allow; unmatched calls follow the mode. Scheduled runs never bypass.
+                deny wins, then ask, then allow; unmatched calls follow the mode. Scheduled runs never bypass; auto works there too. Internet always needs a Network rule.
                 Add <code>Network</code> to allow to give sandbox card runs internet access (off otherwise).
               </p>
             </Field>

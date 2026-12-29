@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.id, t.name, t.criteria, t.pass_score, t.max_rounds, t.judge,\n                      t.refs AS type_refs, c.refs, c.scored\n               FROM card_loops c JOIN loop_types t ON t.id = c.type_id\n               WHERE c.card_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "criteria",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "pass_score",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "max_rounds",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 5,
+        "name": "judge",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "type_refs",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 7,
+        "name": "refs",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 8,
+        "name": "scored",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "b01d460152d0e88fc32162af314bc429a7526e79b5e24c0e9c89e67adee9aab6"
+}

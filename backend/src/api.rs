@@ -21,6 +21,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use utoipa::OpenApi;
 
 mod experience;
+mod score_loop;
 mod wallet;
 
 use crate::app::task::TaskApp;
@@ -504,6 +505,7 @@ fn task_router(state: TaskStore) -> Router {
         )
         .merge(wallet::routes())
         .merge(experience::routes())
+        .merge(score_loop::routes())
         .with_state(state)
 }
 
@@ -7041,7 +7043,7 @@ struct AgentConfigRequest {
 }
 
 /// Strict policy validation: bad rules/modes are a 400, and only the owner
-/// may put an agent in bypass mode.
+/// may put an agent in bypass or auto mode.
 fn valid_permissions(
     user: &AuthUser,
     doc: Option<&task_rs::PermissionsDoc>,
@@ -7050,11 +7052,9 @@ fn valid_permissions(
         return Ok(None);
     };
     let policy = task_rs::Permissions::from_doc(doc).map_err(ApiError::bad_request)?;
-    if policy.mode == task_rs::PermissionMode::Bypass
-        && parse_role(&user.0.role)? != task_rs::Role::Owner
-    {
+    if policy.mode.is_owner_only() && parse_role(&user.0.role)? != task_rs::Role::Owner {
         return Err(ApiError(
-            "only the owner may set bypassPermissions mode".to_string(),
+            format!("only the owner may set {} mode", policy.mode.as_str()),
             StatusCode::FORBIDDEN,
         ));
     }

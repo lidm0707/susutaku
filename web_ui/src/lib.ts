@@ -96,7 +96,7 @@ export interface Agent {
 /// allow; unmatched calls fall back to the mode. Rules look like
 /// `Shell(cargo test*)`, `Fetch(domain:github.com)`, `Coding(src/**)`.
 export interface AgentPermissions {
-  mode: "default" | "acceptEdits" | "plan" | "bypassPermissions";
+  mode: "default" | "acceptEdits" | "auto" | "autoSkip" | "plan" | "bypassPermissions";
   allow: string[];
   ask: string[];
   deny: string[];
@@ -2667,4 +2667,71 @@ export async function replay_task_tape(id: number): Promise<TapeReplay> {
 export async function fetch_task_tape(id: number): Promise<string> {
   const tape = await (await api(`/api/tasks/${id}/tape`)).json();
   return JSON.stringify(tape, null, 2);
+}
+
+/// A kind of scored task: its card runs again until a judge's score passes.
+export interface LoopTypeDraft {
+  name: string;
+  criteria: string;
+  pass_score: number;
+  max_rounds: number;
+  /// Agent that scores; null = the task's own agent.
+  judge: string | null;
+  refs: string[];
+}
+
+export interface LoopType extends LoopTypeDraft {
+  id: number;
+}
+
+export interface LoopScore {
+  id: number;
+  round: number;
+  score: number;
+  pass_score: number;
+  judge: string;
+  feedback: string;
+  created_at: string;
+}
+
+export interface TaskLoop {
+  setting: { type: LoopType; refs: string[]; scored: number } | null;
+  /// Newest first.
+  scores: LoopScore[];
+}
+
+export async function fetch_loop_types(): Promise<LoopType[]> {
+  return (await api("/api/loop-types")).json();
+}
+
+/// Creates the type, or changes it when `id` is given (editor+).
+export async function save_loop_type(draft: LoopTypeDraft, id?: number): Promise<void> {
+  await api(id == null ? "/api/loop-types" : `/api/loop-types/${id}`, {
+    method: id == null ? "POST" : "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(draft),
+  });
+}
+
+export async function delete_loop_type(id: number): Promise<void> {
+  await api(`/api/loop-types/${id}`, { method: "DELETE" });
+}
+
+export async function fetch_task_loop(card_id: number): Promise<TaskLoop> {
+  return (await api(`/api/tasks/${card_id}/loop`)).json();
+}
+
+/// Null takes the task out of its loop; saving starts its rounds over.
+export async function save_task_loop(card_id: number, type_id: number | null, refs: string[]): Promise<TaskLoop> {
+  const res = await api(`/api/tasks/${card_id}/loop`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ type_id, refs }),
+  });
+  return res.json();
+}
+
+/// One entry per line of a text box; empty lines dropped.
+export function text_lines(text: string): string[] {
+  return text.split("\n").map((l) => l.trim()).filter((l) => l !== "");
 }

@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { CheckCircle2, CircleDashed, CircleStop, FileText, Info, Loader2, Play, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Terminal, User, XCircle } from "lucide-react";
+import { CheckCircle2, CircleDashed, CircleStop, FileText, Gauge, Info, Loader2, Play, RotateCcw, Send, ShieldAlert, ShieldCheck, Sparkles, Terminal, User, XCircle } from "lucide-react";
 import ApprovalPrompt from "../../components/ApprovalPrompt.js";
 import { fetch_card_events, progress_of, type ApprovalDecision, type Card, type CardRun, type PendingCall, type RunEvent } from "../../lib.js";
 import { is_end, ROUND_LABEL, round_title, rounds_of, type Round, type RoundState } from "./history.js";
@@ -15,6 +15,7 @@ const KIND_LABEL: Record<string, string> = {
   out: "output",
   retry: "retry",
   note: "note",
+  score: "score",
   ask: "you",
   allowed: "you allowed once",
 };
@@ -26,12 +27,14 @@ const KIND_ICON: Record<string, JSX.Element> = {
   retry: <RotateCcw size={12} />,
   ask: <User size={12} />,
   allowed: <ShieldCheck size={12} />,
+  score: <Gauge size={12} />,
 };
 const STATE_ICON: Record<RoundState, JSX.Element> = {
   running: <Loader2 size={13} className="spin" />,
   waiting: <ShieldAlert size={13} />,
   asked: <ShieldAlert size={13} />,
   ok: <CheckCircle2 size={13} />,
+  low: <Gauge size={13} />,
   failed: <XCircle size={13} />,
   ended: <CircleDashed size={13} />,
 };

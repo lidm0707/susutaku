@@ -31,6 +31,7 @@ use latenspace::{JsonStuck, check_json, repair_prompt};
 
 use super::routine_run::CUT_MARGIN_TOKENS;
 use super::run_tape::{Recorder, Setup, Tape};
+use super::score_loop::{JudgeTools, Landing, Plan};
 use super::task::TaskApp;
 use super::work_loop::{LoopEnd, LoopHost, ModelReply, ToolStep, WorkLoop};
 
@@ -613,9 +614,22 @@ pub struct RunInput {
     pub message: Option<String>,
 }
 
+/// What an agent is in the card's sandbox for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Purpose {
+    Work,
+    /// Score the work: changes nothing, keeps nothing of its own and is
+    /// never parked on an approval.
+    Judge,
+}
+
+pub const JUDGE_READ_ONLY: &str =
+    "not done: you only judge this work, you do not change files or save notes";
+
 /// Per-run controls threaded through execution: the cancel flag and the
 /// optional prior-attempt context a retry run is primed with.
-struct RunCtx<'a> {
+pub(super) struct RunCtx<'a> {
+    purpose: Purpose,
     cancel: &'a CancelFlag,
     context: Option<&'a str>,
     /// What the run adds to its record; a work run fills it in.
@@ -624,7 +638,16 @@ struct RunCtx<'a> {
 
 const FACTS_LOCK: &str = "run facts lock";
 
-impl RunCtx<'_> {
+impl<'a> RunCtx<'a> {
+    pub(super) fn judge(cancel: &'a CancelFlag) -> Self {
+        Self {
+            purpose: Purpose::Judge,
+            cancel,
+            context: None,
+            facts: std::sync::Mutex::default(),
+        }
+    }
+
     fn ended(&self, end: RunEnd, rounds: usize) {
         let mut facts = self.facts.lock().expect(FACTS_LOCK);
         facts.end = end;
@@ -754,7 +777,9 @@ pub async fn run_card(
     run_claimed(app, engine, engines, claim, trigger, wt, input).await
 }
 
-/// [`run_card`] for a caller that already holds the card's claim.
+/// [`run_card`] for a caller that already holds the card's claim. A scored
+/// card (`score_loop`) runs again under the same claim until its loop ends;
+/// the record is the last round's.
 pub async fn run_claimed(
     app: &TaskApp,
     engine: Option<Arc<dyn Inference>>,
@@ -764,6 +789,43 @@ pub async fn run_claimed(
     wt: Option<&WorkTree>,
     input: RunInput,
 ) -> Result<RunRecord, StoreError> {
+    let engine = engine.as_ref();
+    let mut round = run_round(app, engine, engines, &claim, trigger, wt, &input).await?;
+    while round.again {
+        let next = RunInput {
+            context: prior_context(app, claim.card_id).await,
+            message: input.message.clone(),
+        };
+        let trigger = task_rs::TRIGGER_LOOP;
+        round = run_round(app, engine, engines, &claim, trigger, wt, &next).await?;
+    }
+    // The card is free again before the agent is asked what it learned.
+    drop(claim);
+    if let (true, Some(cfg), Some(engine)) = (round.own_fault, round.cfg.as_ref(), engine) {
+        super::lesson::propose(app, engine, engines, cfg, &round.card).await;
+    }
+    Ok(round.record)
+}
+
+/// One finished run of a card.
+struct Round {
+    record: RunRecord,
+    card: CardRow,
+    cfg: Option<AgentConfigRow>,
+    own_fault: bool,
+    /// Scored too low with rounds left.
+    again: bool,
+}
+
+async fn run_round(
+    app: &TaskApp,
+    engine: Option<&Arc<dyn Inference>>,
+    engines: Option<&dyn ModelEngines>,
+    claim: &RunClaim,
+    trigger: &'static str,
+    wt: Option<&WorkTree>,
+    input: &RunInput,
+) -> Result<Round, StoreError> {
     let card_id = claim.card_id;
     let began = chrono::Utc::now();
     let mut card = app
@@ -791,7 +853,9 @@ pub async fn run_claimed(
     } else {
         app.agents.by_name(&agent).await.ok().flatten()
     };
+    let plan = Plan::load(app, card_id).await;
     let ctx = RunCtx {
+        purpose: Purpose::Work,
         cancel: &claim.cancel,
         context: input.context.as_deref(),
         facts: std::sync::Mutex::new(RunFacts {
@@ -805,13 +869,16 @@ pub async fn run_claimed(
     if let Some(message) = &input.message {
         asked.description = with_message(&card.description, message);
     }
+    let brief = plan.as_ref().map(Plan::brief).unwrap_or_default();
+    let task = asked.clone();
+    asked.description.push_str(&brief);
     let mut record = match (select_mode(wt.is_some(), &card, cfg.as_ref()), wt) {
         (RunMode::Work(run), Some(wt)) => {
-            execute_work(app, engine.as_ref(), engines, &asked, wt, run, &ctx).await
+            execute_work(app, engine, engines, &asked, wt, run, &ctx).await
         }
-        _ => execute(app, engine.as_ref(), engines, &asked, &ctx).await,
+        _ => execute(app, engine, engines, &asked, &ctx).await,
     };
-    record.message = input.message;
+    record.message = input.message.clone();
     let facts = ctx.facts(&record);
     let end = facts.end;
     let ran = RunTimes {
@@ -819,15 +886,21 @@ pub async fn run_claimed(
         trigger,
         facts,
     };
-    let record = persist(
-        app,
-        card_id,
-        &card,
-        TaskStatus::InProgress.column(),
-        record,
-        ran,
-    )
-    .await?;
+    let landing = match &plan {
+        Some(plan) => {
+            let tools = JudgeTools {
+                app,
+                engine,
+                engines,
+                wt,
+                cancel: &claim.cancel,
+            };
+            plan.land(&tools, &task, &record).await
+        }
+        None => Landing::Plain,
+    };
+    let live = TaskStatus::InProgress.column();
+    let record = persist(app, card_id, &card, live, record, ran, &landing).await?;
     log_event(
         app,
         card_id,
@@ -835,12 +908,13 @@ pub async fn run_claimed(
         &record.output.clone().unwrap_or_default(),
     )
     .await;
-    // The card is free again before the agent is asked what it learned.
-    drop(claim);
-    if let (true, Some(cfg), Some(engine)) = (end.own_fault(), cfg.as_ref(), engine.as_ref()) {
-        super::lesson::propose(app, engine, engines, cfg, &card).await;
-    }
-    Ok(record)
+    Ok(Round {
+        record,
+        card,
+        cfg,
+        own_fault: end.own_fault(),
+        again: matches!(landing, Landing::Again),
+    })
 }
 
 /// When and why a run ran, and what it adds to its record.
@@ -876,7 +950,7 @@ pub async fn log_person(app: &TaskApp, card_id: i64, kind: &'static str, text: &
     log_event(app, card_id, kind, text).await;
 }
 
-async fn execute(
+pub(super) async fn execute(
     app: &TaskApp,
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
@@ -978,7 +1052,7 @@ fn prompt_head(cfg: &AgentConfigRow, skills: &[SkillRow]) -> String {
     prompt
 }
 
-fn task_body(card: &CardRow) -> String {
+pub(super) fn task_body(card: &CardRow) -> String {
     let mut task = card.title.clone();
     if !card.description.is_empty() {
         task.push_str(TEXT_SEP);
@@ -1295,7 +1369,8 @@ async fn move_to_column(
 }
 
 /// Store a finished run. `current` is the column the card sits in now —
-/// `card` itself was read before the run moved it to in-progress.
+/// `card` itself was read before the run moved it to in-progress; `landing`
+/// says where a scored card goes.
 async fn persist(
     app: &TaskApp,
     card_id: i64,
@@ -1303,6 +1378,7 @@ async fn persist(
     current: &str,
     record: RunRecord,
     ran: RunTimes,
+    landing: &Landing,
 ) -> Result<RunRecord, StoreError> {
     // A null/array/scalar agent_state (e.g. a set_agent write with state:
     // null) is as good as no state: only an object can carry the run ledger.
@@ -1342,13 +1418,15 @@ async fn persist(
             started_at: Some(ran.began),
         })
         .await?;
-    let target = match record.status {
-        RunStatus::Ok => TaskStatus::Done,
-        RunStatus::Failed => TaskStatus::Failed,
-        RunStatus::NeedsApproval => TaskStatus::Review,
+    let target = match (&record.status, landing) {
+        (RunStatus::Ok, Landing::Again) => TaskStatus::InProgress,
+        (RunStatus::Ok, Landing::Review { .. }) => TaskStatus::Review,
+        (RunStatus::Ok, Landing::Plain) => TaskStatus::Done,
+        (RunStatus::Failed, _) => TaskStatus::Failed,
+        (RunStatus::NeedsApproval, _) => TaskStatus::Review,
     };
     move_to_column(app, card_id, current, target).await?;
-    notify_finished(app, card_id, card, &record).await;
+    notify_finished(app, card_id, card, &record, landing).await;
     record_approval(app, card_id, card, &record).await;
     crate::app::events::publish(crate::app::events::EventKind::Card);
     Ok(record)
@@ -1401,13 +1479,20 @@ async fn record_approval(app: &TaskApp, card_id: i64, card: &CardRow, record: &R
 /// Inbox finish alert for a finished run. A run parked on approval is
 /// already in the inbox as an approval, so it gets no notification.
 /// Best effort: a failed write never fails the run.
-async fn notify_finished(app: &TaskApp, card_id: i64, card: &CardRow, record: &RunRecord) {
-    let ok = match record.status {
-        RunStatus::Ok => true,
-        RunStatus::Failed => false,
-        RunStatus::NeedsApproval => return,
+async fn notify_finished(
+    app: &TaskApp,
+    card_id: i64,
+    card: &CardRow,
+    record: &RunRecord,
+    landing: &Landing,
+) {
+    let output = record.output.as_deref().unwrap_or_default();
+    let (ok, summary) = match (&record.status, landing) {
+        (RunStatus::NeedsApproval, _) | (_, Landing::Again) => return,
+        (_, Landing::Review { passed, note }) => (*passed, note.as_str()),
+        (RunStatus::Ok, Landing::Plain) => (true, output),
+        (RunStatus::Failed, Landing::Plain) => (false, output),
     };
-    let summary = record.output.as_deref().unwrap_or_default();
     let note = task_rs::NotificationNew::card_run(card_id, &card.title, ok, summary);
     if let Err(e) = app.store.add_notification(&note).await {
         tracing::warn!("card {card_id}: finish notification not stored: {e}");
@@ -1437,7 +1522,7 @@ async fn clone_repo(
     Err(format!("{NOTE_CLONE_ERR}{url}\n{why}"))
 }
 
-async fn execute_work(
+pub(super) async fn execute_work(
     app: &TaskApp,
     engine: Option<&Arc<dyn Inference>>,
     engines: Option<&dyn ModelEngines>,
@@ -1462,8 +1547,11 @@ async fn execute_work(
         ..run
     };
     // Read before spawning: the spawn tears down any leftover slot.
+    let judging = ctx.purpose == Purpose::Judge;
     let previous = match ctx.context.filter(|c| !c.trim().is_empty()) {
         Some(_) => None,
+        // a judge does not start from what the worker thought
+        None if judging => None,
         None => previous_session_context(app, &run.slot).await,
     };
     // A run cut off by a restart left its files in the slot's old folder.
@@ -1491,6 +1579,7 @@ async fn execute_work(
     };
     let seeded = match kept {
         true => None,
+        false if judging => None,
         false => seed_from_chat(app, card.id, &agent, &work_tree).await,
     };
     let repo = match card.project_id {
@@ -1499,11 +1588,11 @@ async fn execute_work(
     };
     if let Some(repo) = repo
         .as_ref()
-        .filter(|r| !work_tree.join(r.dir()).join(GIT_DIR).exists())
+        .filter(|r| !judging && !work_tree.join(r.dir()).join(GIT_DIR).exists())
     {
         if let Err(note) = clone_repo(wt, &run, &work_tree, repo).await {
             let now = std::time::SystemTime::now();
-            teardown(app, card, wt, &run.slot, &agent, (&work_tree, now)).await;
+            teardown(app, card, wt, &run.slot, &agent, (&work_tree, now), ctx.purpose).await;
             return fail(&agent, &note);
         }
         let note = format!("{CLONED_EVENT}{}", repo.as_str());
@@ -1522,7 +1611,8 @@ async fn execute_work(
         setup.note(&mut work, SESSION_CONTEXT_LABEL, prev);
     }
     if kept {
-        setup.note(&mut work, KEPT_LABEL, KEPT_NOTE);
+        let note = if judging { KEPT_JUDGE_NOTE } else { KEPT_NOTE };
+        setup.note(&mut work, KEPT_LABEL, note);
     }
     if let Some(note) = seeded.as_deref() {
         setup.note(&mut work, SEED_LABEL, note);
@@ -1533,7 +1623,7 @@ async fn execute_work(
     if !approved.is_empty() {
         // used up before it runs: a crash must not run it a second time
         if let Err(e) = drop_approved(app, card.id).await {
-            teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
+            teardown(app, card, wt, &run.slot, &agent, (&work_tree, started), ctx.purpose).await;
             return fail(&agent, &format!("{NOTE_APPROVED_ERR}{e}"));
         }
         for call in &approved {
@@ -1571,16 +1661,20 @@ async fn execute_work(
         repo: repo.as_ref(),
         cancel: ctx.cancel,
         lessons: &lessons,
+        purpose: ctx.purpose,
     };
     let recorder = Recorder::new(&host);
     let end = work.drive(&recorder).await;
     ctx.ended(end.kind(), recorder.turns());
-    keep_tape(card.id, recorder.tape(cfg.ctx_limit, setup, end.kind())).await;
+    // the card's newest tape stays the worker's
+    if !judging {
+        keep_tape(card.id, recorder.tape(cfg.ctx_limit, setup, end.kind())).await;
+    }
     if let LoopEnd::Approval(pending) = &end {
         log_event(app, card.id, RUN_EVENT_NOTE, &waiting_note(pending)).await;
     }
     let cancelled = ctx.cancel.is_cancelled();
-    teardown(app, card, wt, &run.slot, &agent, (&work_tree, started)).await;
+    teardown(app, card, wt, &run.slot, &agent, (&work_tree, started), ctx.purpose).await;
     if cancelled {
         return fail(&agent, NOTE_RUN_CANCELLED);
     }
@@ -1640,6 +1734,7 @@ struct CardHost<'a> {
     cancel: &'a CancelFlag,
     /// The agent's accepted lessons, as a prompt block.
     lessons: &'a str,
+    purpose: Purpose,
 }
 
 #[async_trait::async_trait]
@@ -1676,7 +1771,11 @@ impl LoopHost for CardHost<'_> {
     }
 
     async fn exec(&self, call: ToolCall) -> ToolStep {
-        exec_tool(
+        let judging = self.purpose == Purpose::Judge;
+        if judging && matches!(call, ToolCall::Coding { .. } | ToolCall::Memory { .. }) {
+            return ToolStep::Output(JUDGE_READ_ONLY.to_owned());
+        }
+        let step = exec_tool(
             self.wt,
             self.run,
             self.work_tree,
@@ -1685,7 +1784,13 @@ impl LoopHost for CardHost<'_> {
             self.grants,
             call,
         )
-        .await
+        .await;
+        match step {
+            ToolStep::NeedsApproval(_) if judging => {
+                ToolStep::Output(crate::domain::service::permission::NOTE_SKIPPED.to_owned())
+            }
+            step => step,
+        }
     }
 
     async fn event(&self, kind: &str, text: &str) {
@@ -1708,6 +1813,8 @@ pub const NOTE_RESTORE_ERR: &str = "the files of this card's earlier run could n
 /// Transcript label and note when the card's earlier files are back.
 pub const KEPT_LABEL: &str = "files of this card";
 pub const KEPT_NOTE: &str = "the files and commits of this card's earlier runs are still in /workspace. Look with `ls -la`, `git status` and `git branch` and go on from there; do not clone the repository again. `git fetch` shows newer commits.";
+
+const KEPT_JUDGE_NOTE: &str = "the work to judge is in /workspace. Look with `ls -la`, `git status`, `git log` and `git diff`.";
 
 async fn restore_files(card_id: i64, work_tree: &Path) -> Result<bool, String> {
     let workspace = work_tree.to_path_buf();
@@ -1862,11 +1969,16 @@ async fn teardown(
     slot: &str,
     agent: &str,
     (work_tree, started): (&Path, std::time::SystemTime),
+    purpose: Purpose,
 ) {
     let card_id = card.id;
-    keep_artifacts(app, card, agent, work_tree, started).await;
+    if purpose == Purpose::Work {
+        keep_artifacts(app, card, agent, work_tree, started).await;
+    }
     keep_files(card_id, work_tree).await;
     match wt.finish(slot).await {
+        // a judge's terminal is in the card's history already
+        Ok(_) if purpose == Purpose::Judge => {}
         Ok(out) => {
             let transcript = transcript_of(&out);
             if let Err(e) = app
@@ -2234,6 +2346,7 @@ pub async fn deny_pending(
                 ..RunFacts::default()
             },
         },
+        &Landing::Plain,
     )
     .await?;
     let note = record.output.clone().unwrap_or_default();

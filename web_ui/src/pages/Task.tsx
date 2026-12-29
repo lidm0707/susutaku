@@ -54,6 +54,7 @@ import { GitAccessPanel } from "../features/agents/GitAccessPanel.js";
 import { ProjectRepo } from "../components/ProjectRepo.js";
 import { newest_only } from "../features/cards/newest.js";
 import { CardHistory } from "../features/cards/CardHistory.js";
+import { LoopPanel } from "../features/cards/LoopPanel.js";
 import { toast } from "../ui/Toast.js";
 import { use_projects } from "../components/ProjectContext.tsx";
 import { emit_card_created } from "../features/card_bus.js";
@@ -1355,6 +1356,13 @@ export default function Task() {
                 ))}
               </select>
             </div>
+            {detail_now && (
+              <LoopPanel
+                key={detail_now.id}
+                card_id={detail_now.id}
+                refresh_key={`${detail_now.run_status} ${run_of(detail_now)?.finished_at ?? ""}`}
+              />
+            )}
             {detail_agent && <GitAccessPanel agent={detail_agent} on_saved={() => fetch_agents().then(setSavedAgents).catch(handle)} />}
             <div className="task-detail-auto">
               <label htmlFor="task-detail-image"><Image size={13} /> sandbox image</label>

@@ -15,6 +15,7 @@ import {
   Settings,
   MessageSquareText,
   Paperclip,
+  Repeat,
   Gauge,
   Folder,
   ShieldAlert,
@@ -49,6 +50,7 @@ import ApprovalsInbox, { use_inbox } from "./ApprovalsInbox.tsx";
 const ITEMS = [
   { to: "/task", title: "task", Icon: KanbanSquare },
   { to: "/routines", title: "routines", Icon: CalendarClock },
+  { to: "/loops", title: "loops", Icon: Repeat },
   { to: "/approvals", title: "approvals", Icon: ShieldCheck },
   { to: "/agents", title: "agents", Icon: Bot },
   { to: "/experience", title: "experience", Icon: TrendingUp },

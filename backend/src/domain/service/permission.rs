@@ -4,7 +4,7 @@
 //! (`task_rs::Permissions`: deny wins, then ask, then allow, then the mode).
 
 use core_agent::toolcall::net_guard;
-use task_rs::permission::{explain, suggest_rule, url_host};
+use task_rs::permission::{OP_ROUTINE_DELETE, REASON_SKIPPED, explain, suggest_rule, url_host};
 use task_rs::{Decision, PermRequest, PermTool, Permissions, Verdict};
 
 use crate::domain::valueobject::MemScope;
@@ -29,13 +29,13 @@ const OP_CARD_RUN: &str = "CARD_RUN";
 const OP_ROUTINE_CREATE: &str = "ROUTINE_CREATE";
 const OP_ROUTINE_CRON: &str = "ROUTINE_CRON";
 const OP_ROUTINE_AGENT: &str = "ROUTINE_AGENT";
-const OP_ROUTINE_DELETE: &str = "ROUTINE_DELETE";
 const OP_ROUTINE_SHOW: &str = "ROUTINE_SHOW";
 const OP_ROUTINE_RUN: &str = "ROUTINE_RUN";
 const OP_ROUTINE_EDIT: &str = "ROUTINE_EDIT";
 
 /// Fed back to the model when a call is not run.
 pub const NOTE_DENIED: &str = "tool denied by the agent's permission rules";
+pub const NOTE_SKIPPED: &str = "this call was SKIPPED: you work without a person who could approve it. Do not retry or work around it; finish everything else and name what was skipped in your summary";
 pub const NOTE_NEEDS_APPROVAL: &str = "tool needs approval and was NOT run — no one approved it. Tell the user which call needs permission (they can add an allow rule for this agent), or continue without it";
 pub const NOTE_USER_DENIED: &str = "the user denied this tool call — do not retry it; continue without it or explain what you needed";
 pub const NOTE_APPROVAL_TIMEOUT: &str =
@@ -90,6 +90,7 @@ impl PermissionGate {
         let base = match (verdict.decision, verdict.reason.as_str()) {
             (_, REASON_USER_DENIED) => NOTE_USER_DENIED,
             (_, REASON_TIMED_OUT) => NOTE_APPROVAL_TIMEOUT,
+            (_, REASON_SKIPPED) => NOTE_SKIPPED,
             (Decision::Ask, _) => NOTE_NEEDS_APPROVAL,
             (Decision::Deny | Decision::Allow, _) => NOTE_DENIED,
         };

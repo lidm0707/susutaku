@@ -89,6 +89,91 @@ fn modes_change_the_fallback() {
 }
 
 #[test]
+fn auto_mode_runs_unattended_without_rules() {
+    let p = policy("auto", &[], &[], &[]);
+    for (tool, subject) in [
+        (PermTool::Shell, "cargo test && rm -rf target"),
+        (PermTool::Shell, "echo $(date)"),
+        (PermTool::Shell, "git push origin feature"),
+        (PermTool::Fetch, "https://x.dev"),
+        (PermTool::Coding, "a.rs"),
+        (PermTool::Card, "CARD_RUN"),
+        (PermTool::Routine, "ROUTINE_CREATE"),
+        (PermTool::Agent, "builder"),
+        (PermTool::MemoryShare, "notes"),
+    ] {
+        assert_eq!(
+            decide_unattended(&p, tool, subject),
+            Decision::Allow,
+            "{subject}"
+        );
+    }
+}
+
+#[test]
+fn auto_mode_still_asks_about_risky_calls() {
+    let p = policy("auto", &[], &[], &[]);
+    for (tool, subject) in [
+        (PermTool::Mcp, "gmail:send_email"),
+        (PermTool::Routine, "ROUTINE_DELETE"),
+        (PermTool::Network, ""),
+        (PermTool::Shell, "cd repo && git push --force origin main"),
+        (PermTool::Shell, "git -C repo push -f"),
+        (PermTool::Shell, "git push origin +main"),
+        (PermTool::Shell, "bash -c 'gh repo delete a/b'"),
+        (PermTool::Shell, "echo $GH_TOKEN"),
+        (PermTool::Shell, "echo $(env)"),
+        (PermTool::Shell, "echo `printenv`"),
+    ] {
+        assert_eq!(
+            decide_unattended(&p, tool, subject),
+            Decision::Ask,
+            "{subject}"
+        );
+    }
+    // an allow rule on top lets a named service run
+    let mcp = policy("auto", &["Mcp(gmail:*)"], &[], &[]);
+    assert_eq!(
+        decide_unattended(&mcp, PermTool::Mcp, "gmail:list"),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn auto_skip_never_asks() {
+    let p = policy("autoSkip", &["Mcp(gmail:*)"], &["Shell(npm publish*)"], &[]);
+    for (tool, subject, want) in [
+        (PermTool::Shell, "cargo test", Decision::Allow),
+        (PermTool::Shell, "echo $(date)", Decision::Allow),
+        (PermTool::Mcp, "gmail:list", Decision::Allow),
+        (PermTool::Mcp, "drive:delete", Decision::Deny),
+        (PermTool::Shell, "git push --force", Decision::Deny),
+        (PermTool::Shell, "npm publish", Decision::Deny),
+        (PermTool::Network, "", Decision::Deny),
+    ] {
+        assert_eq!(decide_unattended(&p, tool, subject), want, "{subject}");
+        assert_eq!(decide(&p, tool, subject), want, "{subject}");
+    }
+}
+
+#[test]
+fn rules_win_over_auto_mode() {
+    let p = policy("auto", &[], &["Shell(git push*)"], &["Shell(curl *)"]);
+    assert_eq!(decide(&p, PermTool::Shell, "git push"), Decision::Ask);
+    assert_eq!(decide(&p, PermTool::Shell, "ls; curl x"), Decision::Deny);
+}
+
+#[test]
+fn modes_that_run_nearly_everything_are_owner_only() {
+    let owner_only: Vec<&str> = PermissionMode::ALL
+        .iter()
+        .filter(|m| m.is_owner_only())
+        .map(PermissionMode::as_str)
+        .collect();
+    assert_eq!(owner_only, ["auto", "autoSkip", "bypassPermissions"]);
+}
+
+#[test]
 fn chained_shell_needs_every_segment_allowed() {
     let p = policy("default", &["Shell(cargo *)"], &[], &["Shell(curl *)"]);
     assert_eq!(
@@ -233,7 +318,13 @@ fn rule_allows_only_matching_calls() {
 #[test]
 fn network_needs_an_explicit_allow_rule() {
     // no mode turns sandbox internet on — not even bypass
-    for mode in ["default", "acceptEdits", "plan", "bypassPermissions"] {
+    for mode in [
+        "default",
+        "acceptEdits",
+        "auto",
+        "plan",
+        "bypassPermissions",
+    ] {
         assert!(!policy(mode, &[], &[], &[]).network_allowed(), "{mode}");
     }
     assert!(policy("default", &["Network"], &[], &[]).network_allowed());
@@ -288,7 +379,12 @@ fn a_substitution_is_named_as_the_reason_to_ask() {
         explain(v.decision, &v.reason, PermTool::Shell)
     };
     let all = policy("default", &["Shell"], &[], &[]);
-    for cmd in ["echo $(date)", "echo `date`", "diff <(ls) x", "cd a && echo $(date)"] {
+    for cmd in [
+        "echo $(date)",
+        "echo `date`",
+        "diff <(ls) x",
+        "cd a && echo $(date)",
+    ] {
         let text = why(&all, cmd);
         assert!(text.contains("command substitution"), "{cmd}: {text}");
         assert!(!text.contains("No rule allows"), "{cmd}: {text}");

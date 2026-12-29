@@ -7,6 +7,8 @@ const NETWORK = "Network";
 const GIT_RULE = "Shell(git *)";
 const PLAN_MODE = "plan";
 const EDIT_MODE = "acceptEdits";
+/// Modes that run the shell without an allow rule.
+const AUTO_MODES: AgentPermissions["mode"][] = ["auto", "autoSkip"];
 const SHELL_TOOL = "shell";
 
 /// What an agent needs to work on a repository without asking. The plain
@@ -64,14 +66,15 @@ const EMPTY: AgentPermissions = { mode: "default", allow: [], ask: [], deny: [] 
 export function git_access(agent: Agent): GitAccess {
   const p = agent.permissions ?? EMPTY;
   const tools = agent.allowed_tools ?? [];
+  const auto = AUTO_MODES.includes(p.mode);
   const denied = p.deny.includes(SHELL) || p.deny.includes(NETWORK);
   const shell =
     !p.deny.includes(SHELL) && p.mode !== PLAN_MODE && (tools.length === 0 || tools.includes(SHELL_TOOL));
   return {
     shell,
-    git: shell && !p.ask.includes(SHELL) && (p.allow.includes(SHELL) || p.allow.includes(GIT_RULE)),
+    git: shell && !p.ask.includes(SHELL) && (auto || p.allow.includes(SHELL) || p.allow.includes(GIT_RULE)),
     network: p.allow.includes(NETWORK) && !p.ask.includes(NETWORK) && !p.deny.includes(NETWORK),
-    current: p.allow.includes(SHELL) || GIT_ALLOW.every((rule) => p.allow.includes(rule)),
+    current: auto || p.allow.includes(SHELL) || GIT_ALLOW.every((rule) => p.allow.includes(rule)),
     denied,
   };
 }

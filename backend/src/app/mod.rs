@@ -14,6 +14,7 @@ pub mod routine_run;
 pub mod run_tape;
 pub mod say_hi;
 pub mod schedule_work;
+pub mod score_loop;
 pub mod task;
 pub mod wallet_resume;
 pub mod work_loop;
