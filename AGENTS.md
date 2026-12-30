@@ -47,7 +47,7 @@ susutaku/
 ├── bench/                     ← benchmark summaries (coverage, model perf)
 ├── docs/                      ← workflow docs (attachments, playwright, docker,
 │                                podman sandbox, remote clients, thread envs,
-│                                experience)
+│                                experience, dot)
 ├── attachments/               ← uploaded file storage
 ```
 
@@ -350,6 +350,19 @@ susutaku/
   (`task_rs::autopilot_resumes`); saving the setting ends the pause.
 - UI: `/experience` (`web_ui/src/pages/Experience.tsx`).
 
+## The dot (always-on helper bot)
+
+- Details: `docs/dot.md`. One floating helper with one chat thread
+  (`setting.json` `dot`, owner, **off by default**). `CARD_RUN` in its chat is
+  handed off (`BoardService::hand_off`, trigger `dot`, `dot_runs` =
+  `max_per_day`), and every card end of that chat reaches `app/dot.rs`
+  (`dot::tell`): done / failed = one unattended model turn, anything else (or
+  a failed turn) = a fixed message.
+- Its own turns act as an editor through `DotBoard` (cards only, never
+  routines) and the agent's own permission rules.
+- `GET /api/dot`, `POST /api/dot/thread`, `PUT /api/settings/dot`; UI:
+  `web_ui/src/features/dot/`. CSS class is `dot-bot` (`.dot` is a status dot).
+
 ## Scored loops
 
 - Details: `docs/score-loop.md`. A card with a loop type (`loop_types`,
@@ -464,6 +477,9 @@ susutaku/
   before it. At `TOOL_ROUNDS_MAX` a last answer is forced, with a line under it
   that lists what really ran and what did not. Covered by the `chat:` cases of
   `harness_bench`; live check: `tests/chat_live.rs` (`--ignored`).
+  A board command written without `TOOL:` (`ToolCall::bare_board`) is run when
+  the reply ENDS with it, through the same `PermissionGate`; one that cannot
+  run as written is sent back once (`NOTE_BARE_BOARD`).
 - `AGENT_RUN` in chat: one manager slot per (agent, chat) — key
   `agent#chat-<thread>` (`Manager::spawn_chat`); the agent's image cache is
   shared, files and context.md are not. The slot ends with the thread

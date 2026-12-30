@@ -22,6 +22,7 @@ pub mod card;
 pub mod card_thread;
 pub mod chat;
 pub mod comment;
+pub mod dot;
 pub mod experience;
 pub mod lesson;
 pub mod notification;
@@ -653,6 +654,15 @@ CREATE TABLE IF NOT EXISTS loop_scores (
 "#,
     r#"
 CREATE INDEX IF NOT EXISTS loop_scores_card_idx ON loop_scores (card_id, id DESC);
+"#,
+    // Card runs the dot started (its daily limit). No foreign key: deleting
+    // a card must not give the run back.
+    r#"
+CREATE TABLE IF NOT EXISTS dot_runs (
+    id         BIGSERIAL PRIMARY KEY,
+    card_id    BIGINT NOT NULL,
+    started_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 "#,
 ];
 

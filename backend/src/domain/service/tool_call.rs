@@ -98,6 +98,15 @@ pub struct FoundCall<'a> {
     pub rest: &'a str,
 }
 
+/// Board commands a reply wrote without the `TOOL:` marker.
+#[derive(Debug, PartialEq)]
+pub enum BareBoard {
+    /// The reply ends in such a call; `more` = others follow it.
+    Call { call: ToolCall, more: bool },
+    /// It reads like one but cannot be run as written.
+    Unreadable,
+}
+
 const THINK_OPEN: &str = "<think>";
 const THINK_CLOSE: &str = "</think>";
 const TOOL_PREFIX: &str = "TOOL:";
@@ -163,6 +172,22 @@ const TOOL_KINDS: &[&str] = &[
     TOOL_MEMORY,
     TOOL_CODING,
     TOOL_CODING_ALIAS,
+];
+/// Kinds a reply may call without the marker ([`ToolCall::bare_board`]).
+const BOARD_KINDS: &[&str] = &[
+    TOOL_BOARD_LIST,
+    TOOL_CARD_CREATE,
+    TOOL_CARD_RUN,
+    TOOL_CARD_AGENT,
+    TOOL_CARD_IMAGE,
+    TOOL_CARD_FIND,
+    TOOL_ROUTINE_CREATE,
+    TOOL_ROUTINE_CRON,
+    TOOL_ROUTINE_AGENT,
+    TOOL_ROUTINE_DELETE,
+    TOOL_ROUTINE_SHOW,
+    TOOL_ROUTINE_RUN,
+    TOOL_ROUTINE_EDIT,
 ];
 /// A line starting with one of these continues the command before it.
 const CHAIN_STARTS: &[&str] = &["&&", "||", "|", ";"];
@@ -304,6 +329,41 @@ impl ToolCall {
             }
             from = end;
         }
+    }
+
+    /// Recovery for models that drop the `TOOL:` marker: the board calls a
+    /// reply ENDS with, first one first. Text after a command makes it part
+    /// of an answer, so it is never run; a `<kind> … | …` line there, or one
+    /// that does not parse, is `Unreadable`.
+    pub fn bare_board(reply: &str) -> Option<BareBoard> {
+        if Self::offers(reply) {
+            return None;
+        }
+        let lines = || {
+            let text = Self::visible(reply);
+            text.lines().map(bare_line).filter(|l| !l.is_empty())
+        };
+        let calls: Vec<&str> = lines()
+            .rev()
+            .take_while(|l| Self::from_bare(l).is_some())
+            .collect();
+        match calls.last().and_then(|l| Self::from_bare(l)) {
+            Some(call) => Some(BareBoard::Call {
+                call,
+                more: calls.len() > 1,
+            }),
+            None => lines()
+                .any(|l| is_board_kind(l) && l.contains(DESC_SEP))
+                .then_some(BareBoard::Unreadable),
+        }
+    }
+
+    /// One line as a board call; `BOARD_LIST` followed by words is prose.
+    fn from_bare(line: &str) -> Option<Self> {
+        if !is_board_kind(line) {
+            return None;
+        }
+        Self::from_arg(line).filter(|c| *c != Self::BoardList || line == TOOL_BOARD_LIST)
     }
 
     /// Builds a call from the text after `TOOL:` (kind + argument).
@@ -698,6 +758,26 @@ fn markers(text: &str) -> impl Iterator<Item = usize> + '_ {
             .is_none_or(|p| !text.as_bytes()[p].is_ascii_alphanumeric())
             || text[*i..].starts_with(TOOL_PREFIX)
     })
+}
+
+/// A line without the Markdown around the whole of it; a lone fence is empty.
+fn bare_line(line: &str) -> &str {
+    let line = line.trim();
+    if line.starts_with(CODE_FENCE) {
+        return "";
+    }
+    MARKUP
+        .iter()
+        .find_map(|m| line.strip_prefix(m)?.strip_suffix(m))
+        .unwrap_or(line)
+        .trim()
+}
+
+/// Whether the line opens with a board command, written in upper case.
+fn is_board_kind(line: &str) -> bool {
+    line.split_whitespace()
+        .next()
+        .is_some_and(|kind| BOARD_KINDS.contains(&kind))
 }
 
 /// Whether the marker at `at` offers a tool: a known kind follows, or it

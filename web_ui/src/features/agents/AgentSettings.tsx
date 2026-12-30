@@ -992,7 +992,7 @@ export default function AgentSettings() {
         ) : (
           <div className="agent-editor agent-editor-empty">
             <Bot size={28} />
-            <p>select an agent on the left,<br />or create a new one.</p>
+            <p>pick an agent to see its settings,<br />or create a new one.</p>
             <Button variant="ghost" onClick={() => setNewOpen(true)}><Plus size={14} /> new agent</Button>
           </div>
         )}

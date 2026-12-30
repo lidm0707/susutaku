@@ -168,12 +168,12 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
           <button
             className={`dock-profile-btn ${scope_open ? "open" : ""}`}
             onClick={() => set_scope_open((v) => !v)}
-            title="workspace & project"
+            aria-label="workspace & project"
             aria-haspopup="menu"
             aria-expanded={scope_open}
           >
             <Layers size={16} />
-            <span className="dock-label">scope</span>
+            <span className="dock-label">workspace &amp; project</span>
           </button>
           {scope_open && <ScopeMenu on_close={() => set_scope_open(false)} />}
         </div>
@@ -193,41 +193,43 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
         <NavLink
           to="/attachments"
           aria-label="attachments"
-          title="attachments"
           className={({ isActive }) => `chat-dock-btn ${isActive ? "active" : ""}`}
         >
           <Paperclip size={16} />
+          <span className="dock-label">attachments</span>
         </NavLink>
         <button
           type="button"
           className={`chat-dock-btn quota-dock-btn ${quota_open ? "open" : ""}`}
           onClick={() => set_quota_open((v) => !v)}
-          title="quota board"
           aria-label="toggle quota board"
           aria-expanded={quota_open}
         >
           <Gauge size={16} />
+          <span className="dock-label">quota board</span>
         </button>
         <button
           type="button"
           className={`chat-dock-btn inbox-dock-btn ${inbox.items.length > 0 ? "waiting" : inbox.unread > 0 ? "unread" : ""}`}
           onClick={() => set_inbox_open(true)}
-          title={inbox_count > 0 ? `${inbox.items.length} waiting on you, ${inbox.unread} finished` : "nothing waiting on you"}
           aria-label={`inbox, ${inbox.items.length} waiting, ${inbox.unread} finished`}
           aria-haspopup="dialog"
         >
           <ShieldAlert size={16} />
+          <span className="dock-label">
+            {inbox_count > 0 ? `inbox: ${inbox.items.length} waiting on you, ${inbox.unread} finished` : "inbox: nothing waiting on you"}
+          </span>
           {inbox_count > 0 && <span className="inbox-count">{inbox_count}</span>}
         </button>
         <button
           type="button"
           className={`chat-dock-btn ${chat_open ? "active" : ""}`}
           onClick={on_chat}
-          title="chat"
           aria-label="toggle chat"
           aria-expanded={chat_open}
         >
           <MessageSquareText size={16} />
+          <span className="dock-label">chat</span>
         </button>
       </div>
       <div className="dock-tools">
@@ -235,7 +237,7 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
           <button
             className={`dock-profile-btn ${machines_open ? "open" : ""}`}
             onClick={toggle_machines}
-            title="runtime"
+            aria-label="runtime"
             aria-haspopup="dialog"
             aria-expanded={machines_open}
           >
@@ -248,7 +250,7 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
           <button
             className={`dock-profile-btn ${activity_open ? "open" : ""}`}
             onClick={toggle_activity}
-            title="activity"
+            aria-label="activity"
             aria-haspopup="dialog"
             aria-expanded={activity_open}
           >
@@ -261,7 +263,7 @@ export default function SideNav({ on_chat, chat_open, shifted }: { on_chat: () =
           <button
             className={`dock-profile-btn ${profile_open ? "open" : ""}`}
             onClick={() => set_profile_open(true)}
-            title="profile"
+            aria-label="profile"
             aria-haspopup="dialog"
             aria-expanded={profile_open}
           >

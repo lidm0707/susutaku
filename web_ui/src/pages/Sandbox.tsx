@@ -84,7 +84,7 @@ export default function Sandbox() {
     }
   }
   return (
-    <main className="chat">
+    <main className="chat sandbox-page">
       <header>
         <h1>sandbox</h1>
         <span className="sub">{dirs.length} dir{dirs.length === 1 ? "" : "s"} · {stale} stale</span>
@@ -125,7 +125,7 @@ export default function Sandbox() {
           >
             <Box size={14} />
             <span className="model-name">pid {d.pid}</span>
-            <span className="model-meta" style={{ justifyContent: "flex-start" }}>
+            <span className="model-meta sandbox-path">
               {d.path}
             </span>
             <span className={`codex-login ${d.alive ? "ok" : "warn"}`}>

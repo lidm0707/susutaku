@@ -728,13 +728,9 @@ pub async fn run_claimed_detached(
         Err(e) => {
             // the run's claim was dropped with its task: the card is free
             let summary = format!("{NOTE_RUN_ABORTED}{e}");
-            let agent = store
-                .get(card_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|c| c.last_agent)
-                .unwrap_or_default();
+            let card = store.get(card_id).await.ok().flatten();
+            let (title, agent) = card.map(|c| (c.title, c.last_agent)).unwrap_or_default();
+            let agent = agent.unwrap_or_default();
             store
                 .record_run(RunRecordNew {
                     card_id,
@@ -749,6 +745,12 @@ pub async fn run_claimed_detached(
                     started_at: None,
                 })
                 .await?;
+            super::dot::tell(super::dot::CardEnd {
+                card_id,
+                title,
+                outcome: super::dot::CardOutcome::Stopped,
+                output: summary.clone(),
+            });
             crate::app::events::publish(crate::app::events::EventKind::Card);
             Err(StoreError::RunAborted(summary))
         }
@@ -1405,6 +1407,7 @@ async fn persist(
         )
         .await?;
     let ok = record.status == RunStatus::Ok;
+    let end = ran.facts.end;
     let summary = record.output.clone().unwrap_or_default();
     let summary: String = summary.chars().take(OUTPUT_PREVIEW_MAX).collect();
     app.cards
@@ -1428,6 +1431,10 @@ async fn persist(
     move_to_column(app, card_id, current, target).await?;
     notify_finished(app, card_id, card, &record, landing).await;
     record_approval(app, card_id, card, &record).await;
+    // a scored card that goes on is not over yet
+    if !matches!(landing, Landing::Again) {
+        super::dot::tell(super::dot::CardEnd::new(card_id, &card.title, &record, end));
+    }
     crate::app::events::publish(crate::app::events::EventKind::Card);
     Ok(record)
 }

@@ -20,6 +20,7 @@ use std::convert::Infallible;
 use tokio_stream::wrappers::ReceiverStream;
 use utoipa::OpenApi;
 
+mod dot;
 mod experience;
 mod score_loop;
 mod wallet;
@@ -266,6 +267,13 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
         manager.clone(),
         providers.clone(),
     );
+    let live = zai_deps.live.clone();
+    spawn_dot(
+        &zai_deps,
+        use_case.inference(),
+        providers.clone(),
+        manager.clone(),
+    );
     let settings = Router::new()
         .route(
             "/api/settings/zai",
@@ -361,6 +369,53 @@ pub fn router<T: ChatHandling + ModelSwitch + 'static>(
     .layer(tower_http::trace::TraceLayer::new_for_http())
     .layer(Extension(manager))
     .layer(Extension(chat_store))
+    .layer(Extension(live))
+}
+
+/// The dot's own chat turns: the same tools and stores as a person's chat,
+/// on the short board of `app::dot::DotBoard`. Without a local engine there
+/// is no fallback for agents that name no provider, so no dot either.
+fn spawn_dot(
+    deps: &ZaiChatDeps,
+    engine: Option<Arc<dyn Inference>>,
+    engines: Arc<dyn ModelEngines>,
+    manager: Arc<manager_rs::manager::Manager>,
+) {
+    use crate::app::dot::{Dot, DotBoard};
+    let Some(engine) = engine else {
+        return;
+    };
+    let board = BoardService::new(
+        deps.store.clone(),
+        Some(engine.clone()),
+        Some(engines.clone()),
+        Some(Arc::new(crate::app::card_run::WorkTree::new(manager))),
+    );
+    let skills = crate::domain::SkillService::new(Arc::new(crate::infra::postgres::PgTask::new(
+        deps.store.clone(),
+    )));
+    let chat = ChatUseCase::new(
+        deps.searcher.clone(),
+        deps.fetcher.clone(),
+        deps.runner.clone(),
+        engine,
+        deps.models.clone(),
+        Arc::new(DotBoard(Arc::new(board))),
+        deps.agents.clone(),
+    )
+    .with_agent_run(deps.agent_run.clone())
+    .with_thread_envs(deps.thread_envs.clone())
+    .with_mem_notes(deps.mem_notes.clone())
+    .with_resources(deps.resources.clone())
+    .with_artifacts(deps.artifacts.clone())
+    .with_skills(Arc::new(skills))
+    // its questions wait in the inbox like those of any chat
+    .with_approvals(Arc::new(crate::app::approval::StreamApprovals::polled(
+        crate::app::approval::global(),
+    )))
+    .with_engines(engines)
+    .unattended();
+    Dot::new(deps.store.clone(), chat, deps.live.clone()).spawn();
 }
 
 fn task_router(state: TaskStore) -> Router {
@@ -504,6 +559,7 @@ fn task_router(state: TaskStore) -> Router {
             delete(detach_agent_skill),
         )
         .merge(wallet::routes())
+        .merge(dot::routes())
         .merge(experience::routes())
         .merge(score_loop::routes())
         .with_state(state)

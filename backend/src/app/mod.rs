@@ -6,6 +6,7 @@ pub mod artifact;
 pub mod board;
 pub mod card_run;
 pub mod chat;
+pub mod dot;
 pub mod events;
 pub mod experience;
 pub mod lesson;

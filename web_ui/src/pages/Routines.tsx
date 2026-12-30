@@ -170,15 +170,17 @@ export default function Routines() {
       <header>
         <h1>routines</h1>
         <span className="sub">{(routines ?? []).length} routine{(routines ?? []).length === 1 ? "" : "s"}</span>
-        <Button
-          onClick={() => navigate(`/settings?${SETTINGS_TAB_PARAM}=alerts`)}
-          title={webhookSet ? "discord webhook is set — click to replace" : "set the discord webhook routines post to"}
-        >
-          <BellRing size={14} /> discord: {webhookSet ? "set" : "not set"}
-        </Button>
-        <Button onClick={() => setDraft({ ...EMPTY })}>
-          <Plus size={14} /> new routine
-        </Button>
+        <div className="page-actions">
+          <Button
+            onClick={() => navigate(`/settings?${SETTINGS_TAB_PARAM}=alerts`)}
+            title={webhookSet ? "discord webhook is set — click to replace" : "set the discord webhook routines post to"}
+          >
+            <BellRing size={14} /> discord: {webhookSet ? "set" : "not set"}
+          </Button>
+          <Button onClick={() => setDraft({ ...EMPTY })}>
+            <Plus size={14} /> new routine
+          </Button>
+        </div>
       </header>
       <section aria-label="routine list" className="routine-list">
         {routines === null && <p className="empty">loading…</p>}

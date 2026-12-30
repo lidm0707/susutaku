@@ -14,7 +14,7 @@ pub use service::prompt::{
 };
 pub use service::{
     AgentConfigService, CardService, CommentService, PermissionGate, ProjectService,
-    ResourceService, SkillService, ToolCall, WorkspaceService,
+    BareBoard, ResourceService, SkillService, ToolCall, WorkspaceService,
 };
 pub use valueobject::TOOL_SUMMARY_MAX;
 pub use valueobject::{

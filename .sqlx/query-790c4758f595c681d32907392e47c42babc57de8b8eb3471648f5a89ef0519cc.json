@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO dot_runs (card_id)\n               SELECT $1\n               WHERE (SELECT COUNT(*) FROM dot_runs\n                      WHERE started_at > now() - interval '24 hours') < $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "790c4758f595c681d32907392e47c42babc57de8b8eb3471648f5a89ef0519cc"
+}

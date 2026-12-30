@@ -19,6 +19,8 @@ import Files from "./pages/Files.tsx";
 import { get_token, set_query_param } from "./lib.js";
 import { Toaster } from "./ui/Toast.jsx";
 import VoiceCaption from "./features/voice/VoiceCaption.tsx";
+import Dot from "./features/dot/Dot.tsx";
+import { use_dot, type DotTarget } from "./features/dot/use_dot.ts";
 import SideNav from "./components/SideNav.tsx";
 import { WorkspaceProvider } from "./components/WorkspaceContext.tsx";
 import { ProjectProvider } from "./components/ProjectContext.tsx";
@@ -35,6 +37,8 @@ function App() {
     () => new URLSearchParams(window.location.search).has(CHAT_PARAM),
   );
   const docked = use_chat_docked();
+  const dot = use_dot();
+  const [dot_target, set_dot_target] = useState<DotTarget | null>(null);
   useEffect(() => {
     const onUnauthorized = () => {
       if (window.location.pathname !== "/") nav("/", { replace: true });
@@ -100,7 +104,16 @@ function App() {
           chat_open={chat_open}
           shifted={chat_open && docked}
         />
-        <ChatModal open={chat_open} on_close={() => { set_chat_open(false); set_query_param(CHAT_PARAM, null); }} />
+        <Dot
+          dot={dot}
+          chat_open={chat_open}
+          shifted={chat_open && docked}
+          on_open={(thread_id) => {
+            set_dot_target({ thread_id });
+            set_chat_open(true);
+          }}
+        />
+        <ChatModal dot={dot} target={dot_target} open={chat_open} on_close={() => { set_chat_open(false); set_query_param(CHAT_PARAM, null); }} />
         </ProjectProvider>
       <VoiceCaption />
       <Toaster />

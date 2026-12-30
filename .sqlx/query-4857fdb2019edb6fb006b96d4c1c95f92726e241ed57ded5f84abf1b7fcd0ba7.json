@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT 1 FROM approval_requests a\n                   JOIN card_threads t ON t.card_id = a.card_id\n                   WHERE t.thread_id = $1 AND a.status = $2) AS \"waits!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waits!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4857fdb2019edb6fb006b96d4c1c95f92726e241ed57ded5f84abf1b7fcd0ba7"
+}

@@ -120,7 +120,7 @@ export async function pickScope(
   workspace: string,
   project: string,
 ): Promise<void> {
-  const menuButton = page.locator('button[title="workspace & project"]');
+  const menuButton = page.locator('button[aria-label="workspace & project"]');
   await menuButton.click();
   await page.selectOption('select[aria-label="workspaces"]', { label: workspace });
   await menuButton.click();
