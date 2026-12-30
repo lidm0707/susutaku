@@ -39,6 +39,7 @@ import {
   type ChatToolUse,
   type CodexModel,
   type CronJob,
+  type DotView,
   type ModelInfo,
   type PromptSection,
   artifact_kind_of,
@@ -52,6 +53,7 @@ import ApprovalPrompt from "./ApprovalPrompt.js";
 import CapscreenModal from "./CapscreenModal.js";
 import ZedPane from "./ZedPane.js";
 import { image_files_to_data_urls } from "../features/capscreen.js";
+import { mark_dot_seen, type DotTarget } from "../features/dot/use_dot.js";
 import { use_card_created, type CardEvent } from "../features/card_bus.js";
 
 const MAX_TOKENS = 512;
@@ -312,7 +314,18 @@ interface Thread {
   unread?: boolean;
 }
 
-export default function ChatModal({ open, on_close }: { open: boolean; on_close: () => void }) {
+export default function ChatModal({
+  open,
+  on_close,
+  dot,
+  target,
+}: {
+  open: boolean;
+  on_close: () => void;
+  dot: DotView | null;
+  /// Set when the dot was clicked: go to its thread.
+  target: DotTarget | null;
+}) {
   const { pathname } = useLocation();
   const { project_id } = use_projects();
   const [threads, setThreads] = useState<Thread[]>([
@@ -398,7 +411,10 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
   const sortedThreads = [...threads].sort(
     (a, b) => b.updated_at - a.updated_at || b.id - a.id
   );
-  const selected = agents.filter((a) => selectedIds.includes(a.id as number));
+  // the dot's own thread always speaks with the dot's agent
+  const on_dot = dot != null && active.server_id !== null && active.server_id === dot.thread_id;
+  const dot_agent = on_dot ? agents.filter((a) => a.name === dot.speaks_as) : [];
+  const selected = dot_agent.length ? dot_agent : agents.filter((a) => selectedIds.includes(a.id as number));
   // ctx budget + full-policy now live on the agent config (agents page);
   // chat only reflects the first selected agent's values
   const ctxLimit = selected[0]?.ctx_limit ?? DEFAULT_CTX_TOKENS;
@@ -493,7 +509,8 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
       )
       .catch(() => {})
       .finally(() => setThreadsLoadedFor(project_id));
-  }, [open, project_id]);
+    // a click on the dot may lead to a thread made a moment ago
+  }, [open, project_id, target]);
 
   const [threadsLoadedFor, setThreadsLoadedFor] = useState<number | null | undefined>(undefined);
 
@@ -644,6 +661,45 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
     });
   }, [open, agents]);
 
+  useEffect(() => {
+    if (target) setSharedId(target.thread_id);
+  }, [target]);
+
+  // the dot writes by itself: load what it said while its thread is on screen
+  const dot_said = dot?.last?.id ?? null;
+  useEffect(() => {
+    if (!open || !on_dot || dot_said === null) return;
+    mark_dot_seen(dot_said);
+    const tid = active.id;
+    if (busyTidsRef.current.includes(tid)) return;
+    if (active.messages.some((m) => m.id === dot_said)) return;
+    let stop = false;
+    fetch_chat_messages(active.server_id as number)
+      .then((rows) => {
+        if (stop || busyTidsRef.current.includes(tid)) return;
+        setThreads((ts) =>
+          ts.map((t) =>
+            t.id === tid
+              ? {
+                  ...t,
+                  loaded: true,
+                  messages: rows.map((m) => ({
+                    id: m.id,
+                    role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+                    text: m.text,
+                  })),
+                }
+              : t,
+          ),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      stop = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, on_dot, dot_said]);
+
   // once threads are loaded, jump to the thread named by a shared ?chat= link
   useEffect(() => {
     if (!sharedId) return;
@@ -747,7 +803,7 @@ export default function ChatModal({ open, on_close }: { open: boolean; on_close:
     setThreads((ts) =>
       ts.map((t) =>
         t.id === id && t.messages.length === 0
-          ? { ...t, title: text.slice(0, THREAD_TITLE_LEN) || t.title }
+          ? { ...t, title: on_dot ? t.title : text.slice(0, THREAD_TITLE_LEN) || t.title }
           : t
       )
     );

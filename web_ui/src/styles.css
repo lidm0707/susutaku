@@ -525,7 +525,7 @@ header h1 {
 }
 
 .empty {
-  color: #666;
+  color: #8a8a94;
   text-align: center;
 }
 
@@ -827,7 +827,9 @@ button:disabled {
 }
 
 .dock-nav a:hover .dock-label,
-.dock-profile-btn:hover .dock-label {
+.dock-nav a:focus-visible .dock-label,
+.dock-nav button:hover .dock-label,
+.dock-nav button:focus-visible .dock-label {
   display: inline-block;
 }
 
@@ -4919,7 +4921,8 @@ body.slideover-resizing iframe {
 }
 
 .env-share-form input {
-  flex: 1;
+  /* below this the button goes on its own line */
+  flex: 1 1 14rem;
   min-width: 0;
   width: auto;
 }
@@ -6260,7 +6263,7 @@ select.agent-multi {
 .routine-empty {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
+  align-items: center;
   gap: 0.5rem;
   border: 1px dashed #2a2a33;
   border-radius: 12px;
@@ -6278,7 +6281,7 @@ select.agent-multi {
 .routine-empty-hint {
   font-size: 0.78rem;
   max-width: 40ch;
-  text-align: left;
+  text-align: center;
   margin: 0;
 }
 
@@ -6815,17 +6818,16 @@ section:first-child > .inbox-h {
     border-radius: 16px;
   }
 
+  /* one flow of icons: two rows instead of three */
   .dock-out,
-  .dock-out-left {
-    position: static;
-    transform: none;
-    margin: 0;
+  .dock-out-left,
+  .dock-tools {
+    display: contents;
   }
 
-  .dock-tools {
-    margin-left: 0;
-    padding-left: 0;
-    border-left: none;
+  /* touch has no hover: a tapped icon must not leave its name behind */
+  .dock-nav .dock-label.dock-label {
+    display: none;
   }
 
   /* the nav's transform makes it the containing block: menus span the
@@ -8360,4 +8362,330 @@ textarea.chat-input {
 }
 .loop-low {
   color: #e0b45c;
+}
+
+/* the dot: the always-on helper, floating over every page */
+.dot-bot {
+  position: fixed;
+  right: 1.25rem;
+  bottom: 5rem;
+  z-index: 90;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.6rem;
+  pointer-events: none;
+}
+
+/* less room beside the docked chat: stay above the voice caption */
+.dot-bot.shifted {
+  right: calc(var(--chat-dock-w, min(30rem, 94vw)) + 1.25rem);
+  bottom: 8.2rem;
+}
+
+.dot-bot > * {
+  pointer-events: auto;
+}
+
+.dot-face {
+  position: relative;
+  flex: none;
+  width: 3.4rem;
+  height: 3.4rem;
+  padding: 0;
+  border: 2px solid #3a3a44;
+  border-radius: 50%;
+  background: #1a1a21 url("/susutaku_icon.png") 46% 30% / 200% no-repeat;
+  cursor: pointer;
+  animation: dot-float 5s ease-in-out infinite;
+}
+
+.dot-face:hover,
+.dot-face:focus-visible {
+  border-color: #6fb7ff;
+}
+
+.dot-bot[data-state="working"] .dot-face {
+  border-color: #6fb7ff;
+  animation: dot-float 1.6s ease-in-out infinite;
+}
+
+.dot-bot[data-state="waiting"] .dot-face {
+  border-color: #f0b45a;
+}
+
+.dot-unread {
+  position: absolute;
+  top: -0.1rem;
+  right: -0.1rem;
+  width: 0.8rem;
+  height: 0.8rem;
+  border: 2px solid #101014;
+  border-radius: 50%;
+  background: #ff6fb5;
+}
+
+.dot-says {
+  display: flex;
+  align-items: flex-start;
+  max-width: min(19rem, calc(100vw - 7rem));
+  border: 1px solid #2c2c36;
+  border-radius: 14px 14px 4px 14px;
+  background: #1a1a21;
+}
+
+.dot-says button {
+  border: none;
+  background: transparent;
+  color: #e6e6ea;
+  cursor: pointer;
+}
+
+.dot-words {
+  display: -webkit-box;
+  overflow: hidden;
+  margin: 0.55rem 0 0.55rem 0.4rem;
+  padding: 0 0.4rem;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.dot-says .dot-dismiss {
+  padding: 0.5rem;
+  color: #888;
+}
+
+@keyframes dot-float {
+  50% {
+    transform: translateY(-5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-bot .dot-face {
+    animation: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .dot-bot {
+    right: 0.75rem;
+    bottom: 7rem;
+  }
+
+  /* the docked chat covers the screen */
+  .dot-bot.shifted {
+    display: none;
+  }
+}
+
+/* --- one frame for every page --- */
+
+/* same width and left edge everywhere: titles do not jump between pages */
+.approvals-page,
+.artifacts-page,
+.routines-page,
+.sandbox-page {
+  max-width: 1080px;
+}
+
+.sandbox-page > header {
+  margin-bottom: 0.75rem;
+}
+
+/* sections line up with the title */
+.sandbox-page > .jail-reset,
+.sandbox-page > .sandbox-image,
+.sandbox-page > .agent-sessions {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.sandbox-page .model-name:has(+ .sandbox-path) {
+  flex: none;
+  white-space: nowrap;
+}
+
+.sandbox-page .sandbox-path {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* what a page can do sits at the right end of its header */
+.page-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.attachments-page > header {
+  justify-content: flex-start;
+}
+
+.attachments-page > header > .btn {
+  margin-left: auto;
+}
+
+.chat.experience-page header .loop-add {
+  margin-right: 0;
+}
+
+/* row buttons end at the right edge, under each other */
+.attachments-table.files-table td:last-child {
+  text-align: right;
+}
+
+/* every form lays its fields in a centered row: a settings form is a column */
+.settings-form {
+  align-items: stretch;
+}
+
+.settings-form select {
+  padding: 0.6rem 0.8rem;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background-color: #1a1a20;
+  color: inherit;
+  font: inherit;
+}
+
+.settings-form input[type="checkbox"],
+.settings-form input[type="radio"] {
+  flex: none;
+  width: auto;
+}
+
+/* every tab starts under the page title, not each at its own offset */
+.settings-page .split-layout {
+  max-width: none;
+  margin: 0;
+}
+
+.settings-page .settings-form,
+.settings-page .timezone-layout {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.settings-page .timezone-layout {
+  max-width: none;
+}
+
+.settings-page .hint {
+  margin: 0;
+  color: #888;
+  font-size: 0.78rem;
+}
+
+.settings-page .tz-field select {
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #333;
+  border-radius: 8px;
+  background-color: #1a1a20;
+  color: inherit;
+}
+
+.settings-page .split-detail .form-row input[type="password"] {
+  width: 22rem;
+  max-width: 100%;
+}
+
+.settings-page .settings-form .hint {
+  margin-bottom: 0.4rem;
+}
+
+.split-item-icon {
+  flex: none;
+}
+
+/* long names end in dots, not in the middle of a letter */
+.split-side-items button > span {
+  min-width: 0;
+}
+
+.split-side-items button > span * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table-scroll {
+  overflow-x: auto;
+}
+
+/* a paused routine is dim, its buttons still work and look like it */
+.routine-row.disabled {
+  opacity: 1;
+}
+
+.routine-row.disabled .routine-main {
+  opacity: 0.6;
+}
+
+/* long pages run over the art: it steps back so the words can be read */
+.bg-art {
+  transition: opacity 0.3s ease;
+}
+
+body:has(.experience-page, .agents-page, .files-page, .settings-page, .sandbox-page) .bg-art {
+  opacity: 0.3;
+}
+
+@media (max-width: 720px) {
+  /* the last lines scroll clear of the dock and the dot */
+  .chat {
+    padding-bottom: 6.5rem;
+  }
+
+  .experience-page {
+    padding-bottom: 11rem;
+  }
+
+  /* one line of tabs that scrolls sideways */
+  .settings-tabs {
+    flex-wrap: nowrap;
+    flex: none;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .settings-tabs button {
+    flex: none;
+  }
+
+  .experience-table {
+    white-space: nowrap;
+  }
+
+  /* the name needs the room more than the date does */
+  .files-table th:nth-child(3),
+  .files-table td:nth-child(3) {
+    display: none;
+  }
+
+  .files-table .files-name {
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+}
+
+.jail-reset {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 44rem) {
+  /* rows keep their own height instead of sharing the screen's */
+  .split-layout {
+    align-content: start;
+  }
+}
+
+/* a docked chat narrows the page at any window size */
+.chat > header {
+  flex-wrap: wrap;
 }

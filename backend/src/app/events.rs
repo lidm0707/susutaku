@@ -22,6 +22,8 @@ pub enum EventKind {
     Wallet,
     /// A lesson was proposed or answered (Experience page).
     Experience,
+    /// The dot wrote in its chat, or its setting changed.
+    Dot,
 }
 
 #[derive(Debug, Clone, Serialize)]

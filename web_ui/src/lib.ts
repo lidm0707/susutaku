@@ -334,7 +334,7 @@ export function clear_token(): void {
 }
 
 export interface BoardEvent {
-  kind: "card" | "cron" | "attachment" | "notification" | "artifact" | "wallet" | "experience";
+  kind: "card" | "cron" | "attachment" | "notification" | "artifact" | "wallet" | "experience" | "dot";
 }
 
 const WS_RECONNECT_MS = 5000;
@@ -2642,6 +2642,44 @@ export async function save_autopilot(setting: AutopilotSetting): Promise<Autopil
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ enabled: setting.enabled, max_per_day: setting.max_per_day }),
+  });
+  return res.json();
+}
+
+export type DotState = "off" | "idle" | "working" | "waiting";
+
+/// The always-on helper bot (`/api/dot`).
+export interface DotView {
+  enabled: boolean;
+  state: DotState;
+  /// The saved choice; null = the default agent.
+  agent: string | null;
+  /// The agent it speaks as now.
+  speaks_as: string | null;
+  project_id: number | null;
+  thread_id: number | null;
+  max_per_day: number;
+  runs_today: number;
+  last: { id: number; text: string } | null;
+}
+
+export async function fetch_dot(): Promise<DotView> {
+  return (await api("/api/dot", {}, true)).json();
+}
+
+/// The dot's chat (made again when it was deleted). Editor and up.
+export async function open_dot_thread(): Promise<{ id: number; project_id: number | null }> {
+  return (await api("/api/dot/thread", { method: "POST" })).json();
+}
+
+/// Owner only.
+export async function save_dot(
+  setting: Pick<DotView, "enabled" | "agent" | "project_id" | "max_per_day">,
+): Promise<DotView> {
+  const res = await api("/api/settings/dot", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(setting),
   });
   return res.json();
 }

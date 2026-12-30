@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   KeyRound,
   Monitor,
@@ -28,6 +28,7 @@ import McpConnections from "../features/connections/McpConnections.tsx";
 import SearchEngineSettings from "../features/search/SearchEngineSettings.tsx";
 import SandboxLimitsSettings from "../features/sandbox/SandboxLimitsSettings.tsx";
 import VoiceSettings from "../features/voice/VoiceSettings.tsx";
+import DotSettings from "../features/dot/DotSettings.tsx";
 import DefaultAgentSettings from "../features/agents/DefaultAgentSettings.tsx";
 import {
   fetch_users,
@@ -45,6 +46,7 @@ import {
   type ZaiModelAction,
   type ClientEnv,
   type ModelInfo,
+  set_query_param,
   fetch_local_settings,
   fetch_providers,
   type ProviderInfo,
@@ -64,6 +66,7 @@ import {
 type Tab =
   | "client"
   | "agent"
+  | "dot"
   | "providers"
   | "alerts"
   | "timezone"
@@ -79,6 +82,7 @@ const ZAI_MODELS = ["glm-4.6", "glm-4.6v", "glm-4.5", "glm-4.5-air", "glm-4.5-fl
 const TABS: { id: Tab; label: string }[] = [
   { id: "client", label: "client env" },
   { id: "agent", label: "default agent" },
+  { id: "dot", label: "dot" },
   { id: "providers", label: "ai providers" },
   { id: "connections", label: "MCP" },
   { id: "search", label: "web search" },
@@ -100,6 +104,18 @@ function initial_tab(): Tab {
 
 export default function Settings() {
   const [tab, setTab] = useState<Tab>(initial_tab);
+  const tabs = useRef<HTMLDivElement>(null);
+
+  // a reload or a shared link comes back to the same tab
+  function pick(next: Tab) {
+    setTab(next);
+    set_query_param(SETTINGS_TAB_PARAM, next);
+  }
+
+  // on a phone the tabs are one scrolling line: keep the open one in view
+  useEffect(() => {
+    tabs.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [tab]);
 
   return (
     <main className="chat settings-page">
@@ -107,13 +123,13 @@ export default function Settings() {
         <h1>settings</h1>
       </header>
       <section className="log">
-        <div className="settings-tabs" role="tablist">
+        <div className="settings-tabs" role="tablist" aria-label="settings" ref={tabs}>
           {TABS.map((t) => (
             <button
               key={t.id}
               role="tab"
               aria-selected={tab === t.id}
-              onClick={() => setTab(t.id)}
+              onClick={() => pick(t.id)}
             >
               {t.label}
             </button>
@@ -121,6 +137,7 @@ export default function Settings() {
         </div>
         {tab === "client" && <ClientEnvTab />}
         {tab === "agent" && <DefaultAgentSettings />}
+        {tab === "dot" && <DotSettings />}
         {tab === "providers" && <ProvidersTab />}
         {tab === "alerts" && <AlertsTab />}
         {tab === "voice" && <VoiceSettings />}

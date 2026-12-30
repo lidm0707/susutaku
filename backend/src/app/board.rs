@@ -61,6 +61,9 @@ impl BoardService {
     }
 }
 
+/// What CARD_RUN answers in the dot's chat.
+const HANDED_OFF: &str = "is running in the background. Its result comes to this chat as a new message when it ends: do not wait for it, run it again or guess the result. Tell the user it started.";
+const DOT_LIMIT: &str = "not started: the dot's daily limit of card runs is used up (Settings → dot). Tell the user. Limit: ";
 const FORBIDDEN: &str = "forbidden: editor role required";
 const CRON_HINT: &str = " (5-field cron, UTC, e.g. 0 */5 * * * for every 5 hours)";
 const NO_CARDS_MATCH: &str = "no cards match ";
@@ -198,8 +201,20 @@ fn find_score(card: &task_rs::CardRow, tokens: &[String]) -> u32 {
 impl BoardOps for BoardService {
     async fn exec(&self, req: BoardRequest) -> BoardResult {
         let role = self.editor(&req.token).await?;
-        let thread = req.thread_id;
-        match req.op {
+        self.exec_as(role, req.op, req.thread_id).await
+    }
+
+    /// Compact task snapshot: identity, state, description and the recent
+    /// comment thread. Read-only — any role may read, so no editor check.
+    async fn card_context(&self, card_id: i64) -> Option<String> {
+        self.snapshot(card_id).await
+    }
+}
+
+impl BoardService {
+    /// One operation for a caller whose role is already known.
+    pub(super) async fn exec_as(&self, role: Role, op: BoardOp, thread: Option<i64>) -> BoardResult {
+        match op {
             BoardOp::CreateCard {
                 project_id,
                 title,
@@ -292,6 +307,10 @@ impl BoardOps for BoardService {
             }
             BoardOp::RunCard { card_id } => {
                 self.link_thread(card_id, thread).await;
+                let dot = crate::infra::settings::dot::get();
+                if dot.owns(thread) {
+                    return self.hand_off(card_id, dot.max_per_day).await;
+                }
                 // detached: the chat turn that asked may end before the run
                 let record = super::card_run::run_card_detached(
                     self.store.clone(),
@@ -314,10 +333,10 @@ impl BoardOps for BoardService {
                 Ok(run_summary(card_id, &record))
             }
             BoardOp::Summary | BoardOp::FindCards { .. } => {
-                if let BoardOp::Summary = req.op {
+                if let BoardOp::Summary = op {
                     return self.summary().await;
                 }
-                let BoardOp::FindCards { query } = &req.op else {
+                let BoardOp::FindCards { query } = &op else {
                     unreachable!("matched above")
                 };
                 let tokens: Vec<String> = query
@@ -349,9 +368,7 @@ impl BoardOps for BoardService {
         }
     }
 
-    /// Compact task snapshot: identity, state, description and the recent
-    /// comment thread. Read-only — any role may read, so no editor check.
-    async fn card_context(&self, card_id: i64) -> Option<String> {
+    async fn snapshot(&self, card_id: i64) -> Option<String> {
         const SNAPSHOT_HEADER: &str = "TASK CONTEXT";
         let card = self.app.cards.get(card_id).await.ok()??;
         let status = task_rs::TaskStatus::parse(&card.column_id);
@@ -393,6 +410,38 @@ impl BoardService {
         if let Err(e) = self.store.link_card_thread(card_id, thread_id).await {
             tracing::warn!(card_id, thread_id, error = %e, "card thread link not stored");
         }
+    }
+
+    /// A run asked for in the dot's chat: started, not waited for. Its end
+    /// reaches that chat by itself (`app::dot`).
+    async fn hand_off(&self, card_id: i64, max: u32) -> BoardResult {
+        let claim = super::card_run::RunClaim::take(card_id)
+            .ok_or_else(|| task_rs::StoreError::RunInProgress.to_string())?;
+        if !self.store.dot_take_run(card_id, max).await.map_err(|e| e.to_string())? {
+            return Err(format!("{DOT_LIMIT}{max}"));
+        }
+        let run = super::card_run::run_claimed_detached(
+            self.store.clone(),
+            self.engine.clone(),
+            self.engines.clone(),
+            claim,
+            task_rs::TRIGGER_DOT,
+            self.wt.clone(),
+            super::card_run::RunInput {
+                context: None,
+                message: None,
+            },
+        );
+        tokio::spawn(async move {
+            if let Err(e) = run.await {
+                tracing::warn!(card_id, error = %e, "dot run failed");
+            }
+        });
+        let note = format!("the dot started task {card_id}");
+        if let Err(e) = self.store.record_activity("run", &note).await {
+            tracing::warn!(error = %e, "activity log write failed");
+        }
+        Ok(format!("card {card_id} {HANDED_OFF}"))
     }
 
     async fn routine(&self, routine_id: i64) -> Result<task_rs::RoutineRow, String> {

@@ -46,7 +46,7 @@ test.describe("walkthrough", () => {
     await expect(page.locator('[role="dialog"]')).toBeHidden();
 
     // 5. machines modal (dock button opens a Modal, not a popover)
-    await page.click('button[title="runtime"]');
+    await page.click('button[aria-label="runtime"]');
     const machines = page.locator('[role="dialog"]').filter({
       has: page.locator("h2", { hasText: "runtime" }),
     });
@@ -65,7 +65,7 @@ test.describe("walkthrough", () => {
     await page.mouse.click(30, 80);
 
     // 7. activity modal
-    await page.click('button[title="activity"]');
+    await page.click('button[aria-label="activity"]');
     const act = page.locator('[role="dialog"]').filter({
       has: page.locator("h2", { hasText: "activity" }),
     });

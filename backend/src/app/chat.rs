@@ -7,7 +7,7 @@ use crate::app::routine_run::{CALLED_HEAD, FINAL_NOW, call_line};
 use crate::app::work_loop::NOTE_ONE_CALL;
 use crate::domain::valueobject::{MemName, MemScope};
 use crate::domain::{
-    ArtifactKind, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, GenStats,
+    ArtifactKind, BareBoard, BoardOp, BoardRequest, ChatCmd, ChatOutcome, GenReply, GenStats,
     INTERRUPTED_NOTE, PermissionGate, Prompt, ResourceService, SearchMode, SearchResult,
     SkillService, TOOL_DENIED, TOOL_RESULT_HEADER, TOOL_ROUNDS_MAX, TOOL_SUMMARY_MAX, ToolCall,
     ToolEvent, ToolKind, ToolSet, ToolUse,
@@ -52,12 +52,14 @@ pub const TOOL_REPEATED: &str = "that exact call already ran in this turn and su
 /// Closes every prompt once a tool was called: the request stands above the
 /// results, so say what is left to do.
 const CHAT_NEXT_STEP: &str = "\n\nThe results above are real; a call that succeeded is done, do not send it again. If a step of the user's request has no result yet, do it now with one tool call. Otherwise answer from the results above; never write a tool result yourself.";
+/// Fed back when a board command without its `TOOL:` marker cannot be run.
+const NOTE_BARE_BOARD: &str = "nothing was run: a board command only runs as one line that starts with `TOOL: `, e.g. `TOOL: CARD_CREATE <numeric project_id> <short title> | <description>`. To run it, send exactly that line and nothing after it. If you were only explaining the command, answer again without it.";
 /// Added to `FINAL_NOW` for the answer forced by the tool limit.
 const FINAL_HONEST: &str =
     " Say plainly which steps were not done; never make up the result of a call that did not run.";
 /// Fed back when a reply holds a results block the model wrote itself.
 const NOTE_MADE_UP: &str = "your reply had a `Tool results:` block, but only the server writes those: nothing in that reply was run. Send the real tool call now, or answer without results you did not get.";
-/// Times a turn is sent back for that; after it the answer is only marked.
+/// Times a turn is sent back for that or for `NOTE_BARE_BOARD`; after it the answer is only marked.
 const MADE_UP_MAX: usize = 1;
 /// Closes an answer that may claim more than was run.
 const REALLY_RAN: &str = "\n\n_Really run in this turn: ";
@@ -291,6 +293,8 @@ pub struct ChatUseCase {
     engines: Option<Arc<dyn ModelEngines>>,
     /// Markdown memory notes (MEMORY tool + prompt); `None` disables both.
     mem_notes: Option<Arc<dyn MemNoteStore>>,
+    /// Nobody is typing: see [`Self::unattended`].
+    unattended: bool,
 }
 
 impl ChatUseCase {
@@ -321,7 +325,15 @@ impl ChatUseCase {
             approvals: None,
             engines: None,
             mem_notes: None,
+            unattended: false,
         }
+    }
+
+    /// Turns nobody is typing in (the dot's own): the gate treats every call
+    /// as unattended.
+    pub fn unattended(mut self) -> Self {
+        self.unattended = true;
+        self
     }
 
     /// Enable per-agent model routing (Z.ai cloud engines).
@@ -500,7 +512,12 @@ impl ChatUseCase {
         if reply.text.contains(INTERRUPTED_NOTE) {
             return None;
         }
-        let found = ToolCall::find(&reply.text)?;
+        let Some(found) = ToolCall::find(&reply.text) else {
+            return match ToolCall::bare_board(&reply.text)? {
+                BareBoard::Call { call, more } => Some((call, more)),
+                BareBoard::Unreadable => None,
+            };
+        };
         let more = ToolCall::parse(found.rest).is_some_and(|next| next != found.call);
         Some((found.call, more))
     }
@@ -511,12 +528,16 @@ impl ChatUseCase {
         allow_tools && rounds < TOOL_ROUNDS_MAX && ToolCall::offers(&reply.text)
     }
 
-    /// A finished reply with a results block of its own and no call.
-    fn made_up(&self, reply: &GenReply, allow_tools: bool, rounds: usize) -> bool {
-        allow_tools
-            && rounds < TOOL_ROUNDS_MAX
-            && !reply.text.contains(INTERRUPTED_NOTE)
-            && makes_up_results(&reply.text)
+    /// Why a finished reply without a call is sent back: a board command that
+    /// cannot run as written, or a results block of its own.
+    fn sent_back(&self, reply: &GenReply, allow_tools: bool, rounds: usize) -> Option<&'static str> {
+        if !allow_tools || rounds >= TOOL_ROUNDS_MAX || reply.text.contains(INTERRUPTED_NOTE) {
+            return None;
+        }
+        match ToolCall::bare_board(&reply.text) {
+            Some(_) => Some(NOTE_BARE_BOARD),
+            None => makes_up_results(&reply.text).then_some(NOTE_MADE_UP),
+        }
     }
 
     /// Deterministic work-request fallback (user option 2): the chat's agent
@@ -539,7 +560,8 @@ impl ChatUseCase {
             .filter(|n| !n.is_empty())?;
         let token = cmd.board_token.clone()?;
         let project_id = cmd.project_id.filter(|id| *id > 0)?;
-        if !allow_tools || rounds > 0 || ToolCall::offers(&reply.text) {
+        // nobody asked for work in a turn that started by itself
+        if self.unattended || !allow_tools || rounds > 0 || ToolCall::offers(&reply.text) {
             return None;
         }
         // an interrupted partial is not a finished answer: keep it as-is
@@ -1136,19 +1158,20 @@ impl ChatUseCase {
         loop {
             let (call, more) = match self.next_call(&reply, allow_tools, rounds) {
                 Some(call) => call,
-                None if self.malformed_tool(&reply, allow_tools, rounds)
-                    || (made_up < MADE_UP_MAX
-                        && self.made_up(&reply, allow_tools, rounds)) =>
-                {
+                None => {
+                    let note = if self.malformed_tool(&reply, allow_tools, rounds) {
+                        TOOL_MALFORMED
+                    } else if made_up < MADE_UP_MAX
+                        && let Some(note) = self.sent_back(&reply, allow_tools, rounds)
+                    {
+                        made_up += 1;
+                        note
+                    } else {
+                        break;
+                    };
                     rounds += 1;
                     log.push_str(TOOL_RESULT_HEADER);
-                    log.push_str(match ToolCall::offers(&reply.text) {
-                        true => TOOL_MALFORMED,
-                        false => {
-                            made_up += 1;
-                            NOTE_MADE_UP
-                        }
-                    });
+                    log.push_str(note);
                     prompt = Prompt::build(
                         &format!("{}{log}{CHAT_NEXT_STEP}", cmd.message),
                         &context,
@@ -1173,7 +1196,6 @@ impl ChatUseCase {
                     };
                     continue;
                 }
-                None => break,
             };
             rounds += 1;
             log.push_str(CALLED_HEAD);
@@ -1187,7 +1209,7 @@ impl ChatUseCase {
                     ToolCall::Coding { .. } | ToolCall::Memory { .. } => written.contains(&call),
                     _ => false,
                 };
-            let mut verdict = PermissionGate::check(&policy, &call, false);
+            let mut verdict = PermissionGate::check(&policy, &call, self.unattended);
             if !repeated
                 && verdict.decision == Decision::Ask
                 && let Some(approvals) = self.approvals.as_ref()
@@ -1414,7 +1436,7 @@ impl ChatUseCase {
         // the turn set up a routine instead (recurring work runs when due).
         if let (Some(card_id), true, false, false) =
             (created_card, card_assigned, card_ran, routine_made)
-            && PermissionGate::allows(&policy, &ToolCall::CardRun { card_id }, false)
+            && PermissionGate::allows(&policy, &ToolCall::CardRun { card_id }, self.unattended)
         {
             let run = self
                 .board_blocking(&cmd, cmd.board_token.clone(), BoardOp::RunCard { card_id })
@@ -1426,8 +1448,12 @@ impl ChatUseCase {
 
         // Tool budget exhausted while the model still wants a tool: force a
         // final answer on the gathered context, without the tool offer.
-        if allow_tools && rounds > 0 && ToolCall::offers(&reply.text) {
-            let pending = ToolCall::parse(&reply.text);
+        let bare = match ToolCall::bare_board(&reply.text) {
+            Some(BareBoard::Call { call, .. }) => Some(call),
+            _ => None,
+        };
+        if allow_tools && rounds > 0 && (bare.is_some() || ToolCall::offers(&reply.text)) {
+            let pending = bare.or_else(|| ToolCall::parse(&reply.text));
             reply = match self
                 .infer(
                     &engine,

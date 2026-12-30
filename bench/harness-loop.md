@@ -72,3 +72,7 @@ then a made-up hash "from the real output". Causes:
   is told, and a line under the answer lists what ran and what did not.
 - **A `Tool results:` block written by the model** passed as an answer. It is
   sent back once; if it stays, the same line is put under it.
+- **A board command without its `TOOL:` marker** ended the turn as plain text.
+  Seen with glm-5.4: "creating it now", then a bare `CARD_CREATE 1 …`, turn
+  after turn, and no card. It is now run when the reply ends with it; one that
+  cannot run as written is sent back once.

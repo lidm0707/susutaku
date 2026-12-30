@@ -2,6 +2,7 @@
 
 pub mod autopilot;
 pub mod default_agent;
+pub mod dot;
 pub mod github;
 pub mod env_vars;
 pub mod local;

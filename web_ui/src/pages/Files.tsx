@@ -195,10 +195,10 @@ export default function Files() {
           {cut_path(root)}
         </span>
         <nav className="nav files-actions" aria-label="file actions">
-          <Button className="btn-primary" onClick={() => set_prompt({ kind: "file" })} disabled={busy}>
+          <Button onClick={() => set_prompt({ kind: "file" })} disabled={busy}>
             <FilePlus size={14} /> new file
           </Button>
-          <Button className="btn-primary" onClick={() => set_prompt({ kind: "folder" })} disabled={busy}>
+          <Button onClick={() => set_prompt({ kind: "folder" })} disabled={busy}>
             <FolderPlus size={14} /> new folder
           </Button>
           <label className="btn btn-primary">

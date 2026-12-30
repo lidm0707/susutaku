@@ -89,44 +89,46 @@ function why(card: NextCard): string {
 function Agents({ rows }: { rows: AgentExperience[] }) {
   if (rows.length === 0) return <p className="empty">no card runs in these days</p>;
   return (
-    <table className="attachments-table experience-table">
-      <thead>
-        <tr>
-          <th scope="col">agent</th>
-          <th scope="col">model</th>
-          <th scope="col" title="finished ok / failed by itself / waiting for approval / other (model down, setup, cancelled)">
-            ok · failed · parked · other
-          </th>
-          <th scope="col" title="ok out of ok + failed">success</th>
-          <th scope="col" title="chance that the next run succeeds; newer runs count more">expected</th>
-          <th scope="col" title="model turns per run">rounds</th>
-          <th scope="col">time</th>
-          <th scope="col" title="approvals the agent asked for, on any model">asked</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r, i) => (
-          <tr key={`${r.agent} ${r.model}`}>
-            <td>{r.agent}</td>
-            <td>{r.model || <span className="empty">—</span>}</td>
-            <td>
-              {r.ok} · {r.failed} · {r.parked} · {r.other + r.cancelled}
-            </td>
-            <td>{success(r)}</td>
-            <td title={`from about ${r.evidence.toFixed(1)} runs`}>
-              {r.evidence < 1 ? <span className="empty">—</span> : percent(r.expected)}
-            </td>
-            <td>{r.avg_rounds == null ? "—" : r.avg_rounds.toFixed(1)}</td>
-            <td>{duration(r.avg_secs)}</td>
-            <td>
-              {/* approvals are counted per agent: shown on its first row only */}
-              {rows[i - 1]?.agent === r.agent ? "" : r.asked}
-              {rows[i - 1]?.agent !== r.agent && r.denied > 0 && ` (${r.denied} denied)`}
-            </td>
+    <div className="table-scroll">
+      <table className="attachments-table experience-table">
+        <thead>
+          <tr>
+            <th scope="col">agent</th>
+            <th scope="col">model</th>
+            <th scope="col" title="finished ok / failed by itself / waiting for approval / other (model down, setup, cancelled)">
+              ok · failed · parked · other
+            </th>
+            <th scope="col" title="ok out of ok + failed">success</th>
+            <th scope="col" title="chance that the next run succeeds; newer runs count more">expected</th>
+            <th scope="col" title="model turns per run">rounds</th>
+            <th scope="col">time</th>
+            <th scope="col" title="approvals the agent asked for, on any model">asked</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={`${r.agent} ${r.model}`}>
+              <td>{r.agent}</td>
+              <td>{r.model || <span className="empty">—</span>}</td>
+              <td>
+                {r.ok} · {r.failed} · {r.parked} · {r.other + r.cancelled}
+              </td>
+              <td>{success(r)}</td>
+              <td title={`from about ${r.evidence.toFixed(1)} runs`}>
+                {r.evidence < 1 ? <span className="empty">—</span> : percent(r.expected)}
+              </td>
+              <td>{r.avg_rounds == null ? "—" : r.avg_rounds.toFixed(1)}</td>
+              <td>{duration(r.avg_secs)}</td>
+              <td>
+                {/* approvals are counted per agent: shown on its first row only */}
+                {rows[i - 1]?.agent === r.agent ? "" : r.asked}
+                {rows[i - 1]?.agent !== r.agent && r.denied > 0 && ` (${r.denied} denied)`}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 

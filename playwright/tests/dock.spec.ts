@@ -16,7 +16,7 @@ function dialogWithTitle(page: Page, title: string) {
 test.describe("dock modals", () => {
   test("runtime modal shows the machine register", async ({ page, login }) => {
     await page.goto("/task");
-    await page.click('button[title="runtime"]');
+    await page.click('button[aria-label="runtime"]');
     const modal = dialogWithTitle(page, "runtime");
     await expect(modal).toBeVisible();
 
@@ -40,7 +40,7 @@ test.describe("dock modals", () => {
     const name = `e2e-dock-ws-${Date.now()}`;
 
     // Scope menu → "+ new workspace" opens the PromptModal.
-    const scope = page.locator('button[title="workspace & project"]');
+    const scope = page.locator('button[aria-label="workspace & project"]');
     await scope.click();
     const menu = page.locator('[role="menu"][aria-label="workspace and project"]');
     await expect(menu).toBeVisible();
@@ -54,7 +54,7 @@ test.describe("dock modals", () => {
     await expect(menu).toBeHidden();
 
     // Activity modal fetches on open; newest-first feed carries the event.
-    await page.click('button[title="activity"]');
+    await page.click('button[aria-label="activity"]');
     const activity = dialogWithTitle(page, "activity");
     await expect(activity).toBeVisible();
     await expect(

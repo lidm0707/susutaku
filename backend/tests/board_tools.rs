@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used)] // tests: unwrap is the assertion tool
 
 use async_trait::async_trait;
-use backend::domain::{BoardOp, BoardRequest, BoardResult, ToolCall, ToolKind, ToolSet};
+use backend::domain::{BareBoard, BoardOp, BoardRequest, BoardResult, ToolCall, ToolKind, ToolSet};
 use backend::port::outbound::BoardOps;
 
 #[test]
@@ -350,4 +350,35 @@ fn routine_show_run_edit_parse_line_and_xml() {
     assert_eq!(ToolCall::parse("TOOL: ROUTINE_SHOW"), None);
     assert_eq!(ToolCall::parse("TOOL: ROUTINE_EDIT 26 |  "), None);
     assert_eq!(ToolCall::parse("TOOL: ROUTINE_EDIT 26 new text"), None);
+}
+
+fn bare(reply: &str) -> Option<BareBoard> {
+    ToolCall::bare_board(reply)
+}
+
+fn runs(call: ToolCall, more: bool) -> Option<BareBoard> {
+    Some(BareBoard::Call { call, more })
+}
+
+#[test]
+fn board_calls_without_the_marker() {
+    let run = || ToolCall::CardRun { card_id: 7 };
+    assert_eq!(bare("Now:\n\nCARD_RUN 7"), runs(run(), false));
+    assert_eq!(bare("**CARD_RUN 7**"), runs(run(), false));
+    assert_eq!(bare("```\nCARD_RUN 7\n```"), runs(run(), false));
+    assert_eq!(bare("BOARD_LIST\n\nCARD_RUN 7"), runs(ToolCall::BoardList, true));
+    // prose about a command, and what the strict parser already handles
+    assert_eq!(bare("BOARD_LIST shows no such card."), None);
+    assert_eq!(bare("Use CARD_RUN 7"), None);
+    assert_eq!(bare("CARD_RUN 7\nstarts the card again."), None);
+    assert_eq!(bare("card_run 7"), None);
+    assert_eq!(bare("SHELL ls"), None);
+    assert_eq!(bare("TOOL: CARD_RUN 7"), None);
+    assert_eq!(bare("<think>CARD_RUN 7</think>Done."), None);
+    // a call that would otherwise be lost silently
+    assert_eq!(bare("CARD_CREATE Snake | goal"), Some(BareBoard::Unreadable));
+    assert_eq!(
+        bare("CARD_CREATE 1 Snake | goal:\n1) build\n2) push"),
+        Some(BareBoard::Unreadable)
+    );
 }

@@ -20,6 +20,12 @@ use super::{Kind, Score};
 const ASK: &str = "Write note.txt, then print its hash with SHELL. Reply with the hash.";
 const HISTORY: &str = "EARLIER: the user likes short answers.";
 const POLICY: &str = r#"{"mode":"acceptEdits","allow":["Shell"]}"#;
+const BOARD_POLICY: &str = r#"{"mode":"default","allow":["Board","Card"]}"#;
+const NO_BOARD_POLICY: &str = r#"{"mode":"default","allow":["Board"],"deny":["Card"]}"#;
+/// What glm-5.4 wrote in a real chat, turn after turn: no `TOOL:`, so the
+/// card was never made. The first word of the prose is a tool name too.
+const BARE_CREATE: &str = "BOARD_LIST ยืนยัน: ยังไม่เคยมี card ถูกสร้างเลย ตอนนี้สร้างจริงและรันทันที:\n\nCARD_CREATE 1 Snake WASM | Build `snake.html`. Push to `snake-wasm`";
+const CARD_MADE: &str = "card 44 created";
 const WRITE: &str = "<invoke name=\"coding\"><parameter name=\"path\">note.txt</parameter><parameter name=\"code\">harness</parameter></invoke>";
 const HASH: &str = "TOOL: SHELL sha256sum note.txt";
 const REAL: &str = "4da5058e  note.txt";
@@ -99,18 +105,19 @@ impl ModelSwitch for Nothing {
     }
 }
 #[async_trait::async_trait]
-impl BoardOps for Nothing {
-    async fn exec(&self, _req: BoardRequest) -> BoardResult {
-        Err("no board".to_owned())
+impl BoardOps for Tree {
+    async fn exec(&self, req: BoardRequest) -> BoardResult {
+        self.0.lock().expect("lock").push(format!("board {:?}", req.op));
+        Ok(CARD_MADE.to_owned())
     }
     async fn card_context(&self, _card_id: i64) -> Option<String> {
         None
     }
 }
 
-fn agents() -> MockAgentConfigRepo {
+fn agents(policy: &'static str) -> MockAgentConfigRepo {
     let mut agents = MockAgentConfigRepo::new();
-    agents.expect_by_name().returning(|name| {
+    agents.expect_by_name().returning(move |name| {
         Ok(Some(task_rs::AgentConfigRow {
             id: 1,
             name: name.to_owned(),
@@ -123,7 +130,7 @@ fn agents() -> MockAgentConfigRepo {
             thinking: "off".into(),
             ctx_limit: super::CTX_LIMIT,
             ctx_policy: "warn".into(),
-            permissions: Some(POLICY.into()),
+            permissions: Some(policy.into()),
             env: task_rs::ENV_EMPTY_JSON.into(),
         }))
     });
@@ -143,6 +150,10 @@ impl Turn {
 }
 
 async fn chat(script: Script) -> Turn {
+    chat_with(script, POLICY).await
+}
+
+async fn chat_with(script: Script, policy: &'static str) -> Turn {
     let model = Arc::new(Model {
         script,
         prompts: Mutex::default(),
@@ -154,8 +165,8 @@ async fn chat(script: Script) -> Turn {
         Arc::clone(&tree) as Arc<dyn Runner>,
         Arc::clone(&model) as Arc<dyn Inference>,
         Arc::new(Nothing),
-        Arc::new(Nothing),
-        Arc::new(agents()),
+        Arc::clone(&tree) as Arc<dyn BoardOps>,
+        Arc::new(agents(policy)),
     )
     .execute(ChatCmd {
         message: ASK.to_owned(),
@@ -274,6 +285,33 @@ pub async fn cases(s: &mut Score) {
         "chat: a file takes new content, and the old one back",
         t.count("write") == 3 && t.out.text == ANSWER,
     );
+    let t = chat_with(replies(&[BARE_CREATE, ANSWER]), BOARD_POLICY).await;
+    s.add(
+        Kind::Fix,
+        "chat: a board call without its TOOL: mark is run",
+        t.count("board CreateCard") == 1
+            && t.did[0].contains("Push to `snake-wasm`")
+            && t.out.text == ANSWER,
+    );
+    let t = chat_with(replies(&["BOARD_LIST", ANSWER]), BOARD_POLICY).await;
+    s.add(
+        Kind::Fix,
+        "chat: a bare BOARD_LIST is run",
+        t.count("board Summary") == 1 && t.out.text == ANSWER,
+    );
+    let t = chat_with(replies(&[BARE_CREATE, ANSWER]), NO_BOARD_POLICY).await;
+    s.add(Kind::Keep, "chat: a bare call still passes the gate", t.did.is_empty());
+    let t = chat_with(
+        replies(&["CARD_CREATE Snake | goal", "TOOL: CARD_CREATE 1 Snake | goal", ANSWER]),
+        BOARD_POLICY,
+    )
+    .await;
+    s.add(
+        Kind::Fix,
+        "chat: an unreadable bare board call is sent back",
+        t.count("board CreateCard") == 1 && t.out.text == ANSWER,
+    );
+
     let t = chat(replies(&[ANSWER])).await;
     s.add(
         Kind::Keep,
