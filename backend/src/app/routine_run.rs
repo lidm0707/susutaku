@@ -1265,12 +1265,13 @@ async fn save_note(
 }
 
 async fn infer(engine: &Arc<dyn Inference>, prompt: String) -> Result<Reply, String> {
+    let limit = engine.reply_limit(INFER_MAX_TOKENS);
     let rx = engine
         .submit(prompt, INFER_MAX_TOKENS, false)
         .map_err(|e| format!("{NOTE_INFER_ERR}{e}"))?;
     match rx.await {
         Ok(Ok(reply)) => Ok(Reply {
-            cut: reply.stats.decode_tokens + CUT_MARGIN_TOKENS >= INFER_MAX_TOKENS,
+            cut: reply.stats.decode_tokens + CUT_MARGIN_TOKENS >= limit,
             text: reply.text,
         }),
         Err(_) | Ok(Err(_)) => Err(NOTE_INFER_DROPPED.to_owned()),

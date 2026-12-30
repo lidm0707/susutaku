@@ -38,6 +38,12 @@ fn usage_stats(usage: Option<zai_api::parse::Usage>) -> GenStats {
     }
 }
 
+/// Shortest limit a z.ai turn gets. Callers ask for the size of the answer;
+/// these models also spend tokens on thinking and write whole files in one
+/// turn, so the asked size alone would cut good replies. It still has to be
+/// finite: card 53 lost 9 minutes to one reply repeating the same line.
+pub const REPLY_TOKENS_MIN: usize = 16_384;
+
 /// Capacity of the per-request broadcast of [`StreamEvent`]s; a slow SSE
 /// client lags instead of blocking generation.
 pub const STREAM_EVENT_CAPACITY: usize = 256;
@@ -95,7 +101,7 @@ impl ZaiEngine {
         self.cancel.as_ref().is_some_and(|c| c.is_cancelled())
     }
 
-    fn complete_text(&self, message: Message, model: String) -> Result<GenReply, String> {
+    fn complete_text(&self, message: Message, model: String, limit: usize) -> Result<GenReply, String> {
         if self.cancelled() {
             return Err(CANCELLED.to_string());
         }
@@ -103,7 +109,7 @@ impl ZaiEngine {
         // whole text is generated, which trips the client read timeout on
         // long agent turns. Without an event channel deltas are just dropped.
         let client = self.client()?;
-        let req = ChatRequest::new(String::new(), vec![message]);
+        let req = ChatRequest::new(String::new(), vec![message]).with_max_tokens(limit);
         let events = self.events.clone();
         if let Some(ev) = &events {
             let _ = ev.send(StreamEvent::Turn);
@@ -141,7 +147,10 @@ impl ZaiEngine {
                         }
                     }
                 }
-                if text.is_empty() {
+                let stats = usage_stats(stream.usage());
+                // no text but tokens spent: the whole turn went to thinking,
+                // asking again one-shot would only spend them twice
+                if text.is_empty() && stats.decode_tokens == 0 {
                     // stream produced nothing (older gateway, proxy stripping
                     // SSE) — fall back to the one-shot completion
                     let reply = ChatProvider::complete(&client, &req).map_err(|e| e.to_string())?;
@@ -151,11 +160,7 @@ impl ZaiEngine {
                         stats: GenStats::default(),
                     });
                 }
-                Ok(GenReply {
-                    model,
-                    text,
-                    stats: usage_stats(stream.usage()),
-                })
+                Ok(GenReply { model, text, stats })
             }
             Err(_) => {
                 // streaming not accepted by the endpoint — one-shot fallback
@@ -175,17 +180,22 @@ impl Inference for ZaiEngine {
         self.submit_with_image(prompt, None, max_tokens, think)
     }
 
+    fn reply_limit(&self, asked: usize) -> usize {
+        asked.max(REPLY_TOKENS_MIN)
+    }
+
     fn submit_with_image(
         &self,
         prompt: String,
         image: Option<String>,
-        _max_tokens: usize,
+        max_tokens: usize,
         _think: bool,
     ) -> Result<ReplyRx, String> {
         if self.cancelled() {
             return Err(CANCELLED.to_string());
         }
         let model = self.name();
+        let limit = self.reply_limit(max_tokens);
         let message = match image {
             Some(url) => Message::user_with_image(prompt, url),
             None => Message::user(prompt),
@@ -193,7 +203,7 @@ impl Inference for ZaiEngine {
         let (tx, rx) = tokio::sync::oneshot::channel();
         let engine = self.clone();
         tokio::task::spawn_blocking(move || {
-            let reply = engine.complete_text(message, model);
+            let reply = engine.complete_text(message, model, limit);
             let _ = tx.send(reply);
         });
         Ok(rx)

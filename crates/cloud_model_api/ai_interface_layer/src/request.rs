@@ -10,6 +10,8 @@ pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<Message>,
     pub temperature: f64,
+    /// Longest reply the provider may generate; `None` = the provider's own.
+    pub max_tokens: Option<usize>,
 }
 
 impl ChatRequest {
@@ -18,6 +20,7 @@ impl ChatRequest {
             model: model.into(),
             messages,
             temperature: DEFAULT_TEMPERATURE,
+            max_tokens: None,
         }
     }
 
@@ -28,6 +31,11 @@ impl ChatRequest {
 
     pub fn with_temperature(mut self, temperature: f64) -> Self {
         self.temperature = temperature;
+        self
+    }
+
+    pub fn with_max_tokens(mut self, max_tokens: usize) -> Self {
+        self.max_tokens = Some(max_tokens);
         self
     }
 }

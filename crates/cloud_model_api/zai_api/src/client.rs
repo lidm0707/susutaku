@@ -20,6 +20,7 @@ pub const JSON_CONTENT_TYPE: &str = "application/json";
 pub const CHOICES_FIELD: &str = "choices";
 pub const MESSAGE_FIELD: &str = "message";
 pub const CONTENT_FIELD: &str = "content";
+pub const MAX_TOKENS_FIELD: &str = "max_tokens";
 pub const STREAM_FIELD: &str = "stream";
 pub const STREAM_OPTIONS_FIELD: &str = "stream_options";
 pub const INCLUDE_USAGE_FIELD: &str = "include_usage";
@@ -268,6 +269,9 @@ impl ZaiClient {
             "temperature": request.temperature,
             STREAM_FIELD: stream,
         });
+        if let Some(max) = request.max_tokens {
+            body[MAX_TOKENS_FIELD] = json!(max);
+        }
         if stream {
             body[STREAM_OPTIONS_FIELD] = json!({ INCLUDE_USAGE_FIELD: true });
         }

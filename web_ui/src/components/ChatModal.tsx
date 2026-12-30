@@ -838,6 +838,7 @@ export default function ChatModal({
   function close_thread(id: number) {
     const gone = threads.find((t) => t.id === id);
     if (gone?.server_id !== null && gone?.server_id !== undefined) {
+      if (!window.confirm(`delete the chat "${gone.title}"? its messages and files go too, this cannot be undone`)) return;
       delete_chat_thread(gone.server_id).catch(() => {});
     }
     setThreads((ts) => {
@@ -1687,8 +1688,8 @@ export default function ChatModal({
                 type="button"
                 className="chat-thread-close"
                 onClick={() => close_thread(t.id)}
-                title="close thread"
-                aria-label={`close ${t.title}`}
+                title="delete chat"
+                aria-label={`delete ${t.title}`}
               >
                 <X size={12} />
               </button>

@@ -1189,12 +1189,13 @@ pub(crate) async fn submit(
         .and_then(|e| e.engine_for(model))
         .filter(|_| !model.is_empty());
     let target = routed.as_ref().unwrap_or(engine);
+    let limit = target.reply_limit(max_tokens);
     let rx = target
         .submit(prompt, max_tokens, false)
         .map_err(|e| e.to_string())?;
     match tokio::time::timeout(std::time::Duration::from_secs(INFER_TURN_TIMEOUT_SECS), rx).await {
         Ok(Ok(Ok(reply))) => Ok(ModelReply {
-            cut: reply.stats.decode_tokens.abs_diff(max_tokens) <= CUT_MARGIN_TOKENS,
+            cut: reply.stats.decode_tokens.abs_diff(limit) <= CUT_MARGIN_TOKENS,
             text: reply.text,
         }),
         // Surface the engine's own error — collapsing it into the generic

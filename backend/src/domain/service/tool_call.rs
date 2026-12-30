@@ -619,6 +619,8 @@ impl ToolCall {
             return None;
         }
         let (path, body) = after.split_once('\n')?;
+        // models often leave an empty line between the path and the block
+        let body = body.trim_start();
         let path = path.trim().trim_matches(['`', '*']).to_string();
         let code_at = body.find('\n').filter(|_| body.starts_with(CODE_FENCE))? + 1;
         if path.is_empty() || path.contains(char::is_whitespace) {

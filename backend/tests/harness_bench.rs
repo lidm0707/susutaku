@@ -284,6 +284,8 @@ async fn parsing(s: &mut Score) {
     s.add(Kind::Fix, "a file as JSON on the tool line", r.files() == [("a.rs", "fn a() {}\nfn b() {}")]);
     let r = one("TOOL: coding a.rs\n```rust\nfn a() {}\nfn b() {}\n```\nNext I compile it.").await;
     s.add(Kind::Fix, "a file as a code block under the tool line", r.files() == [("a.rs", "fn a() {}\nfn b() {}")]);
+    let r = one("TOOL: CODING Cargo.toml\n\n```toml\n[dependencies]\nx = { version = \"1\" }\n```").await;
+    s.add(Kind::Fix, "an empty line before the code block", r.files() == [("Cargo.toml", "[dependencies]\nx = { version = \"1\" }")]);
     let r = one("TOOL: write_file doc.md\n```markdown\n# A\n```sh\nls\n```\nend\n```").await;
     s.add(Kind::Fix, "a Markdown file keeps its own code blocks", r.files() == [("doc.md", "# A\n```sh\nls\n```\nend")]);
     let r = one("TOOL: SHELL {\"command\": \"ls -la\"}").await;
