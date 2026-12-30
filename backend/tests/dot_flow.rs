@@ -165,3 +165,10 @@ fn what_a_run_end_means() {
         assert_eq!(CardOutcome::of(&status, end), outcome);
     }
 }
+
+/// A `.rs` file never shows on the Artifacts page: the dot must name the card's folder.
+#[test]
+fn the_dot_knows_where_a_cards_files_are() {
+    let asked = end(51, CardOutcome::Done).wake_message();
+    assert!(asked.contains("Files page under work/cards/51."), "{asked}");
+}

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Code2, Copy, Eye } from "lucide-react";
 import GraphView from "./GraphView.tsx";
 import { parse_plot_spec } from "../features/graph.js";
@@ -29,7 +29,7 @@ function reply_text(value: unknown): string {
 }
 
 const FENCE_RE = /```([a-zA-Z0-9_-]*)\n?([\s\S]*?)(?:```|$)/g;
-const INLINE_CODE_RE = /`([^`\n]+)`/g;
+const INLINE_RE = /`([^`\n]+)`|\*\*(?=\S)([^\n]*?\S)\*\*/g;
 const TABLE_LINE_RE = /^\s*\|.*\|\s*$/;
 const TABLE_SEP_RE = /^\s*\|(\s*:?-+:?\s*\|)+\s*$/;
 
@@ -87,11 +87,11 @@ function MsgTable({ rows }: { rows: string[][] }) {
     <div className="msg-table-wrap">
       <table className="msg-table">
         <thead>
-          <tr>{head.map((c, j) => <th key={j}>{c}</th>)}</tr>
+          <tr>{head.map((c, j) => <th key={j}><InlineRuns body={c} /></th>)}</tr>
         </thead>
         <tbody>
           {body.map((r, j) => (
-            <tr key={j}>{r.map((c, k) => <td key={k}>{c}</td>)}</tr>
+            <tr key={j}>{r.map((c, k) => <td key={k}><InlineRuns body={c} /></td>)}</tr>
           ))}
         </tbody>
       </table>
@@ -139,17 +139,34 @@ function split_segments(text: string): (CodeSegment | TextSegment)[] {
   return segments;
 }
 
-function InlineText({ body }: { body: string }) {
-  const parts: (string | JSX.Element)[] = [];
+/// `code` and **bold** inside a line; bold may hold code. Unclosed marks stay text.
+export function InlineRuns({ body }: { body: string }) {
+  const parts: ReactNode[] = [];
   let last = 0;
-  for (const m of body.matchAll(INLINE_CODE_RE)) {
-    const at = m.index ?? 0;
-    if (at > last) parts.push(body.slice(last, at));
-    parts.push(<code key={at}>{m[1]}</code>);
-    last = at + m[0].length;
+  for (const m of body.matchAll(INLINE_RE)) {
+    const [mark, code, bold] = m;
+    if (m.index > last) parts.push(body.slice(last, m.index));
+    parts.push(
+      code !== undefined ? (
+        <code key={m.index}>{code}</code>
+      ) : (
+        <strong key={m.index}>
+          <InlineRuns body={bold} />
+        </strong>
+      ),
+    );
+    last = m.index + mark.length;
   }
   if (last < body.length) parts.push(body.slice(last));
-  return <p>{parts}</p>;
+  return <>{parts}</>;
+}
+
+function InlineText({ body }: { body: string }) {
+  return (
+    <p>
+      <InlineRuns body={body} />
+    </p>
+  );
 }
 
 function CodeBlock({ lang, body }: { lang: string; body: string }) {
@@ -237,7 +254,7 @@ function HtmlFence({
 }
 
 /// Renders model output: fenced code, ```plot charts, ```html pages (live, in
-/// a fully sandboxed frame — no scripts, no app origin), tables and inline code.
+/// a fully sandboxed frame — no scripts, no app origin), tables, inline code and bold.
 /// With `on_reply`, pages run scripts/forms and a submit is handed back.
 /// Shared by chat bubbles, the inbox run detail and the routine view.
 export default function MessageText({
