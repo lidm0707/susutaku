@@ -1,4 +1,5 @@
 import { X } from "lucide-react";
+import { InlineRuns } from "../../components/MessageText.js";
 import { use_projects } from "../../components/ProjectContext.js";
 import { open_dot_thread, type DotState, type DotView } from "../../lib.js";
 import { mark_dot_seen, use_dot_seen } from "./use_dot.js";
@@ -45,7 +46,7 @@ export default function Dot({
       {unread && !chat_open && (
         <div className="dot-says" role="status">
           <button type="button" className="dot-words" onClick={() => void open()}>
-            {last.text}
+            <InlineRuns body={last.text} />
           </button>
           <button
             type="button"

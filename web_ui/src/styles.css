@@ -2430,6 +2430,8 @@ header a {
 }
 
 .task-list {
+  /* rows follow the list's width, which a docked chat narrows */
+  container: task-list / inline-size;
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -8287,21 +8289,6 @@ textarea.chat-input {
     flex-wrap: wrap;
   }
 
-  /* one task: its title on a line of its own, then the labels and buttons */
-  .task-list .task-card {
-    flex-wrap: wrap;
-  }
-
-  .task-list .task-title {
-    order: -1;
-    flex: 1 0 100%;
-    white-space: normal;
-  }
-
-  .task-list .task-card-actions {
-    margin-left: auto;
-  }
-
   /* columns keep a readable width and scroll sideways */
   .task {
     grid-template-columns: none;
@@ -8688,4 +8675,27 @@ body:has(.experience-page, .agents-page, .files-page, .settings-page, .sandbox-p
 /* a docked chat narrows the page at any window size */
 .chat > header {
   flex-wrap: wrap;
+}
+
+/* a narrow list (phone, or beside a docked chat): the title gets a line of its
+   own, then the labels and buttons */
+@container task-list (max-width: 44rem) {
+  .task-list .task-card {
+    flex-wrap: wrap;
+  }
+
+  .task-list .task-title {
+    order: -1;
+    flex: 1 0 100%;
+    white-space: normal;
+  }
+
+  .task-list .task-card-actions {
+    margin-left: auto;
+  }
+}
+
+.dot-words code {
+  color: #e0b45c;
+  font-size: 0.9em;
 }
